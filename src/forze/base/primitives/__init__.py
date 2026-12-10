@@ -17,6 +17,7 @@ from .civil_time import (
     to_instant,
 )
 from .context_scope import ContextScopedResource
+from .converters import str_frozenset, str_tuple
 from .cpu import (
     CancelToken,
     CpuExecutor,
@@ -200,6 +201,8 @@ __all__ = [
     "StrKeySelector",
     "str_key_selector",
     "AbstractSequence",
+    "str_frozenset",
+    "str_tuple",
     "HlcTimestamp",
     "HybridLogicalClock",
     "P2Quantile",

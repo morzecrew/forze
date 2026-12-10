@@ -1,5 +1,6 @@
 """References and result shapes for graph read operations."""
 
+from collections.abc import Iterable
 from typing import final
 
 import attrs
@@ -288,6 +289,12 @@ class GraphPathStep:
 # ....................... #
 
 
+def _path_step_tuple(value: Iterable[GraphPathStep]) -> tuple[GraphPathStep, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class ScopedWalkParams:
@@ -299,7 +306,7 @@ class ScopedWalkParams:
     """
 
     steps: tuple[GraphPathStep, ...] = attrs.field(
-        converter=tuple,
+        converter=_path_step_tuple,
         validator=attrs.validators.deep_iterable(
             member_validator=attrs.validators.instance_of(GraphPathStep),
         ),

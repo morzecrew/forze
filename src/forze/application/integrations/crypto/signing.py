@@ -8,7 +8,7 @@ in process. Every native verification runs off the event loop (``run_cpu``), at 
 """
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Final, cast, final
 
@@ -162,6 +162,14 @@ class PyCaVerifier:
 # ....................... #
 
 
+def _verifier_tuple(
+    value: Iterable[DigitalVerificationPort],
+) -> tuple[DigitalVerificationPort, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, kw_only=True, eq=False)
 class SignatureVerifier:
@@ -179,7 +187,7 @@ class SignatureVerifier:
     """The trusted keys and policy."""
 
     verifiers: tuple[DigitalVerificationPort, ...] = attrs.field(
-        factory=lambda: (PyCaVerifier(),), converter=tuple
+        factory=lambda: (PyCaVerifier(),), converter=_verifier_tuple
     )
     """The verifiers, the first that supports a suite checks it."""
 

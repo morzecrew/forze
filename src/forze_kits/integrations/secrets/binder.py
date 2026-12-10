@@ -21,7 +21,7 @@ degrades to "rotation observed within TTL", loudly, never to frozen credentials.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 from datetime import timedelta
 from typing import Any, final
@@ -47,6 +47,26 @@ from forze.base.primitives import StrKey
 from forze_kits.integrations._logger import logger
 
 # ----------------------- #
+# Typed, unlike a bare ``tuple``, so mypy reads each field's ``__init__`` parameter.
+
+
+def _change_source_tuple(value: Iterable[SecretsChangeSource]) -> tuple[SecretsChangeSource, ...]:
+    return tuple(value)
+
+
+def _routed_client_tuple(
+    value: Iterable[RoutedTenantClientBase[Any]],
+) -> tuple[RoutedTenantClientBase[Any], ...]:
+    return tuple(value)
+
+
+def _on_change_tuple(
+    value: Iterable[Callable[[SecretRef], Awaitable[None]]],
+) -> tuple[Callable[[SecretRef], Awaitable[None]], ...]:
+    return tuple(value)
+
+
+# ....................... #
 
 
 @final
@@ -60,16 +80,16 @@ class SecretsHotReloadBinder:
     dedup in front of it.
     """
 
-    sources: tuple[SecretsChangeSource, ...] = attrs.field(converter=tuple)
+    sources: tuple[SecretsChangeSource, ...] = attrs.field(converter=_change_source_tuple)
     """Change sources to consume (each in its own supervised loop)."""
 
     routed_clients: tuple[RoutedTenantClientBase[Any], ...] = attrs.field(
-        default=(), converter=tuple
+        default=(), converter=_routed_client_tuple
     )
     """Routed pools whose cached tenants are evicted when their ref changes."""
 
     on_change: tuple[Callable[[SecretRef], Awaitable[None]], ...] = attrs.field(
-        default=(), converter=tuple
+        default=(), converter=_on_change_tuple
     )
     """Opt-in callbacks for non-routed pools (typically a soft pool recycle). See
     the module doctrine: connect-time re-resolution is the correctness mechanism;

@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import timedelta
 from typing import Literal, get_args
 
@@ -27,6 +28,13 @@ _ASKABLE: frozenset[SecondFactor] = frozenset({"totp", "webauthn", "password"})
 _ENROLLABLE: frozenset[SecondFactor] = frozenset({"totp", "webauthn"})
 """Factors a principal can enrol while logging in."""
 
+
+def _second_factor_frozenset(value: Iterable[SecondFactor]) -> frozenset[SecondFactor]:
+    """Typed, unlike a bare ``frozenset``, so mypy reads the field's ``__init__`` parameter."""
+
+    return frozenset(value)
+
+
 _TICKET_TTL_MAX = timedelta(minutes=15)
 _TICKET_ATTEMPTS_MAX = 10
 
@@ -53,7 +61,9 @@ class MfaPolicy:
     """Register the ``reauthenticate`` operation, which checks one factor again for the current
     session and rotates it with a fresh ``auth_time``."""
 
-    factors: frozenset[SecondFactor] = attrs.field(default=frozenset(), converter=frozenset)
+    factors: frozenset[SecondFactor] = attrs.field(
+        default=frozenset(), converter=_second_factor_frozenset
+    )
     """Offered factors; each registers its enrolment and management operations."""
 
     recheck_window: timedelta = timedelta(minutes=5)

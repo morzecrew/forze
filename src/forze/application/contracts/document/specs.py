@@ -20,7 +20,7 @@ from pydantic import (
 
 from forze.application._logger import logger
 from forze.base.exceptions import exc
-from forze.base.primitives import advisory_lock_key
+from forze.base.primitives import advisory_lock_key, str_frozenset
 from forze.base.scrubbing import sanitize_pydantic_errors
 from forze.base.serialization import stored_field_names_for
 from forze.base.validators import require_bool_flags
@@ -538,7 +538,7 @@ class DocumentSpec(BaseSpec, Generic[R, D, C, U]):
 
     materialized: frozenset[str] = attrs.field(
         factory=frozenset,
-        converter=frozenset,
+        converter=str_frozenset,
     )
     """``@computed_field`` names on the read and domain models that are persisted
     (written to storage) so they can be filtered and sorted on, instead of being
@@ -559,7 +559,7 @@ class DocumentSpec(BaseSpec, Generic[R, D, C, U]):
 
     lenient_read_fields: frozenset[str] = attrs.field(
         factory=frozenset,
-        converter=frozenset,
+        converter=str_frozenset,
     )
     """Read-model field names permitted to be **absent** from the read relation.
 
@@ -584,7 +584,7 @@ class DocumentSpec(BaseSpec, Generic[R, D, C, U]):
 
     write_omit_fields: frozenset[str] = attrs.field(
         factory=frozenset,
-        converter=frozenset,
+        converter=str_frozenset,
     )
     """Domain-model field names that are **not** persisted to the write relation.
 

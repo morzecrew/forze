@@ -10,6 +10,7 @@ is silently half-served (relayed but not consumed, or consumed but its group nev
 drift is structurally impossible: one instance owns a disjoint shard end to end.
 """
 
+from collections.abc import Iterable
 from typing import final
 from uuid import UUID
 
@@ -21,6 +22,12 @@ from .constants import DEFAULT_REALTIME_GROUP
 from .signal import RealtimeSignal
 
 # ----------------------- #
+
+
+def _tenant_tuple(value: Iterable[UUID]) -> tuple[UUID, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
 
 
 @final
@@ -38,7 +45,7 @@ class RealtimeShard:
     stream_spec: StreamSpec[RealtimeSignal]
     """The per-tenant realtime stream (wired ``tenant_aware``) that all three components share."""
 
-    tenants: tuple[UUID, ...] = attrs.field(converter=tuple)
+    tenants: tuple[UUID, ...] = attrs.field(converter=_tenant_tuple)
     """This instance's assigned tenant shard — a **fixed snapshot**, resolved once where the
     shard is built (e.g. ``tenants=load_assigned_shard()``), not a provider each component
     re-reads. Storing the resolved assignment is what keeps the three components from drifting:

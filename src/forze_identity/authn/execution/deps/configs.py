@@ -51,6 +51,12 @@ def _ring(value: bytes | PepperRing | None) -> PepperRing | None:
     return None if value is None else as_pepper_ring(value)
 
 
+def _signer_tuple(value: Iterable[SignerPort]) -> tuple[SignerPort, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 # ....................... #
 
 
@@ -85,7 +91,7 @@ class AuthnKernelConfig:
     access_token_verifiers: tuple[SignerPort, ...] = attrs.field(
         factory=tuple,
         repr=False,
-        converter=tuple,
+        converter=_signer_tuple,
     )
     """Extra signers whose keys are also accepted on verify (key-rotation overlap: keep the
     previous signer here until its tokens expire). A token's ``kid`` selects one; a token

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
 from typing import Any, Literal, final
 
@@ -303,6 +303,14 @@ class MockIdentityConfig:
     ``TenancyDepsModule(authz_route=...)``; ``None`` keeps them."""
 
 
+def _permission_provider_tuple(
+    value: Iterable[PermissionProvider],
+) -> tuple[PermissionProvider, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class MockDepsModule(DepsModule):
@@ -450,7 +458,7 @@ class MockDepsModule(DepsModule):
     """
 
     permission_providers: tuple[PermissionProvider, ...] = attrs.field(
-        factory=tuple, converter=tuple
+        factory=tuple, converter=_permission_provider_tuple
     )
     """Permission providers the mock's authz decision runs per request, as the identity
     plane's ``AuthzKernelConfig(permission_providers=...)`` does: a derived denial outranks a

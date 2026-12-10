@@ -17,9 +17,9 @@ from forze.application.execution.context import (
     ExecutionContextFactory,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives import str_frozenset
 from forze.base.validators import require_bool_flags
 
-from .._converters import str_frozenset
 from ..exceptions import build_core_exception_response
 from ..security import AuthnRequirement, resolve_authn_ingress, resolve_tenant_identity
 from ..security.resolvers import COOKIE_CSRF_SCOPE_KEY, cookie_csrf_gates

@@ -116,6 +116,12 @@ def _mac(secret: bytes, message: bytes) -> str:
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
+def _mac_key_tuple(value: Iterable[bytes]) -> tuple[bytes, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class StateMacKeys:
@@ -134,7 +140,7 @@ class StateMacKeys:
     active: bytes = attrs.field(repr=False)
     """Signs every state written from now on. At least :data:`MIN_SECRET_BYTES`."""
 
-    previous: tuple[bytes, ...] = attrs.field(factory=tuple, converter=tuple, repr=False)
+    previous: tuple[bytes, ...] = attrs.field(factory=tuple, converter=_mac_key_tuple, repr=False)
     """Accepted on verify only, until the states signed under them have expired."""
 
     # ....................... #

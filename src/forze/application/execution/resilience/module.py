@@ -1,5 +1,6 @@
 """Deps module registering the in-process resilience executor singleton."""
 
+from collections.abc import Iterable
 from typing import Any, final
 
 import attrs
@@ -22,6 +23,12 @@ from .executor import InProcessResilienceExecutor, reject_blanket_ambiguous_retr
 from .policies import builtin_default_policies
 
 # ----------------------- #
+
+
+def _port_policy_tuple(value: Iterable[PortPolicy]) -> tuple[PortPolicy, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
 
 
 @final
@@ -47,7 +54,7 @@ class ResilienceDepsModule:
 
     port_policies: tuple[PortPolicy, ...] = attrs.field(
         factory=tuple,
-        converter=tuple,
+        converter=_port_policy_tuple,
     )
     """Declarative port-level policy bindings: each resolved configurable port
     matching a :class:`~forze.application.contracts.resilience.PortPolicy` key is

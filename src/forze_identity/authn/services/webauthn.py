@@ -148,6 +148,20 @@ class WebAuthnRelyingParty:
 # ....................... #
 
 
+def _relying_party_tuple(
+    value: Iterable[WebAuthnRelyingParty],
+) -> tuple[WebAuthnRelyingParty, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
+def _int_tuple(value: Iterable[int]) -> tuple[int, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the fields' ``__init__`` parameters."""
+
+    return tuple(value)
+
+
 @attrs.define(slots=True, kw_only=True, frozen=True)
 class WebAuthnConfig:
     """The relying party's passkey configuration, refused at construction when a browser could
@@ -184,7 +198,7 @@ class WebAuthnConfig:
     resident_key: Requirement = "preferred"
     """Whether new passkeys should be discoverable; ``required`` for usernameless login."""
 
-    algorithms: tuple[int, ...] = attrs.field(default=(-7, -8, -257), converter=tuple)
+    algorithms: tuple[int, ...] = attrs.field(default=(-7, -8, -257), converter=_int_tuple)
     """COSE algorithms accepted for new passkeys, in preference order: ES256, EdDSA, RS256."""
 
     timeout: timedelta = timedelta(minutes=5)
@@ -203,12 +217,12 @@ class WebAuthnConfig:
     username and email list the same real ids among different decoys, so comparing the two
     answers singles the real ids out whatever their lengths."""
 
-    decoy_id_lengths: tuple[int, ...] = attrs.field(default=(16, 32, 48, 64), converter=tuple)
+    decoy_id_lengths: tuple[int, ...] = attrs.field(default=(16, 32, 48, 64), converter=_int_tuple)
     """Lengths, in bytes, of the decoy ids that pad a hinted login's list; set them to the
     lengths your authenticators' credential ids have."""
 
     extra_relying_parties: tuple[WebAuthnRelyingParty, ...] = attrs.field(
-        default=(), converter=tuple
+        default=(), converter=_relying_party_tuple
     )
     """Relying parties served beside the primary, each with its own id and origins. An id may
     appear once, the primary's included, and an origin under one relying party alone."""

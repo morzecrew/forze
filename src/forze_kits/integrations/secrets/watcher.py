@@ -9,7 +9,7 @@ and against Vault a tick is one metadata read per ref.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Iterable
 from datetime import timedelta
 from typing import final
 
@@ -39,6 +39,12 @@ DEFAULT_SECRETS_WATCH_INTERVAL = timedelta(seconds=30)
 metadata read per ref per tick."""
 
 
+def _secret_ref_tuple(value: Iterable[SecretRef]) -> tuple[SecretRef, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, kw_only=True)
 class SecretsPollWatcher(SecretsChangeSource):
@@ -55,7 +61,7 @@ class SecretsPollWatcher(SecretsChangeSource):
     """Versioned backend to poll. Fails closed at construction when the backend
     refuses versioned reads."""
 
-    refs: tuple[SecretRef, ...] = attrs.field(converter=tuple)
+    refs: tuple[SecretRef, ...] = attrs.field(converter=_secret_ref_tuple)
     """The refs this watcher covers."""
 
     backend: str = "secrets"

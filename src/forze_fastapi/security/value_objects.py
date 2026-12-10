@@ -9,9 +9,8 @@ import attrs
 
 from forze.application.contracts.authn import AuthnSpec
 from forze.base.exceptions import exc
+from forze.base.primitives import str_frozenset
 from forze.base.validators import require_bool_flags
-
-from .._converters import str_frozenset
 
 # ----------------------- #
 

@@ -14,7 +14,7 @@ constructor: :func:`mu_for` and :class:`MuHasher` build it from a public key and
 so a digest of the caller's choosing never reaches a signer as one through this API.
 """
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from datetime import datetime
 from typing import Final, Literal, Protocol, cast, final, get_args, runtime_checkable
 
@@ -24,6 +24,7 @@ from forze.base.crypto import SUITE_CATALOGUE, CryptoPurpose, SuiteDescriptor, S
 from forze.base.crypto.mldsa import MlDsaMuHasher, MlDsaParameterSet, MlDsaVerifyingKey
 from forze.base.crypto.signatures import public_key_from_spki
 from forze.base.exceptions import CoreException, exc
+from forze.base.primitives import str_frozenset
 
 from .value_objects import KeyIdentity
 
@@ -327,7 +328,7 @@ class SignatureRequirement:
     family: SignatureFamily
     """The family."""
 
-    suites: frozenset[str] = attrs.field(converter=frozenset)
+    suites: frozenset[str] = attrs.field(converter=str_frozenset)
     """The permitted suites within the family: an allowlist, any one of which meets it."""
 
     # ....................... #
@@ -347,6 +348,12 @@ class SignatureRequirement:
 # ....................... #
 
 
+def _requirement_tuple(value: Iterable[SignatureRequirement]) -> tuple[SignatureRequirement, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class SignaturePolicy:
@@ -359,7 +366,7 @@ class SignaturePolicy:
         requirements or two of one family.
     """
 
-    requirements: tuple[SignatureRequirement, ...] = attrs.field(converter=tuple)
+    requirements: tuple[SignatureRequirement, ...] = attrs.field(converter=_requirement_tuple)
     """The requirements, each met by exactly one signature."""
 
     distinct_custody: bool = False
@@ -380,6 +387,12 @@ class SignaturePolicy:
 # ....................... #
 
 
+def _keyset_entry_tuple(value: Iterable[KeysetEntry]) -> tuple[KeysetEntry, ...]:
+    """Typed, unlike a bare ``tuple``, so mypy reads the field's ``__init__`` parameter."""
+
+    return tuple(value)
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class Keyset:
@@ -395,7 +408,7 @@ class Keyset:
     policy: SignaturePolicy
     """The policy every signature set must meet."""
 
-    entries: tuple[KeysetEntry, ...] = attrs.field(converter=tuple)
+    entries: tuple[KeysetEntry, ...] = attrs.field(converter=_keyset_entry_tuple)
     """The keys."""
 
     epoch: int = 0

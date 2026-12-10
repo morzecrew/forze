@@ -15,6 +15,7 @@ from forze.application.contracts.http import (
     HttpServiceSpec,
 )
 from forze.base.exceptions import exc
+from forze.base.primitives import str_frozenset
 
 # ----------------------- #
 
@@ -34,7 +35,7 @@ class async_http_op(Generic[In, Out]):
     response: type[Out]
     query_from: frozenset[str] = attrs.field(
         factory=frozenset[str],
-        converter=frozenset,
+        converter=str_frozenset,
     )
     idempotent: bool = False
     site: str | None = None

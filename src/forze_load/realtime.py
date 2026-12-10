@@ -21,6 +21,7 @@ import attrs
 import httpx
 
 from forze.base.exceptions import exc
+from forze.base.primitives import str_tuple
 
 from ._seams import seeded_random
 from ._target import no_cookies, require_path, target_guard
@@ -141,7 +142,9 @@ class Realtime:
     writers: tuple[str, ...] | None = attrs.field(default=None, converter=_names)
     """Principals that send the writes; every principal of the plan by default."""
 
-    topics: tuple[str, ...] = attrs.field(default=(), converter=tuple, metadata={"recorded": False})
+    topics: tuple[str, ...] = attrs.field(
+        default=(), converter=str_tuple, metadata={"recorded": False}
+    )
     """Topics each stream subscribes to (``?topics=``); the app must grant them."""
 
     duration_s: float = 30.0

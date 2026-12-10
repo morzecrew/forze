@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Final, Self
 import attrs
 
 from forze.base.exceptions import exc
+from forze.base.primitives import str_tuple
 
 from .auth import read_env
 
@@ -60,7 +61,7 @@ class PostgresStore:
     dsn_env: str
     """Environment variable holding the database's DSN."""
 
-    outbox: Sequence[str] = attrs.field(default=("outbox",), converter=tuple)
+    outbox: Sequence[str] = attrs.field(default=("outbox",), converter=str_tuple)
     """Outbox tables whose undelivered rows each step reports, ``schema.table`` or a name
     on the search path. A table that does not exist, or that the role cannot read, is
     skipped with a note."""
