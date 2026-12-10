@@ -23079,7 +23079,7 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 
 ---
 
-# Unit 96 · RFC 0111 P3 — analytics, search, workflow, sandbox and telemetry legs meet the transport floor (#PR)
+# Unit 96 · RFC 0111 P3 — analytics, search, workflow, sandbox and telemetry legs meet the transport floor (#1167)
 
 Branch `feature/rfc0111-p3`, from `main` at `8a4ba0b2c`. This is §12's P3, one PR:
 
