@@ -41,12 +41,11 @@ def context(config: KafkaConfig, policy: TransportPolicy) -> ssl.SSLContext | No
 
         return base.client_context(driver_default=default)
 
+    # The policy's own CA file raises ``configuration`` from the policy.
     except OSError as error:  # ssl.SSLError included
-        source = "Kafka ssl_cafile" if config.ssl_cafile is not None else "The policy's CA file"
-
         raise exc.configuration(
-            f"{source} cannot be loaded as a PEM CA certificate file",
-            details={"ssl_cafile": config.ssl_cafile or policy.ca_file, "error": str(error)},
+            "Kafka ssl_cafile cannot be loaded as a PEM CA certificate file",
+            details={"ssl_cafile": config.ssl_cafile, "error": str(error)},
         ) from error
 
 

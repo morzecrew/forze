@@ -191,6 +191,7 @@ def client_options(uri: str, policy: TransportPolicy) -> dict[str, Any]:
     from a CA file, on a TLS leg only, since a TLS option alone turns TLS on.
 
     :returns: Keyword arguments for the client; empty without a request.
+    :raises CoreException: ``configuration`` when the CA file it fills cannot be loaded.
     """
 
     if policy.ca_file is None:
@@ -200,5 +201,8 @@ def client_options(uri: str, policy: TransportPolicy) -> dict[str, Any]:
 
     if not _tls(options, srv) or "tlscafile" in options:
         return {}
+
+    # pymongo loads the file itself and raises a bare OSError where it cannot.
+    policy.client_context()
 
     return {"tlsCAFile": policy.ca_file}
