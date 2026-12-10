@@ -23106,7 +23106,8 @@ the AEAD's label through the v1 table, as the warning did, and needs nothing fro
   - row 18 (`ASSUMED`): "warned at wiring in release A and refused in release B", amended by
     row 33 (`ASSUMED`): the warning is "a log line when a reader is built", naming the class and
     the fix;
-  - §9: "a refusal at wiring, with the fix in the message and in the changelog".
+  - §9: "a refusal at wiring, with the fix in the message and in the changelog";
+  - row 24 (`ASSUMED`), which lists the new codes and does not include this one.
 - **Built:**
   - `SuiteDispatch.__attrs_post_init__` (`cipher.py:142`) raises `configuration`
     (`core.crypto.aead_uncatalogued`) where it logged the warning. The test is the warning's,
@@ -23140,7 +23141,8 @@ the AEAD's label through the v1 table, as the warning did, and needs nothing fro
 - **Proposed row:** amend row 18, with row 33: "In release B, building a reader (`Keyring`,
   `EnvelopeCipher`) over an AEAD outside the catalogue raises `configuration`
   (`core.crypto.aead_uncatalogued`), naming the class and the fix. `CryptoDepsModule` refuses
-  when it is called, since it builds its keyring then."
+  when it is called, since it builds its keyring then." Amend row 24: the new codes include
+  `core.crypto.aead_uncatalogued`, a `configuration` error.
 
 ## D-2001 — The refusal reads the label, so a class carrying a framework label is not refused
 
@@ -23204,8 +23206,8 @@ the AEAD's label through the v1 table, as the warning did, and needs nothing fro
   - §9: "a release of wiring warnings first, then a refusal at wiring";
   - RFC 0098 §5.6, release B: "a breaking change recorded as one after release A's warning".
 - **Found:** Unit 80's `Deprecated` entry for the warning is still under `[Unreleased]`. The
-  newest release is 0.28.0, of 2026-12-05 (`CHANGELOG.md:197`, `git tag`), and the warning came
-  after it. No released version has warned yet.
+  newest release is 0.28.0, of 2026-12-05 (`git tag`). `git tag --contains d8dc84261`, the
+  commit of #1125, prints nothing. No released version has warned yet.
 - **Built:** the refusal, with its own `Changed` entry marked **Breaking**. The `Deprecated`
   entry is left alone, because it belongs to the release that carries the warning.
 - **Class:** `spec-gap`: the RFC orders the warning and the refusal by release. Release B phases
@@ -23213,6 +23215,25 @@ the AEAD's label through the v1 table, as the warning did, and needs nothing fro
 - **Action:** flagged. The order of merge and release is the maintainer's. Row 18 holds if this
   merges after a release that carries the warning. If it merges before, no release ever warns,
   and the `Deprecated` entry should be dropped so that `[Unreleased]` does not state both.
+
+## Self-audit findings (2026-12-10)
+
+A pass over the whole branch after the entries above, against `origin/main`. It found three
+defects in this log, all fixed on the branch. The code and the docs had none.
+
+- **D-2001 counted six failures for its break.** A re-run over the application, mock and kits
+  suites counted seven: the entry left out its own test.
+- **D-2000 did not name row 24,** which lists the RFC's new codes. The entry now touches it and
+  proposes adding `core.crypto.aead_uncatalogued`.
+- **D-2003 cited a changelog line** that this branch's own entry had moved. It cites `git tag`
+  instead.
+
+Patch coverage of the new source lines is 6 of 6 (`cipher.py` 5, `module.py` 1), over the
+crypto contract, integration and execution suites. The unit suite gives 30,348 passed and 43
+skipped. The integration tests for Vault transit, S3 encryption, Postgres document encryption
+readers and portability field encryption give 26 passed. `just quality -s` is green, the docs
+build reports no issues, and the RFC checker stays at its baseline of 53 problems and 45
+warnings.
 
 ## Close-out: `LOCKED` rows
 
