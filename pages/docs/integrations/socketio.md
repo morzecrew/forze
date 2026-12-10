@@ -33,6 +33,28 @@ send that does wait carries on beside the others, as the library's would, and th
 packets reach the same sockets. Pass `client_manager=AsyncManager()` to keep the library's
 manager.
 
+### Refuse plaintext connections
+
+Wrap the ASGI app in FastAPI's `InboundTransportGuard` (the `fastapi` extra) to refuse a polling
+request or an upgrade that did not arrive over TLS, in production under an enforcing transport
+floor, and to cap its credential headers:
+
+```python
+from forze_fastapi.middlewares import Direct, InboundTransportGuard
+
+asgi = InboundTransportGuard(
+    build_socketio_asgi_app(sio),
+    termination=Direct(hsts_max_age=31536000),  # or Gateway(trusted=...) behind a proxy
+    ctx_dep=runtime.get_context,
+)
+```
+
+It behaves as on a FastAPI app; [FastAPI → Refuse requests that did not arrive over
+TLS](fastapi.md#refuse-requests-that-did-not-arrive-over-tls) has the rules. Mounted on a FastAPI
+app that already has the guard, the Socket.IO app is covered. The guard reads headers only: a
+token in the Socket.IO `auth` payload travels inside the connection, and the cap does not reach
+it.
+
 ## Route commands to operations
 
 Declare commands on a namespace router — each maps an event to an operation, with
