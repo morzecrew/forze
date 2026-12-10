@@ -7865,6 +7865,9 @@ over your own registry, <code>local_identity_deps</code>'s config gate where no 
 <code>eligibility="allow_all"</code>, which checks nobody. Leave the gate on its default, or pass a factory
 that reads <code>authz_policy_principals</code>, and authn binds an authz document the selection does not
 catalogue, which the inventory check will tell you about.</p>
+<p>On Postgres, the same contributions check the identity tables at startup without an
+inventory, with <code>second_factors=True</code> or <code>webauthn=True</code> if you bind those routes: see
+<a href="../../integrations/postgres/#schema-checks-at-startup">Schema checks at startup</a>.</p>
 <p>Identity settles <em>who</em> the caller is; scoping <em>which data</em> they may reach is
 <a href="../multi-tenancy/">Multi-tenancy</a>.</p>
 

@@ -12340,6 +12340,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>PostgresClient.carry_local_settings</code> sets each value once per transaction:</strong> carrying a value it already set there sends no <code>set_config</code>. A value carried inside a savepoint is set again after the savepoint ends.</p>
 </li>
+<li>
+<p><strong>A Postgres document route unchecked without a spec registry names the fix:</strong> wire <code>PostgresLifecycleModule(documents=, specs=)</code>, which reconciles no inventory, with <code>forze_identity.spec_contributions()</code> for identity routes (<code>second_factors=True</code> or <code>webauthn=True</code> for second-factor or passkey ones).</p>
+</li>
 </ul>
 <h3 id="deprecated">Deprecated<a class="headerlink" href="#deprecated" title="Permanent link">&para;</a></h3>
 <ul>

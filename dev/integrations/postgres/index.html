@@ -7370,6 +7370,26 @@ registry. To check a list you build yourself, pass <code>schema_specs=</code> in
 <code>postgres_document_schema_specs(spec_registry, pg_deps, exclude=...)</code>; it cannot be combined
 with <code>documents=</code>. A step you build yourself around <code>PostgresDocumentSchemaValidationHook</code> sets
 <code>covers</code> to the targets it validates, <code>postgres_document:&lt;route&gt;</code>, or its routes stay findings.</p>
+<p>Without a spec registry, forze has no model to compare a table with, so its own document tables
+go unchecked and each bound route is a finding (see the rules below). Passing one to
+<code>build_runtime(specs=...)</code> also turns on inventory reconciliation, which refuses every other
+bound route the inventory leaves out, such as a counter or an idempotency route. To check the
+tables without adopting the inventory, give the registry to <code>PostgresLifecycleModule</code> only. It
+must catalogue every document route the deps module binds: <code>forze_identity.spec_contributions()</code>
+catalogues the identity ones, and your own specs merge in. If you bind second-factor or passkey
+routes, pass <code>second_factors=True</code> or <code>webauthn=True</code> too: without them it leaves those routes
+out, and startup is refused with <code>postgres_schema_spec_uncatalogued</code>. The module opens the pool
+too, so it replaces a <code>postgres_lifecycle_step</code> of your own:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">forze_identity</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.inventory</span><span class="w"> </span><span class="kn">import</span> <span class="n">SpecRegistry</span>
+
+<span class="n">PostgresLifecycleModule</span><span class="p">(</span>
+    <span class="n">client</span><span class="o">=</span><span class="n">pg</span><span class="p">,</span>
+    <span class="n">dsn</span><span class="o">=</span><span class="s2">"postgresql://…"</span><span class="p">,</span>
+    <span class="n">documents</span><span class="o">=</span><span class="n">pg_deps</span><span class="p">,</span>
+    <span class="n">specs</span><span class="o">=</span><span class="n">SpecRegistry</span><span class="p">()</span><span class="o">.</span><span class="n">register</span><span class="p">(</span><span class="n">order_spec</span><span class="p">)</span><span class="o">.</span><span class="n">merge</span><span class="p">(</span><span class="n">forze_identity</span><span class="o">.</span><span class="n">spec_contributions</span><span class="p">()),</span>
+<span class="p">)</span>
+</code></pre></div>
 <p>A startup step that migrates the schema provides <code>POSTGRES_MIGRATIONS_CAPABILITY</code>. Every
 schema check, the owned-table check and the catalog warmup run after it, even when the plan runs
 its waves concurrently, so none of them reads a table as it was before the migration:</p>
@@ -7401,8 +7421,8 @@ warning. The rule says why the route is unchecked:</p>
 <td>nothing checks this route</td>
 </tr>
 <tr>
-<td><code>not validated at startup: the runtime has no spec registry</code></td>
-<td>without one forze has no model to compare a table with, so framework routes are findings too; pass the registry to the runtime</td>
+<td><code>not validated at startup: the runtime has no spec registry; wire PostgresLifecycleModule(documents=, specs=), …</code></td>
+<td>without one forze has no model to compare a table with, so framework routes are findings too; give a registry to the lifecycle module as above, which reconciles no inventory, or pass it to the runtime</td>
 </tr>
 <tr>
 <td><code>not validated at startup: the introspector is partitioned, so only an Exempt accepts it</code></td>
