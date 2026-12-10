@@ -227,3 +227,52 @@ async def test_a_unique_index_on_the_same_keys_serves_a_plain_declaration(
         delta = diff_relation(relation, await read_catalog(introspector, relation))
 
     assert (delta.blocks == ()) is serves
+
+
+async def test_a_unique_index_over_part_of_a_declared_key_is_reported_by_both(
+    pg_client: PostgresClient,
+) -> None:
+    # The pair index from before the scope column, beside the declared key. One with a
+    # predicate on the scope column may hold it to one value, and an expression is no column:
+    # neither is reported.
+    schema = f"owned_narrow_{uuid4().hex[:8]}"
+    deps = _deps(schema)
+    registry = framework_registry()
+    relations = owned_relations(deps, specs=registry)
+
+    await pg_client.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+
+    for statement in split_sql(render_sql(relations.tables, version="9.9.9")):
+        await pg_client.execute(sql.SQL(statement))  # type: ignore[arg-type]
+
+    (relation,) = [r for r in relations.documents if r.route == "authz_principal_role_bindings"]
+    table = sql.Identifier(relation.schema, relation.name)
+
+    for index in (
+        "CREATE UNIQUE INDEX pair ON {} (role_id, principal_id)",
+        "CREATE UNIQUE INDEX pinned ON {} (principal_id, role_id) WHERE scope_tenant_id IS NULL",
+        "CREATE UNIQUE INDEX computed ON {} (principal_id, lower(role_id::text))",
+    ):
+        await pg_client.execute(sql.SQL(index).format(table))  # type: ignore[arg-type]
+
+    introspector = PostgresIntrospector(client=pg_client)
+    ctx = context_from_deps(Deps.plain({PostgresIntrospectorDepKey: introspector}))
+
+    with patch(_LOGGER) as log:
+        await PostgresDocumentSchemaValidationHook(
+            specs=postgres_document_schema_specs(registry, deps)
+        )(ctx)
+
+    warnings = [call.args[0] % call.args[1:] for call in log.warning.call_args_list]
+
+    assert len(warnings) == 1
+    assert f"unique index {schema}.pair on" in warnings[0]
+    assert "(principal_id, role_id, scope_tenant_id)" in warnings[0]
+
+    options = PostgresTransactionOptions(read_only=True, isolation="repeatable_read")
+
+    async with pg_client.transaction(options=options):
+        delta = diff_relation(relation, await read_catalog(introspector, relation))
+
+    assert [block.finding for block in delta.blocks] == ["narrowing_unique"]
+    assert delta.blocks[0].commented == (f"DROP INDEX CONCURRENTLY {schema}.pair;",)

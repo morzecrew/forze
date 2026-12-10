@@ -109,7 +109,10 @@ and [store](../reference/store-schema.md) schema pages.
     - a column made `NOT NULL` that forze writes `NULL` to;
     - a primary key on other columns than the adapter's `ON CONFLICT` needs;
     - an index with a retired shape's keys that might be your own, because it is unique,
-      backs a constraint, or has another predicate.
+      backs a constraint, or has another predicate;
+    - a unique index over only some of a declared unique key's columns, such as one an
+      earlier, narrower key left behind: it refuses rows the key allows, and its drop is
+      commented.
 
     Columns and indexes forze does not declare are never touched.
 
