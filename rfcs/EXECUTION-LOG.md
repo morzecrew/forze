@@ -23255,7 +23255,7 @@ recorded routes.
 
 ---
 
-# Unit 100 · RFC 0117 row 17 — Postgres's startup checks travel with built `Deps` (#PR)
+# Unit 100 · RFC 0117 row 17 — Postgres's startup checks travel with built `Deps` (#1169)
 
 Branch `feature/postgres-checks-with-built-deps`, from `feature/rfc0117-p1` at `08028b7b3`
 (#1162, not merged; Unit 92's proposed rows are built on as that branch's code shows them).
