@@ -22,6 +22,7 @@ from forze.application.contracts.crypto import (
     CryptoProperty,
     CryptoPurpose,
     CryptoRequirement,
+    CryptoSuiteUse,
     DataKey,
     DataKeyBudget,
     EnvelopeCipher,
@@ -882,6 +883,51 @@ class TestSuitesAwaitingReview:
 
     def test_with_nothing_awaiting_review_nothing_is_refused(self) -> None:
         build_runtime(_module(), posture=_posture())
+
+
+class _SuiteUser:
+    """A provider of the application's own that names the suites it uses."""
+
+    def __init__(self, *uses: tuple[str, str]) -> None:
+        self.uses = uses
+
+    def crypto_suite_uses(self) -> tuple[CryptoSuiteUse, ...]:
+        return tuple(
+            CryptoSuiteUse(component="app.tokens", operation=op, suite=suite)  # type: ignore[arg-type]
+            for op, suite in self.uses
+        )
+
+
+class TestSuitesThePolicyMustPermit:
+    _POLICY = CryptoPolicy(
+        name="app/1", mode="report", suites={"verify": frozenset({SuiteId("jws/ml-dsa-65")})}
+    )
+
+    def _freeze(self, user: _SuiteUser, policy: CryptoPolicy | None) -> None:
+        DepsRegistry.from_modules(_module(required_crypto=policy)).with_deps(
+            Deps.plain({DepKey[object]("app.tokens"): user})
+        ).freeze()
+
+    def test_a_suite_outside_the_operation_s_set_is_refused_in_either_mode(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            self._freeze(_SuiteUser(("verify", "jws/es256")), self._POLICY)
+
+        assert caught.value.kind == "configuration"
+        assert caught.value.code == "core.crypto.policy_denied"
+        assert caught.value.summary.startswith(
+            "Crypto policy 'app/1' does not permit jws/es256 for verify, which app.tokens uses"
+        )
+
+    def test_a_permitted_suite_or_no_policy_boots(self) -> None:
+        self._freeze(_SuiteUser(("verify", "jws/ml-dsa-65")), self._POLICY)
+        self._freeze(_SuiteUser(("issue", "jws/es256"), ("verify", "app/sig")), None)
+
+    def test_an_uncatalogued_suite_is_refused_without_its_id(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            self._freeze(_SuiteUser(("verify", "app/sig")), COMPATIBLE)
+
+        assert "app/sig" not in caught.value.summary
+        assert "a suite outside the catalogue for verify" in caught.value.summary
 
 
 # ....................... #

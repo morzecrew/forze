@@ -399,6 +399,42 @@ class CryptoEvidenceSource(Protocol):
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class CryptoSuiteUse:
+    """One suite a component is configured to use for one operation."""
+
+    component: str
+    """The component, named as its evidence names it."""
+
+    operation: CryptoOperation
+    """What the component uses the suite for."""
+
+    suite: str
+    """The suite id, which may be outside the catalogue."""
+
+
+@runtime_checkable
+class CryptoSuiteUser(Protocol):
+    """A module or provider whose configured suites the policy's :attr:`CryptoPolicy.suites`
+    must permit.
+
+    The deps registry asks every such module and registered provider when it freezes, and
+    refuses a use the policy does not permit, in either mode: :attr:`CryptoPolicy.suites`
+    states what each operation may use, which :attr:`CryptoPolicy.mode` does not relax.
+    """
+
+    def crypto_suite_uses(self) -> Iterable[CryptoSuiteUse]:
+        """Return each suite this component uses, and for what.
+
+        Synchronous and free of I/O: read from configuration, as evidence is.
+        """
+        ...  # pragma: no cover
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class CryptoFinding:
     """The outcome of judging one record, or the absence of any, against one requirement."""
 

@@ -10,6 +10,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
@@ -21,26 +22,39 @@ from forze.application.contracts.crypto import (
     CryptoPurpose,
     CryptoRequirement,
     EvidenceLevel,
+    KeyCustody,
     KeyRef,
     StaticKeyDirectory,
+    SuiteId,
     assess,
 )
 from forze.application.contracts.deps import Deps
+from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
 from forze.application.execution import (
     CryptoDepsModule,
     DepsRegistry,
     ProductionPosture,
     build_runtime,
 )
+from forze.base.crypto import SUITE_CATALOGUE
+from forze.base.crypto.mldsa import MlDsaSigningKey
+from forze.base.exceptions import CoreException
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig, Pepper, PepperRing
-from forze_identity.authn.execution.deps.configs import build_authn_shared_services
+from forze_identity.authn.execution.deps.configs import (
+    _COSE_SUITES,  # pyright: ignore[reportPrivateUsage]
+    build_authn_shared_services,
+)
 from forze_identity.authn.services import (
     ApiKeyConfig,
     Hs256Signer,
     InviteTokenConfig,
+    LocalAsymmetricSigner,
+    MlDsaSigner,
     PasswordConfig,
     RefreshTokenConfig,
     ResetTokenConfig,
+    WebAuthnConfig,
+    WebAuthnRelyingParty,
 )
 from forze_identity.builtin.local import (
     ConfigurableLocalApiKeyVerifier,
@@ -427,7 +441,7 @@ def test_the_handle_key_and_a_ring_s_own_peppers_are_not_shared_secrets() -> Non
     } == {"none"}
 
 
-def test_the_hs256_issuer_reports_its_kid_and_an_asymmetric_one_nothing() -> None:
+def test_the_hs256_issuer_reports_its_kid_and_an_asymmetric_one_no_mac() -> None:
     named = _kernel(
         access_token_secret=None, access_token_signer=Hs256Signer(secret=ACCESS, kid="h2")
     )
@@ -436,9 +450,11 @@ def test_the_hs256_issuer_reports_its_kid_and_an_asymmetric_one_nothing() -> Non
     issuer = _by_key(_evidence(_module(named)))[("authn.access_token.issue", MAC)]
 
     assert issuer.parameters == {"algorithm": "jws/hs256", "kid": "set", "shared_with": "none"}
-    assert "authn.access_token.issue" not in {
-        r.component for r in _evidence(_module(asymmetric))
-    }
+    assert [
+        r.purpose
+        for r in _evidence(_module(asymmetric))
+        if r.component == "authn.access_token.issue"
+    ] == [CryptoPurpose.SIGNATURE]
 
 
 def test_an_hmac_signer_that_hides_its_key_reads_unknown() -> None:
@@ -470,7 +486,7 @@ def test_each_hmac_verifier_reports_and_one_that_hides_its_key_reads_unknown() -
         ),
     )
     records = _evidence(_module(kernel))
-    verify = [r for r in records if r.component == "authn.access_token.verify"]
+    verify = [r for r in records if r.component == "authn.access_token.verify" and r.purpose is MAC]
 
     assert [
         (r.purpose, r.implementation, r.parameters, r.limitations, r.observed_properties)
@@ -794,3 +810,220 @@ def test_the_freeze_keeps_the_records_and_refuses_nothing_by_default(
         (module, crypto),
         posture=ProductionPosture(settings=_Settings(env="production"), environment="env"),
     )
+
+
+# ....................... #
+
+SIGNATURE = CryptoPurpose.SIGNATURE
+_ML_DSA = MlDsaSigner(signing_key=MlDsaSigningKey.from_seed("ml-dsa-65", bytes(32)), kid="m1")
+
+
+def _es256(kid: str | None = "e1") -> LocalAsymmetricSigner:
+    return LocalAsymmetricSigner(
+        private_key=ec.generate_private_key(ec.SECP256R1()), algorithm="ES256", kid=kid
+    )
+
+
+def _crypto(policy: CryptoPolicy) -> CryptoDepsModule:
+    return CryptoDepsModule(
+        kms=LocalKeyManagement(keys={"k1": _secret("master")}),
+        directory=StaticKeyDirectory(KeyRef(key_id="k1")),
+        required_crypto=policy,
+    )
+
+
+def _suites(issue: str, *verify: str) -> CryptoPolicy:
+    return CryptoPolicy(
+        name="app/1",
+        suites={
+            "issue": frozenset({SuiteId(issue)}),
+            "verify": frozenset({SuiteId(issue), *map(SuiteId, verify)}),
+        },
+    )
+
+
+def _refusal(
+    module: AuthnDepsModule, policy: CryptoPolicy, *, built: bool = False
+) -> CoreException:
+    registry = (
+        DepsRegistry.from_modules(_crypto(policy)).with_deps(module())
+        if built
+        else DepsRegistry.from_modules(module, _crypto(policy))
+    )
+
+    with pytest.raises(CoreException) as caught:
+        registry.freeze()
+
+    return caught.value
+
+
+def test_asymmetric_signers_report_their_suite_kid_and_custody() -> None:
+    kernel = _kernel(
+        access_token_secret=None,
+        access_token_signer=_ML_DSA,
+        access_token_verifiers=(_es256(kid=None), _Signer("PS256")),
+    )
+    records = [r for r in _evidence(_module(kernel)) if r.purpose is SIGNATURE]
+
+    assert [
+        (r.component, r.implementation, r.configured_suite, r.custody, r.parameters)
+        for r in records
+    ] == [
+        (
+            "authn.access_token.issue",
+            "MlDsaSigner",
+            "jws/ml-dsa-65",
+            KeyCustody.SOFTWARE,
+            {"algorithm": "jws/ml-dsa-65", "kid": "set"},
+        ),
+        (
+            "authn.access_token.verify",
+            "LocalAsymmetricSigner",
+            "jws/es256",
+            KeyCustody.SOFTWARE,
+            {"algorithm": "jws/es256", "kid": "unset"},
+        ),
+        # A signer of the application's own: its custody and an uncatalogued suite unknown.
+        (
+            "authn.access_token.verify",
+            "_Signer",
+            None,
+            None,
+            {"algorithm": "jws/ps256", "kid": "set"},
+        ),
+    ]
+    assert all(r.level is EvidenceLevel.CONFIGURED and not r.limitations for r in records)
+
+
+@pytest.mark.parametrize(
+    ("signer", "status"),
+    [(_ML_DSA, ("pass", "satisfied")), (_es256(), ("fail", "property_missing"))],
+    ids=["ml-dsa", "es256"],
+)
+def test_only_ml_dsa_meets_the_strict_preset_s_signature_requirement(
+    signer: Any, status: tuple[str, str]
+) -> None:
+    (signature,) = [r for r in PQ_STANDARD.requirements if r.id == "signature"]
+    kernel = _kernel(access_token_secret=None, access_token_signer=signer)
+
+    assert _findings(_evidence(_module(kernel)), signature)["authn.access_token.issue"] == status
+
+
+def test_a_classical_suite_reads_legacy_where_the_requirement_names_it() -> None:
+    kernel = _kernel(
+        access_token_secret=None, access_token_signer=_ML_DSA, access_token_verifiers=(_es256(),)
+    )
+    requirement = CryptoRequirement(
+        id="signature",
+        purpose=SIGNATURE,
+        permitted_suites=frozenset({SuiteId("jws/ml-dsa-65")}),
+        legacy_suites=frozenset({SuiteId("jws/es256")}),
+        legacy_allowed_until=datetime(2099, 1, 1, tzinfo=UTC),
+        owner="identity",
+    )
+    findings = _findings(_evidence(_module(kernel)), requirement)
+
+    assert findings["authn.access_token.issue"] == ("pass", "satisfied")
+    assert findings["authn.access_token.verify"] == ("pass", "legacy_until")
+
+
+@pytest.mark.parametrize("built", [False, True], ids=["module", "built_deps"])
+@pytest.mark.parametrize("mode", ["enforce", "report"])
+def test_a_policy_that_does_not_permit_the_issuing_suite_refuses_wiring(
+    mode: str, built: bool
+) -> None:
+    policy = CryptoPolicy(
+        name="app/1",
+        mode=mode,  # type: ignore[arg-type]
+        suites={"issue": frozenset({SuiteId("jws/ml-dsa-65")})},
+    )
+    refused = _refusal(_module(), policy, built=built)
+
+    assert refused.code == "core.crypto.policy_denied"
+    assert "jws/hs256 for issue, which authn.access_token.issue uses" in refused.summary
+
+
+def test_a_verifier_outside_the_verify_set_refuses_wiring_until_the_policy_permits_it() -> None:
+    kernel = _kernel(
+        access_token_secret=None, access_token_signer=_ML_DSA, access_token_verifiers=(_es256(),)
+    )
+    refused = _refusal(_module(kernel), _suites("jws/ml-dsa-65"))
+
+    assert refused.code == "core.crypto.policy_denied"
+    assert "jws/es256 for verify, which authn.access_token.verify uses" in refused.summary
+
+    DepsRegistry.from_modules(
+        _module(kernel), _crypto(_suites("jws/ml-dsa-65", "jws/es256"))
+    ).freeze()
+
+
+def test_the_issuing_suite_must_also_be_in_the_verify_set() -> None:
+    # The service verifies the tokens it issues with the issuing signer.
+    policy = CryptoPolicy(
+        name="app/1",
+        suites={"issue": frozenset({SuiteId("jws/hs256")}), "verify": frozenset()},
+    )
+    refused = _refusal(_module(), policy)
+
+    assert "jws/hs256 for verify, which authn.access_token.issue uses" in refused.summary
+
+
+def test_the_passkey_suite_table_is_the_set_fido2_verifies() -> None:
+    cose = pytest.importorskip("fido2.cose")
+
+    assert set(_COSE_SUITES) == set(cose.CoseKey.supported_algorithms())
+    assert all(SuiteId(suite) in SUITE_CATALOGUE for suite in _COSE_SUITES.values())
+
+
+def test_an_uncatalogued_suite_is_refused_under_any_policy_and_never_named() -> None:
+    kernel = _kernel(access_token_secret=None, access_token_signer=_Signer("PS256"))
+    refused = _refusal(_module(kernel), COMPATIBLE)
+
+    assert refused.code == "core.crypto.policy_denied"
+    assert "a suite outside the catalogue for issue" in refused.summary
+    assert "ps256" not in refused.summary.lower()
+
+    # Without a policy, nothing refuses it.
+    DepsRegistry.from_modules(_module(kernel)).freeze()
+
+
+def test_passkeys_report_each_relying_party_s_algorithms() -> None:
+    config = WebAuthnConfig(
+        rp_id="example.com",
+        rp_name="Example",
+        origins={"https://app.example.com"},
+        algorithms=(-49, -7, -257),
+        extra_relying_parties=(
+            WebAuthnRelyingParty(rp_id="example.org", origins={"https://app.example.org"}),
+        ),
+    )
+    passkeys = AuthnDepsModule(
+        kernel=_kernel(),
+        authn={"main": frozenset({"token", "webauthn"})},
+        eligibility=_gate,
+        webauthn_config=config,
+    )
+    stub: dict[str, Any] = dict.fromkeys(
+        ("authn_challenges", "authn_webauthn_credentials"), lambda ctx, spec: None
+    )
+    documents = Deps.routed({DocumentQueryDepKey: stub, DocumentCommandDepKey: stub})
+    records = [
+        r for r in _evidence(passkeys, documents) if r.component.startswith("authn.webauthn.")
+    ]
+
+    assert [(r.component, r.configured_suite, r.parameters) for r in records] == [
+        ("authn.webauthn.example.com", "cose/ml-dsa-65", {"cose_alg": -49}),
+        ("authn.webauthn.example.com", "cose/es256", {"cose_alg": -7}),
+        ("authn.webauthn.example.com", "cose/rs256", {"cose_alg": -257}),
+        ("authn.webauthn.example.org", "cose/ml-dsa-65", {"cose_alg": -49}),
+        ("authn.webauthn.example.org", "cose/es256", {"cose_alg": -7}),
+        ("authn.webauthn.example.org", "cose/rs256", {"cose_alg": -257}),
+    ]
+    assert all(r.purpose is SIGNATURE and r.custody is None for r in records)
+
+    # A module with no passkey route reports none, even with the configuration set.
+    assert not [
+        r
+        for r in _evidence(_module(webauthn_config=config))
+        if r.component.startswith("authn.webauthn.")
+    ]

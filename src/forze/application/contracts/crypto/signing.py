@@ -58,17 +58,23 @@ def _family(primitive: str) -> str:
 
 
 def signature_suite(suite: str) -> SuiteDescriptor:
-    """The catalogued descriptor of signature *suite*.
+    """The catalogued descriptor of signature *suite*, one framed as ``fzsig1``.
 
     :param suite: The suite id.
     :returns: The descriptor.
     :raises CoreException: ``configuration`` (``core.crypto.policy_declaration``) for a suite
-        outside the catalogue or one whose purpose is not ``signature``, such as a MAC.
+        outside the catalogue, one whose purpose is not ``signature``, such as a MAC, or one
+        framed otherwise, such as a JWS token's.
     """
 
     descriptor = SUITE_CATALOGUE.get(SuiteId(suite))
 
-    if descriptor is None or descriptor.purpose is not CryptoPurpose.SIGNATURE:
+    # A token suite signs another input under the same primitive: never these signatures.
+    if (
+        descriptor is None
+        or descriptor.purpose is not CryptoPurpose.SIGNATURE
+        or descriptor.encoding != "fzsig1"
+    ):
         raise _declaration_error(f"{suite!r} is not a catalogued signature suite")
 
     return descriptor

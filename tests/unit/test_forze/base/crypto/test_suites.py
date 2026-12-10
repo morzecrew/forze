@@ -20,6 +20,7 @@ from forze.base.crypto import (
     suite_by_code,
     v1_suite,
 )
+from forze.base.crypto.mldsa import _SIZES as _MLDSA_SIZES  # pyright: ignore[reportPrivateUsage]
 from forze.base.exceptions import CoreException, ExceptionKind
 
 pytestmark = pytest.mark.unit
@@ -143,6 +144,77 @@ _RELEASED = (
     ),
 )
 
+_ML_DSA = {"ml-dsa-44": (1312, 2420), "ml-dsa-65": (1952, 3309), "ml-dsa-87": (2592, 4627)}
+
+
+def _token(code: int, encoding: str, name: str, primitive: str, *extra: str) -> dict[str, Any]:
+    jws = encoding == "jws-compact"
+    sizes = _ML_DSA.get(primitive)
+
+    return {
+        "code": code,
+        "id": f"{'jws' if jws else 'cose'}/{name}",
+        "purpose": "signature",
+        "primitive": primitive,
+        "encoding": encoding,
+        "framing": "compact" if jws else "assertion",
+        "transcript": "header+payload" if jws else "authenticator-data+client-data-hash",
+        "key_role": "signing_keypair",
+        "reader_generation": 1,
+        "parameters": (
+            {} if sizes is None else {"public_key": sizes[0], "signature": sizes[1], "context": 0}
+        ),
+        "limits": {},
+        "properties": {"publicly_verifiable", *extra},
+        "leakage": set(),
+    }
+
+
+_PQ = "pq_signature"
+_CAT5 = "nist_category_5"
+
+_RELEASED = (
+    *_RELEASED,
+    (
+        *_RELEASED[-1],
+        {
+            "code": 16,
+            "id": "jws/hs256",
+            "purpose": "mac",
+            "primitive": "hmac-sha256",
+            "encoding": "jws-compact",
+            "framing": "compact",
+            "transcript": "header+payload",
+            "key_role": "mac_key",
+            "reader_generation": 1,
+            "parameters": {},
+            "limits": {},
+            "properties": set(),
+            "leakage": set(),
+        },
+        _token(17, "jws-compact", "rs256", "rsa-pkcs1v15-sha256"),
+        _token(18, "jws-compact", "rs384", "rsa-pkcs1v15-sha384"),
+        _token(19, "jws-compact", "rs512", "rsa-pkcs1v15-sha512"),
+        _token(20, "jws-compact", "es256", "ecdsa-p256-sha256"),
+        _token(21, "jws-compact", "es384", "ecdsa-p384-sha384"),
+        _token(22, "jws-compact", "es512", "ecdsa-p521-sha512"),
+        _token(23, "jws-compact", "eddsa", "eddsa"),
+        _token(24, "jws-compact", "ml-dsa-44", "ml-dsa-44", _PQ),
+        _token(25, "jws-compact", "ml-dsa-65", "ml-dsa-65", _PQ),
+        _token(26, "jws-compact", "ml-dsa-87", "ml-dsa-87", _PQ, _CAT5),
+        _token(27, "cose", "es256", "ecdsa-p256-sha256"),
+        _token(28, "cose", "eddsa", "eddsa"),
+        _token(29, "cose", "es384", "ecdsa-p384-sha384"),
+        _token(30, "cose", "es512", "ecdsa-p521-sha512"),
+        _token(31, "cose", "ps256", "rsa-pss-sha256"),
+        _token(32, "cose", "rs256", "rsa-pkcs1v15-sha256"),
+        _token(33, "cose", "es256k", "ecdsa-secp256k1-sha256"),
+        _token(34, "cose", "ml-dsa-44", "ml-dsa-44", _PQ),
+        _token(35, "cose", "ml-dsa-65", "ml-dsa-65", _PQ),
+        _token(36, "cose", "ml-dsa-87", "ml-dsa-87", _PQ, _CAT5),
+    ),
+)
+
 _SUITE_ID = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9.-]*)?")
 
 
@@ -199,6 +271,18 @@ class TestCatalogue:
         assert sorted(map(_render, SUITE_CATALOGUE.values()), key=lambda e: e["code"]) == list(
             _RELEASED[-1]
         )
+
+    def test_every_ml_dsa_entry_carries_the_primitive_s_lengths(self) -> None:
+        entries = [d for d in SUITE_CATALOGUE.values() if d.primitive in _MLDSA_SIZES]
+
+        assert len(entries) == 8
+
+        for descriptor in entries:
+            parameters = descriptor.parameters
+
+            assert (parameters["public_key"], parameters["signature"]) == _MLDSA_SIZES[
+                descriptor.primitive
+            ]
 
     def test_ids_follow_the_grammar_and_key_the_catalogue(self) -> None:
         for suite_id, descriptor in SUITE_CATALOGUE.items():
