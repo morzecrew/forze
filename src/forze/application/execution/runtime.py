@@ -28,9 +28,12 @@ from forze.application.contracts.querying import (
     hold_cursor_signer,
 )
 from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
     TransportEvidence,
     TransportGuard,
     TransportGuardDepKey,
+    TransportPolicy,
+    url_leg,
 )
 from forze.base.exceptions import CoreException, DenialPosture, bind_denial_posture, exc
 from forze.base.primitives import (
@@ -44,6 +47,7 @@ from forze.base.primitives import (
     hold_isolated_cpu_executor,
     isolated_cpu_executor_bound,
 )
+from forze.base.telemetry import otlp_endpoints
 from forze.base.validators import require_bool_flags
 
 from .context import ExecutionContext
@@ -103,6 +107,38 @@ def _positive_cpu_workers(
             "leave it None for default sizing.",
             code=f"core.runtime.{attribute.name}_invalid",
         )
+
+
+# ....................... #
+
+
+_OTLP_TARGETS = {"traces": "forze:OTLPSpanExporter", "metrics": "forze:OTLPMetricExporter"}
+"""What each signal's OTLP leg is exempted and declared local under."""
+
+
+def _admit_otlp_legs(guard: TransportGuard) -> None:
+    """Judge the leg of each OTLP exporter the telemetry bootstrap installed.
+
+    The exporter sends over ``requests``, which verifies the chain and the hostname, negotiates
+    TLS 1.2 and up, and takes no context forze builds. An empty certificate variable leaves that
+    undetermined: some exporter versions pass it to requests, which then verifies nothing. The
+    exporter was built before any posture, so the policy fills nothing, and it may have exported
+    before the runtime judged it.
+    """
+
+    for signal, endpoint in otlp_endpoints().items():
+        leg = url_leg(
+            endpoint.url,
+            target=_OTLP_TARGETS[signal],
+            kind="telemetry",
+            policy=TransportPolicy(),
+        )
+        leg = attrs.evolve(leg, accepts_context=False)
+
+        if leg.encrypted and endpoint.certificate == "":
+            leg = attrs.evolve(leg, verifies_chain=None, verifies_hostname=None)
+
+        guard.admit(leg)
 
 
 # ....................... #
@@ -423,6 +459,8 @@ class ExecutionRuntime:
         posture = self.posture
 
         if posture is None:
+            _admit_otlp_legs(DEFAULT_TRANSPORT_GUARD)
+
             return deps
 
         ledger = deps.store.plain_deps.get(CryptoEvidenceDepKey)
@@ -439,6 +477,7 @@ class ExecutionRuntime:
                 else None
             ),
         )
+        _admit_otlp_legs(transport_guard)
         store = attrs.evolve(
             deps.store,
             plain_deps={**deps.store.plain_deps, TransportGuardDepKey: transport_guard},

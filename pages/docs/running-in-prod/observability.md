@@ -554,6 +554,10 @@ Bringing your own SDK is still fine and still supported — `bootstrap_telemetry
 replaces a provider you installed; pass `on_existing_provider="error"` if you would rather
 find out loudly than have it quietly do nothing.
 
+- **Transport floor.** Each OTLP exporter `bootstrap_telemetry` installed is judged from its
+  endpoint when the runtime is built; [OTLP exporters](transport-security.md#otlp-exporters)
+  lists what passes.
+
 ## Where the signals go
 
 [The Grafana stack](grafana-stack.md) is the prescriptive other half: one

@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -31,6 +32,9 @@ class FirestoreStartupHook(LifecycleHook):
     lazy_transaction: bool = True
     """Defer ``_begin`` to the first operation inside a transaction scope."""
 
+    step_id: str = "firestore_lifecycle"
+    """The step's id; the leg is judged under ``forze_firestore:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
@@ -40,6 +44,8 @@ class FirestoreStartupHook(LifecycleHook):
             project_id=self.project_id,
             database=self.database,
             lazy_transaction=self.lazy_transaction,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_firestore:{self.step_id}",
         )
 
 
@@ -70,6 +76,7 @@ def firestore_lifecycle_step(
         startup=FirestoreStartupHook(
             project_id=project_id,
             database=database,
+            step_id=name,
         ),
         shutdown=FirestoreShutdownHook(),
     )

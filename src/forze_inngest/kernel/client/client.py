@@ -9,6 +9,9 @@ from typing import final
 import attrs
 import inngest
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportGuard
+
+from .. import transport
 from .._logger import logger
 from .config import InngestConfig
 from .port import InngestClientPort
@@ -50,6 +53,36 @@ class InngestClient(InngestClientPort):
         repr=False,
     )
 
+    __judged: bool = attrs.field(default=False, init=False)
+    """Whether a guard has judged the client's legs."""
+
+    # ....................... #
+
+    async def initialize(
+        self,
+        *,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_inngest:InngestClient",
+    ) -> None:
+        """Admit the legs to the Event API and the REST API. Opens nothing: the SDK sends per
+        call.
+
+        Each call judges the legs again, under the guard and target it brings.
+
+        :param transport_guard: The guard the legs are admitted with; ``None`` reports and never
+            refuses.
+        :param transport_target: The target the legs are judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses a leg.
+        """
+
+        guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+
+        for leg in transport.legs(self._sdk, target=transport_target):
+            guard.admit(leg)
+
+        self.__judged = True
+
     # ....................... #
 
     @property
@@ -71,6 +104,10 @@ class InngestClient(InngestClientPort):
         self,
         events: inngest.Event | list[inngest.Event],
     ) -> list[str]:
+        if not self.__judged:
+            # Never initialized: the legs are still judged, under the default guard.
+            await self.initialize()
+
         ids = await self._sdk.send(events)
         logger.debug("Inngest events sent", count=len(ids))
         return ids

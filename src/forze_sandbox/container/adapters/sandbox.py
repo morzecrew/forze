@@ -41,6 +41,7 @@ from forze.application.contracts.sandbox import (
     validate_stream_supported,
 )
 from forze.application.contracts.storage import StorageSpec, UploadedObject
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.integrations.sandbox import (
     budget_seconds,
     mask_secrets,
@@ -176,7 +177,9 @@ class ContainerSandbox:
         )
 
         engine = ContainerEngine(
-            self.config.docker_host, timeout=self.config.connect_timeout.total_seconds()
+            self.config.docker_host,
+            timeout=self.config.connect_timeout.total_seconds(),
+            transport_guard=transport_guard_of(self.ctx.deps),
         )
         container: str | None = None
 

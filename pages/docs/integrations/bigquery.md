@@ -59,6 +59,7 @@ lifecycle = LifecyclePlan.from_steps(bigquery_lifecycle_step(project_id="my-proj
 
 ## Notes
 
+- **Transport floor.** Each client and tenant client is judged from its API root before it connects; [BigQuery](../running-in-prod/transport-security.md#bigquery) lists what passes.
 - **Tables are pre-provisioned**; queries are named Standard SQL with `@param`
   placeholders bound from each query's params model. Forze does **not** rewrite
   read SQL — qualify tables yourself.

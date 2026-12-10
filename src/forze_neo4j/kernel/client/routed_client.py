@@ -13,10 +13,12 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportLeg
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.primitives.fingerprint import build_routing_fingerprint
 
+from .. import transport
 from .client import Neo4jClient
 from .port import Neo4jClientPort
 from .routing_credentials import Neo4jRoutingCredentials
@@ -105,6 +107,11 @@ class RoutedNeo4jClient(
 
     # ....................... #
 
+    def transport_leg(self, creds: Neo4jRoutingCredentials) -> TransportLeg:
+        policy = (self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy
+
+        return transport.leg(creds.uri.get_secret_value(), target=self.leg_target, policy=policy)
+
     async def initialize_client(
         self,
         tenant_id: UUID,
@@ -128,7 +135,13 @@ class RoutedNeo4jClient(
             if creds.username is not None and creds.password is not None
             else None
         )
-        await client.initialize(creds.uri, auth=auth, config=self.pool_config)
+        await client.initialize(
+            creds.uri,
+            auth=auth,
+            config=self.pool_config,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
+        )
 
         return client
 

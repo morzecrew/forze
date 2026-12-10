@@ -32,7 +32,7 @@ from forze_duckdb.execution.deps import DuckDbClientDepKey
 from forze_duckdb.execution.lifecycle.pool import (
     DuckDbStartupHook,
     _merge_extensions,
-    _resolve_secret_statements,
+    _resolve_payloads,
 )
 from forze_duckdb.kernel.sources import compile_source, source_extensions
 from forze_kits.adapters.secrets import MappingSecrets
@@ -49,9 +49,12 @@ class _FakeDeps:
     def provide(self, key: Any) -> Any:
         return self._mapping[key]
 
+    def exists(self, key: Any) -> bool:
+        return key in self._mapping
+
 
 class _FakeCtx:
-    """Stand-in for :class:`ExecutionContext` exposing only ``deps.provide``."""
+    """Stand-in for :class:`ExecutionContext` exposing only ``deps.provide`` and ``exists``."""
 
     def __init__(self, mapping: dict[Any, Any]) -> None:
         self.deps = _FakeDeps(mapping)
@@ -219,10 +222,11 @@ async def test_secret_ref_resolved_via_secrets_backend() -> None:
     )
     cred = S3Credentials(name="lake", secret_ref=SecretRef(path="lake/s3"))
 
-    statements = await _resolve_secret_statements(
+    payloads = await _resolve_payloads(
         _ctx({SecretsDepKey: secrets}),
         (cred,),
     )
+    statements = [cred.render(payload) for payload in payloads]
 
     assert len(statements) == 1
     assert "KEY_ID 'AKIA'" in statements[0]

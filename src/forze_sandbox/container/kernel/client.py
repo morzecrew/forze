@@ -26,9 +26,17 @@ import json
 import ssl
 from collections.abc import AsyncIterator, Mapping
 from typing import IO, Any, Final, Literal, cast, final
+from urllib.parse import urlsplit
 
 import httpx
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TlsFloor,
+    TransportGuard,
+    TransportLeg,
+    channel_of,
+)
 from forze.base.exceptions import exc
 
 # ----------------------- #
@@ -113,6 +121,59 @@ def endpoint(docker_host: str) -> tuple[httpx.AsyncBaseTransport, str]:
         "unix://, tcp://, http:// or https:// endpoint.",
         code="sandbox_container_endpoint_invalid",
         details={"docker_host": docker_host},
+    )
+
+
+def leg(docker_host: str, *, target: str) -> TransportLeg:
+    """The leg to the daemon at *docker_host*, an endpoint :func:`endpoint` accepts.
+
+    ``unix://`` is a Unix socket, ``tcp://`` and ``http://`` are plaintext, and ``https://``
+    verifies the chain and the hostname, TLS 1.2 and up: on httpx's default context for the
+    API calls, and on Python's for the one that carries standard input. Neither takes a
+    context forze builds, and the client brings its own transport, so no environment proxy
+    carries it.
+
+    :param docker_host: The daemon's endpoint.
+    :param target: What the leg is judged and exempted under.
+    """
+
+    if docker_host.startswith("unix://"):
+        return TransportLeg(
+            target=target,
+            kind="sandbox",
+            host=docker_host.removeprefix("unix://") or None,
+            channel="unix",
+            encrypted=False,
+            verifies_chain=None,
+            verifies_hostname=None,
+            min_tls=None,
+            stack="python-ssl",
+            policy_context=False,
+        )
+
+    parts = urlsplit(docker_host)
+    tls = parts.scheme == "https"
+    host = parts.hostname
+
+    try:
+        port = parts.port or (443 if tls else 2375)
+
+    except ValueError:
+        port = None
+
+    return TransportLeg(
+        target=target,
+        kind="sandbox",
+        host=host,
+        channel=channel_of(host) if host else "tcp",
+        encrypted=tls,
+        verifies_chain=True if tls else None,
+        verifies_hostname=True if tls else None,
+        min_tls=TlsFloor.TLS1_2 if tls else None,
+        stack="python-ssl",
+        policy_context=False,
+        port=port,
+        accepts_context=False,
     )
 
 
@@ -220,8 +281,29 @@ class ContainerEngine:
     a caller writes.
     """
 
-    def __init__(self, docker_host: str, *, timeout: float) -> None:
+    def __init__(
+        self,
+        docker_host: str,
+        *,
+        timeout: float,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_sandbox:ContainerEngine",
+    ) -> None:
+        """Build the client; nothing connects until the first call.
+
+        :param docker_host: The daemon's endpoint (see :func:`endpoint`).
+        :param timeout: Seconds to wait for a connection.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration`` when :func:`endpoint` refuses *docker_host*,
+            or, code ``core.transport.refused``, when the guard refuses the leg.
+        """
+
         transport, base_url = endpoint(docker_host)
+        (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(
+            leg(docker_host, target=transport_target)
+        )
         self._docker_host = docker_host
         self._timeout = timeout
         self._client = httpx.AsyncClient(

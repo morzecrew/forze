@@ -13,6 +13,7 @@ from forze.application.contracts.durable.workflow import (
 )
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.tenancy import require_tenant_global
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -50,11 +51,19 @@ class TemporalStartupHook(LifecycleHook):
     )
     """Workflow route configs keyed by workflow name (for schedule bootstrap)."""
 
+    step_id: str = "temporal_lifecycle"
+    """The step's id; the leg is judged under ``forze_temporal:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         temporal_client = cast(TemporalClient, ctx.deps.provide(TemporalClientDepKey))
-        await temporal_client.initialize(self.host, config=self._resolved_config(ctx))
+        await temporal_client.initialize(
+            self.host,
+            config=self._resolved_config(ctx),
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_temporal:{self.step_id}",
+        )
 
         if self.bootstrap_schedules:
             await _bootstrap_schedules(ctx, workflow_configs=self.workflow_configs)
@@ -180,6 +189,7 @@ def temporal_lifecycle_step(
         config=config,
         bootstrap_schedules=bootstrap_schedules,
         workflow_configs=workflow_configs,
+        step_id=name,
     )
 
     return LifecycleStep(
@@ -213,7 +223,8 @@ def routed_temporal_lifecycle_step(
     @attrs.define(slots=True, frozen=True, kw_only=True)
     class _RoutedTemporalStartupHook(LifecycleHook):
         async def __call__(self, ctx: ExecutionContext) -> None:
-            await client.startup()
+            # The routed step's own startup, which hands the client the scope's guard.
+            await base.startup(ctx)
             await _bootstrap_schedules(ctx, workflow_configs=workflow_configs)
 
     return LifecycleStep(

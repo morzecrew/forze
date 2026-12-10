@@ -260,27 +260,41 @@ class RoutedTenantClientBase(Generic[C]):
 
         return None
 
+    def transport_legs(self, tenant_id: UUID, creds: Any) -> tuple[TransportLeg, ...] | None:
+        """Every leg a client built for *tenant_id* from *creds* will open, read without I/O.
+
+        Override it for a client that opens more than one leg, or reads one from outside the
+        secret. The default is :meth:`transport_leg`'s leg alone, and ``None`` where that is.
+        """
+
+        leg = self.transport_leg(creds)
+
+        return None if leg is None else (leg,)
+
     # ....................... #
 
     async def _create_client(self, tenant_id: UUID) -> C:
         creds = await self.resolve_credentials(tenant_id)
         guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
-        leg = self.transport_leg(creds)
+        legs = self.transport_legs(tenant_id, creds)
         # This build's evidence source, held by the guard in memory and never exported: a
         # tenant's next client, built while this one lives on, is a source of its own.
         source = (id(self), tenant_id, object())
 
         try:
-            if leg is None:
+            if legs is None:
                 guard.admit_unjudged(self.leg_target)
 
-            else:
+            for leg in legs or ():
                 guard.admit(leg, tenant=source)
 
-        except CoreException as error:
+        except BaseException as error:
+            # What legs admitted before the failure showed goes with the build.
+            guard.forget(source)
+
             # Not cached: the pool keeps nothing for a refused build, so the next call
             # re-resolves the tenant's secret, and a corrected one recovers without a restart.
-            if error.code == TRANSPORT_REFUSED:
+            if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
                 logger.warning(
                     "transport.tenant.refused",
                     tenant_id=str(tenant_id),
@@ -296,7 +310,7 @@ class RoutedTenantClientBase(Generic[C]):
             guard.forget(source)
             raise
 
-        if leg is not None:
+        if legs is not None:
             self._sources[id(client)] = (guard, source)
 
         return client

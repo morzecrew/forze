@@ -26,9 +26,20 @@ leg is read from, the settings it treats as verification off, and how to make it
 | `forze_s3` | clients, tenant clients, a storage's own client, each client a `DeferredS3Client` builds for a credential set | `forze_s3:S3Client`, `forze_s3:DeferredS3Client` |
 | `forze_gcs` | clients, tenant clients | `forze_gcs:GCSClient` |
 | `forze_socketio` | the Redis backplane, each time it connects | `forze_socketio:FanoutRedisManager` |
+| `forze_bigquery` | clients, tenant clients | `forze_bigquery:BigQueryClient` |
+| `forze_clickhouse` | clients, tenant clients | `forze_clickhouse:ClickHouseClient` |
+| `forze_duckdb` | the extension repository, typed object stores and `http(s)` sources; a tenant's catalog, identity provider, vended store and DuckLake metadata database | `forze_duckdb:DuckDbClient` |
+| `forze_firestore` | clients, tenant clients | `forze_firestore:FirestoreClient` |
+| `forze_meilisearch` | clients, tenant clients | `forze_meilisearch:MeilisearchClient` |
+| `forze_neo4j` | clients, tenant clients | `forze_neo4j:Neo4jClient` |
+| `forze_temporal` | clients, tenant clients | `forze_temporal:TemporalClient` |
+| `forze_inngest` | the Event API and REST API each client and tenant client sends to | `forze_inngest:InngestClient` |
+| `forze_sandbox` | the container daemon, for each run | `forze_sandbox:ContainerEngine` |
+| `forze` | the OTLP exporters `bootstrap_telemetry` installed | `forze:OTLPSpanExporter`, `forze:OTLPMetricExporter` |
 
-A tenant-routed client in any other package reports `transport not judged`. A static client in
-another package is not judged yet, so `enforce` covers the packages above only.
+A tenant-routed client of your own, built on the routed base without `transport_leg` or
+`transport_legs`, reports `transport not judged`. The load generator, `forze_load`, is not
+judged.
 
 A client that is already open, such as one a test or an earlier step opened, is judged again by
 the guard each later `initialize` brings: the call raises where that guard refuses the open leg.
@@ -228,6 +239,160 @@ runs in. Either one refusing halts the run.
 - **Policy fills:** as for Redis, into the backplane's Redis options, only where neither the URL
   nor `redis_options` sets them.
 
+## BigQuery
+
+- **Read from:** the API root, `https://www.googleapis.com/bigquery/v2` unless
+  `BIGQUERY_EMULATOR_HOST` replaces it. An address without a scheme is `http`.
+- **Verification off:** never. An emulator (a loopback host, or any host under
+  `allow_insecure_emulator=True`) is reached without credentials, and over `https` it is still
+  verified. Over `http` on loopback it is a local leg.
+- **Passes with:** the default root, or an `https` emulator host whose certificate verifies.
+- **Trust roots:** the system's store.
+- **Policy fills:** `ca_file` or a TLS 1.3 floor builds the verifying context of the HTTP session
+  the client runs on, so token requests take it too. The session reads no proxy from the
+  environment, and closes with the client.
+
+## ClickHouse
+
+- **Read from:** `ClickHouseConfig.secure` and `port`, or a tenant's. `secure=True` is HTTPS, and
+  so is port 443 or 8443 with `secure=False`, as clickhouse-connect infers it. Any other port
+  with `secure=False` is plaintext HTTP.
+- **Passes with:** HTTPS. clickhouse-connect verifies the chain and the hostname, and forze turns
+  neither off.
+- **Proxied:** `https_proxy` or `http_proxy` for the scheme, unless `NO_PROXY` names the host, as
+  clickhouse-connect reads them.
+- **Trust roots:** the system's store.
+- **TLS floor:** TLS 1.2. clickhouse-connect builds its own context and takes none from forze, so
+  a TLS 1.3 policy floor is a `TLS floor below policy` finding.
+- **Policy fills:** `ca_file` is passed as `ca_cert`, which adds to the system's store.
+
+## DuckDB
+
+- **Read from:** what the client compiles: the extension repository `INSTALL` downloads from,
+  each typed object store, and each typed source whose path is an `http(s)` URL.
+  - The repository is `custom_extension_repository`, else `http://extensions.duckdb.org`, which
+    serves `httpfs` over plain HTTP. A client that installs nothing opens no repository leg.
+  - `S3Credentials` reach their `endpoint` (`s3.amazonaws.com` by default) over HTTPS unless
+    `use_ssl` is off. `GcsCredentials` reach `storage.googleapis.com`.
+- **Verification off:** `httpfs_client_implementation='httplib'` without
+  `enable_server_cert_verification` on. The default client, curl, verifies the chain and the
+  hostname whatever that setting says. A raw secret, raw source or bootstrap statement naming
+  either setting leaves verification undetermined.
+- **Passes with:** `https` destinations, and the extensions shipped in the image and loaded with
+  `install_extensions=False`. Installing from an `https` repository needs `httpfs` installed
+  first.
+- **Proxied:** an environment proxy, or `http_proxy` in `connect_config` or a statement.
+- **Trust roots:** DuckDB's own, or the file `ca_cert_file` names.
+- **TLS floor:** TLS 1.2, on either client. No policy context reaches DuckDB, so the policy's
+  `ca_file` is not used and a TLS 1.3 policy floor is a `TLS floor below policy` finding.
+- **Tenant instances:** a `RoutedDuckDbClient` judges a tenant's legs from its catalog before it
+  builds the instance.
+  - Iceberg: the catalog `uri`, the identity provider's `oauth2_server_uri`, and the store the
+    catalog vends credentials for. That store's endpoint arrives with a table, so its leg is
+    undetermined, and an Iceberg tenant passes in production only with its target exempt.
+  - DuckLake: the metadata database, reached through the `postgres` extension's libpq, which
+    reads `PGSSLMODE` and `PGSSLMINPROTOCOLVERSION`, and connects to `PGHOSTADDR` where it is
+    set. The default, `prefer`, verifies nothing and may fall back to plaintext; `verify-full`
+    passes. An `s3://` data path adds its store's leg.
+- **Not judged:** a destination only a statement names: a URL in a query, a raw scan
+  expression, a raw `CREATE SECRET`, a bootstrap statement. The same holds for the store an
+  `s3://` or `gs://` path reaches through a raw secret. A `DeltaSource` over `http(s)` is read by
+  the `delta` extension's own client, so its leg is undetermined.
+
+## Firestore
+
+- **Read from:** `FIRESTORE_EMULATOR_HOST`; unset, the SDK reaches `firestore.googleapis.com:443`.
+- **Verification off:** an emulator host, which the SDK reaches on an insecure gRPC channel:
+  plaintext, a local leg on loopback and a `plaintext transport` finding otherwise.
+- **Passes with:** no emulator host: gRPC's TLS, chain and hostname verified against gRPC's roots.
+- **TLS floor:** TLS 1.2. The SDK takes no policy `ca_file` or TLS 1.3 floor, so a TLS 1.3 policy
+  floor is a `TLS floor below policy` finding.
+
+## Meilisearch
+
+- **Read from:** the URL. `http://` is plaintext and `https://` is TLS.
+- **Passes with:** `https://`, whose chain and hostname the SDK's httpx2 client verifies.
+- **Proxied:** an environment proxy for the URL's scheme, which the SDK's httpx2 client reads.
+- **Trust roots:** httpx2's: `SSL_CERT_FILE` or `SSL_CERT_DIR`, else the system's store.
+- **TLS floor:** TLS 1.2, or the policy's TLS 1.3 floor.
+- **Policy fills:** `ca_file` or a TLS 1.3 floor builds the verifying context the SDK's client is
+  given as `verify`. A TLS 1.3 floor alone keeps httpx2's anchors; a `ca_file` replaces them.
+
+## Neo4j
+
+- **Read from:** the URI's scheme. `bolt`, `neo4j` and `http` are plaintext; `bolt+s`, `neo4j+s`
+  and `https` are TLS; `bolt+ssc` and `neo4j+ssc` are TLS with verification off.
+- **Verification off:** `+ssc`, which trusts any certificate and checks no hostname.
+- **Always a network leg:** a `neo4j` scheme routes, and the driver goes on to every member the
+  server names, so a loopback host is not a local leg and a `LocalLeg` does not cover it.
+- **Passes with:** `bolt+s`, `neo4j+s` or `https`.
+- **Trust roots:** the system's store.
+- **TLS floor:** TLS 1.2, or the policy's TLS 1.3 floor.
+- **Policy fills:** `ca_file` or a TLS 1.3 floor builds the verifying context the driver runs on,
+  for a `+s` or `https` URI only. The driver takes a context with its plain schemes alone, so
+  forze connects with the plain scheme and the context together; `ca_file` then replaces the
+  system's store. A `+ssc` URI keeps its own trust.
+
+## Temporal
+
+- **Read from:** the address and `TemporalConfig.tls`. `False` is plaintext; `True` or a
+  `TLSConfig` is TLS. An address with a scheme is undetermined.
+- **Passes with:** `tls=True` or a `TLSConfig`, which always verify the chain and a name: the
+  host, or the one `domain` or `verification_server_name` gives.
+- **Trust roots:** the system's store (`SSL_CERT_FILE` included), or `server_root_ca_cert`.
+- **TLS floor:** TLS 1.2. The SDK's Rust core takes no context and no option from the policy, so
+  `ca_file` is not used and a TLS 1.3 policy floor is a `TLS floor below policy` finding.
+- **Proxied:** never; the core reads no proxy from the environment.
+
+## Inngest
+
+- **Read from:** the Event API and REST API origins the SDK resolved: its arguments, then
+  `INNGEST_EVENT_API_BASE_URL`, `INNGEST_API_BASE_URL`, `INNGEST_BASE_URL` or `INNGEST_DEV`, then
+  the Dev Server (`http://127.0.0.1:8288`, a local leg) or Inngest Cloud.
+- **When:** `inngest_lifecycle_step` judges both legs at startup. A client that was never
+  initialized judges them, under the default guard, before its first send. A
+  `RoutedInngestClient` judges a tenant's two legs before it builds the tenant's client, under
+  the guard the step hands it.
+- **Passes with:** `https` origins, which verify the chain and the hostname.
+- **Trust roots:** httpx's bundle (certifi's, or `SSL_CERT_FILE`).
+- **TLS floor:** TLS 1.2. The SDK builds its own HTTP clients, so no policy context reaches them,
+  `ca_file` is not used, and a TLS 1.3 policy floor is a `TLS floor below policy` finding.
+- **Proxied:** an environment proxy carries the SDK's requests.
+
+## Sandbox containers
+
+- **Read from:** `docker_host`. `unix://` is a local leg, `tcp://` and `http://` are plaintext
+  (refused for another host before the guard sees them), `https://` is TLS.
+- **When:** each run, before it connects, under `forze_sandbox:ContainerEngine`, by the guard of
+  the scope that runs it.
+- **Passes with:** `https://`, which verifies the chain and the hostname; or, in production, a
+  Unix socket or loopback daemon the policy declares with a `LocalLeg`.
+- **Trust roots:** httpx's bundle (certifi's, or `SSL_CERT_FILE`) for API calls, and the system's
+  store for the call carrying standard input.
+- **TLS floor:** TLS 1.2. No policy context reaches the client, so a TLS 1.3 policy floor is a
+  `TLS floor below policy` finding.
+
+## OTLP exporters
+
+- **Targets:** `forze:OTLPSpanExporter` and `forze:OTLPMetricExporter`, one per signal that
+  `bootstrap_telemetry` installed with the OTLP exporter. A provider the application installed
+  is its own, and is not judged.
+- **Read from:** `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`,
+  else `OTEL_EXPORTER_OTLP_ENDPOINT`, else `http://localhost:4318`, as the exporter read them
+  when it was built, and whether an environment proxy carries it.
+- **When:** when the runtime is built, since the exporters start before any posture exists. A
+  refused exporter stops the runtime from building, and may already have exported.
+- **Passes with:** an `https` endpoint, which requests verifies for chain and hostname. A
+  collector on loopback over `http` passes in production as a declared `LocalLeg`.
+- **Trust roots:** the file `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` or
+  `OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE` names, else `OTEL_EXPORTER_OTLP_CERTIFICATE`'s. With
+  none set, requests' bundle: `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE`, else certifi's.
+- **Undetermined:** a certificate variable set to an empty value. Some exporter versions hand it
+  to requests as `verify`, which then checks neither the chain nor the hostname.
+- **TLS floor:** TLS 1.2. No policy context reaches the exporter, so the policy's `ca_file` is
+  not used (set `OTEL_EXPORTER_OTLP_CERTIFICATE`), and a TLS 1.3 policy floor is a
+  `TLS floor below policy` finding.
+
 ## Post-quantum key exchange
 
 Each leg can also report which key-exchange group protected it. This release reports and
@@ -257,10 +422,13 @@ refuses nothing.
 | Leg | Status |
 |-----|--------|
 | `forze_http`, `forze_inference`, `forze_identity` (OIDC discovery, JWKS and the rest) | Probed. Each new connection an `HttpClient` opens also reports the group it negotiated, so a classical group seen there fails the target even when the probe was accepted. A connection on an injected transport reports, and is never probed. |
-| RabbitMQ, Kafka, Google Cloud Storage | Probed: aiormq, aiokafka and aiohttp take a context forze builds. Not probed where the client's handshake differs from the probe's: a RabbitMQ URL that turns off verification with `no_verify_ssl`, a CA file the URL or `ssl_cafile` names beside the policy's `ca_file`, a client certificate a RabbitMQ URL names beside it, a GCS emulator, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with. Those are `unknown` (`unobservable`). |
+| RabbitMQ, Kafka, Google Cloud Storage, BigQuery | Probed: aiormq, aiokafka and aiohttp take a context forze builds. Not probed where the client's handshake differs from the probe's: a RabbitMQ URL that turns off verification with `no_verify_ssl`, a CA file the URL or `ssl_cafile` names beside the policy's `ca_file`, a client certificate a RabbitMQ URL names beside it, a GCS emulator, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with. Those are `unknown` (`unobservable`). |
+| Meilisearch, Neo4j | Probed: httpx2 and the Neo4j driver take a context forze builds. Not probed for a `+ssc` URI, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with: those are `unknown` (`unobservable`). |
 | Postgres, MongoDB, Redis, the Socket.IO backplane | `unknown` (`unobservable`): libpq, pymongo and redis-py run their handshakes on contexts forze does not build. |
+| ClickHouse, DuckDB, Inngest, sandbox containers, OTLP exporters | `unknown` (`unobservable`): clickhouse-connect, DuckDB's HTTP clients and its `postgres` extension, the Inngest SDK, the daemon client and requests take no context from forze. |
 | AWS KMS, S3, SQS, SageMaker, Vault | `unknown` (`unobservable`): aiobotocore and hvac take no context from forze. |
-| Google Cloud and Yandex Cloud KMS | `unknown` (`unobservable`): gRPC runs its own TLS stack. |
+| Google Cloud and Yandex Cloud KMS, Firestore | `unknown` (`unobservable`): gRPC runs its own TLS stack. |
+| Temporal | `unknown` (`unobservable`): the SDK's Rust core runs its own TLS stack. |
 | A proxied leg | `unknown` (`unobservable`), with `parameters["route"]` set to `proxied`: a probe cannot follow the proxy. |
 | A declared local leg | `unknown` (`unobservable`), with `parameters["route"]` set to `local_gateway`. |
 
@@ -283,7 +451,9 @@ A registry frozen by the command itself has observed nothing.
 - **Credential legs an SDK opens on its own.** botocore calls AWS STS and reads the instance
   metadata and container credential endpoints, which are link-local `http` by design.
   google-auth fetches tokens from Google's token endpoints, and the Yandex Cloud SDK exchanges
-  credentials with its IAM endpoint. forze holds none of their settings.
+  credentials with its IAM endpoint. forze holds none of their settings. gcloud-aio, under
+  BigQuery and Google Cloud Storage, fetches tokens on the client's judged session, and from
+  the instance metadata server over `http` when no key file is given.
 - **The wire.** Each leg is judged from its configuration before it connects. Only the key
   exchange is observed on a connection, as
   [Post-quantum key exchange](#post-quantum-key-exchange) describes.
