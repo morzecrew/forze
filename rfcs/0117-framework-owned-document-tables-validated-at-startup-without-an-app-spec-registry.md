@@ -1,6 +1,6 @@
 # RFC 0117 — Framework-owned document tables validated at startup without an app spec registry
 
-- **Status:** 🚧 In progress — the maintainer accepted it on 2026-12-10, and P1 is being built.
+- **Status:** 📝 Draft — the maintainer accepted it on 2026-12-10, and P1 is being built.
   Its open questions were settled the same day (§11), except which preset provider carries the
   specs, which is settled in P3 (§10). PR #1154, which makes the startup finding name the
   manual fix, is the stopgap until this ships.
