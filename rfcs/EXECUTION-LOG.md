@@ -23010,6 +23010,23 @@ The maintainer accepted every row proposed by Unit 90 on 2026-12-10. D-1550 is R
 which amends row 14. D-1551 is RFC 0103 row 20, which amends row 5's carrier in §5.1; D-1309's
 last sentence is superseded by it and stays as written.
 
+## D-1552 — A module passed twice was counted twice, from a review of the acceptance
+
+- **Touches:** RFC 0091 row 15 (D-1550), which says an object is counted once. The row stands.
+- **Found:** `_contributors` (`deps/registry.py`) skipped a provider it already held but kept
+  every module, so `DepsRegistry.from_modules(m, m)` carried `m` twice in
+  `lifecycle_contributors` and the runtime refused its steps as not unique. The function's own
+  docstring says an object counts once. The module loop predates Unit 90 (v0.28.0); D-1550
+  stated the rule without carrying it to modules.
+- **Built:** no code here. #1159 skips a module already held, by identity, as the provider loop
+  does.
+- **Evidence:** `test_lifecycle_contributors.py::TestContributedSteps::
+  test_a_module_passed_twice_contributes_once` fails on `main` at 8a4ba0b2c.
+- **Class:** `drift`.
+- **Action:** decided (corrects D-1550's build; row 15 stands).
+
+**Drift count: 1.** Three entries, D-1550 and D-1551 (`discovery`) and D-1552 (`drift`).
+
 ---
 
 # Unit 91 · RFC 0109 row 14 — two authn modules share one source limit (#1150)
