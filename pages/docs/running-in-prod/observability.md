@@ -399,6 +399,15 @@ Name a package root and the stdlib logger hierarchy carries the setting to every
 logger under it (`forze_postgres.kernel`, `forze_postgres.adapters`, …), so there
 is nothing per-subpackage to enumerate.
 
+`forze_fastapi` logs under `fastapi.*` names, outside the `forze` hierarchy. Pass its
+`FASTAPI_LOGGER_NAMES` so the list stays current when a release adds a logger:
+
+```python
+from forze_fastapi import FASTAPI_LOGGER_NAMES
+
+bootstrap_logging(logger_names=["forze_postgres", *FASTAPI_LOGGER_NAMES])
+```
+
 Naming loggers narrows capture, not redaction: a logger you did not list still reaches a
 scrubbing handler on the root at `warning` and above (or your `level`, if higher), and
 prints scrubbed on the configured stream where Python's last-resort handler printed it raw

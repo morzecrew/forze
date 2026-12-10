@@ -41,7 +41,8 @@ def postgres_document_schema_spec_for_binding(
     side another service writes through.
 
     :param warn_undeclared: Whether to report unique indexes no guarantee declares. Pass
-        ``False`` for a spec the framework owns, such as a ``forze_identity`` one.
+        ``False`` for a spec the framework owns, such as a ``forze_identity`` one. One over part
+        of a declared unique key is reported either way.
     :param bound_relations: The relation of each document the same module binds, by route name,
         where a declared ``Reference`` must point its foreign key. A spec declaring one is
         refused at validation when the spec it names is missing here.

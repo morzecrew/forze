@@ -41,8 +41,10 @@ from forze_postgres.kernel.catalog.owned import (
     OwnedColumn,
     OwnedIndex,
     OwnedRelationShape,
+    diff_outcome,
     diff_relation,
     document_shape,
+    render_diff,
     render_sql,
 )
 from forze_postgres.kernel.catalog.owned.documents import column_type
@@ -838,6 +840,181 @@ def test_a_unique_index_that_lets_nulls_repeat_does_not_keep_the_declared_one() 
     ]
     # The declared index itself counts NULL as one value: nothing reads that as a conflict.
     assert not [block for block in delta.blocks if block.finding == "conflict_target"]
+    # Over the declared key's own columns, so it narrows nothing.
+    assert not [block for block in delta.blocks if block.finding == "narrowing_unique"]
+
+
+def _beside_the_key(*found: IndexShapeInfo) -> CatalogRelation:
+    catalog = _role_catalog(nulls_not_distinct=True)
+
+    return attrs.evolve(catalog, indexes=(*catalog.indexes, *found))
+
+
+def test_a_unique_index_left_over_from_a_narrower_key_needs_a_person() -> None:
+    # The pair index from before the scope column: one role per principal across every scope.
+    delta = diff_relation(
+        _role_bindings(), _beside_the_key(_index(("principal_id", "role_id"), name="pair"))
+    )
+
+    assert [block.finding for block in delta.blocks] == ["narrowing_unique"]
+    assert diff_outcome([delta]) == "refusal"
+
+    text = render_diff([delta], version="0.0.0")
+
+    assert (
+        "-- REFUSED: the unique index pair on (principal_id, role_id) of app.bindings is "
+        "narrower than the unique key (principal_id, role_id, scope_tenant_id) forze declares, "
+        "so it refuses rows that differ only in (scope_tenant_id)."
+    ) in text
+    assert "-- DROP INDEX CONCURRENTLY app.pair;" in text
+
+
+@pytest.mark.parametrize(
+    ("found", "reported"),
+    [
+        # The column order is not a prefix question: uniqueness holds over the set.
+        (_index(("role_id", "principal_id"), name="pair"), True),
+        (_index(("scope_tenant_id",), name="pair"), True),
+        # How the narrower index compares nulls gives back none of the rows it refuses.
+        (_index(("principal_id", "role_id"), name="pair", nulls_not_distinct=True), True),
+        # A predicate that names no dropped column cannot hold it to one value.
+        (
+            attrs.evolve(
+                _index(("principal_id", "role_id"), name="pair"),
+                predicate="(principal_id IS NOT NULL)",
+            ),
+            True,
+        ),
+        # One that names it may: deciding whether it does is the database's job.
+        (
+            attrs.evolve(
+                _index(("principal_id", "role_id"), name="pair"),
+                predicate="(scope_tenant_id IS NULL)",
+            ),
+            False,
+        ),
+        # An expression is not a declared column.
+        (_index(("principal_id", "lower((role_id)::text)"), name="pair"), False),
+        # The key itself, nulls distinct, is not narrower; a wider index refuses less.
+        (_index(("principal_id", "role_id", "scope_tenant_id"), name="pair"), False),
+        (_index(("principal_id", "role_id", "scope_tenant_id", "id"), name="pair"), False),
+        # A plain index refuses nothing.
+        (_index(("principal_id", "role_id"), name="pair", unique=False), False),
+    ],
+)
+def test_only_a_unique_index_over_part_of_a_declared_key_is_reported(
+    found: IndexShapeInfo, reported: bool
+) -> None:
+    findings = [
+        block.finding for block in diff_relation(_role_bindings(), _beside_the_key(found)).blocks
+    ]
+
+    assert ("narrowing_unique" in findings) is reported
+
+
+def test_a_narrowing_unique_constraint_is_dropped_as_a_constraint() -> None:
+    found = attrs.evolve(
+        _index(("principal_id", "role_id"), name="pair"),
+        backs_constraint=True,
+        owns_constraint=True,
+    )
+    text = render_diff([diff_relation(_role_bindings(), _beside_the_key(found))], version="0.0.0")
+
+    assert "-- ALTER TABLE app.bindings DROP CONSTRAINT pair;" in text
+
+
+def _keyed_store(primary_key: tuple[str, ...], *unique: tuple[str, ...]) -> BoundOwnedRelation:
+    shape = OwnedRelationShape(
+        owner="Store",
+        since="0.25.0",
+        columns=tuple(
+            OwnedColumn(name=name, type="text", nullable=False) for name in ("a", "b", "c")
+        ),
+        primary_key=primary_key,
+        indexes=tuple(
+            OwnedIndex(keys=keys, unique=True, required=True, comment="c") for keys in unique
+        ),
+    )
+
+    return BoundOwnedRelation(route="x", schema="app", name="x", shape=shape)
+
+
+@pytest.mark.parametrize(
+    ("relation", "found", "reported"),
+    [
+        # A primary key is a declared unique key too.
+        (_keyed_store(("a", "b")), ("a",), True),
+        # A one-column key has no smaller part: an index over that column narrows nothing.
+        (_keyed_store(("a",), ("b",)), ("b",), False),
+        # Narrower than one key, but another declared key already refuses what it refuses.
+        (_keyed_store(("a",), ("b",), ("b", "c")), ("b",), False),
+    ],
+)
+def test_a_store_table_reports_an_index_over_part_of_its_keys(
+    relation: BoundOwnedRelation, found: tuple[str, ...], reported: bool
+) -> None:
+    shape = relation.shape
+    catalog = CatalogRelation(
+        kind="table",
+        columns=_catalog(shape),
+        primary_key=shape.primary_key,
+        indexes=(
+            _index(shape.primary_key, name="pkey", primary=True),
+            *(
+                _index(index.keys, name=f"idx_{position}")
+                for position, index in enumerate(shape.indexes)
+            ),
+            # Counting nulls as one value, so it is not the declared index itself.
+            _index(found, name="found", nulls_not_distinct=True),
+        ),
+    )
+    findings = [block.finding for block in diff_relation(relation, catalog).blocks]
+
+    assert ("narrowing_unique" in findings) is reported
+
+
+@pytest.mark.parametrize(
+    ("inside", "nulls_not_distinct", "reported"),
+    [
+        # Unfiltered, over a NOT NULL column: it refuses whatever the found index refuses.
+        (OwnedIndex(keys=("a",), unique=True, comment="c"), True, False),
+        # Filtered: it holds among the rows its predicate selects only.
+        (OwnedIndex(keys=("a",), unique=True, where="c IS NOT NULL", comment="c"), False, True),
+        # Over a nullable column, nulls distinct: it lets through the pairs without a `b` that
+        # an index counting nulls refuses, and the wider key allows.
+        (OwnedIndex(keys=("b",), unique=True, comment="c"), True, True),
+        (OwnedIndex(keys=("b",), unique=True, comment="c"), False, False),
+        (OwnedIndex(keys=("b",), unique=True, nulls_not_distinct=True, comment="c"), True, False),
+    ],
+)
+def test_only_a_key_refusing_every_pair_the_index_does_hides_it(
+    inside: OwnedIndex, nulls_not_distinct: bool, reported: bool
+) -> None:
+    shape = OwnedRelationShape(
+        owner="Store",
+        since="0.25.0",
+        columns=(
+            OwnedColumn(name="id", type="text", nullable=False),
+            OwnedColumn(name="a", type="text", nullable=False),
+            OwnedColumn(name="b", type="text", nullable=True),
+            OwnedColumn(name="c", type="text", nullable=False),
+        ),
+        primary_key=("id",),
+        indexes=(inside, OwnedIndex(keys=("a", "b", "c"), unique=True, comment="c")),
+    )
+    relation = BoundOwnedRelation(route="x", schema="app", name="x", shape=shape)
+    catalog = CatalogRelation(
+        kind="table",
+        columns=_catalog(shape),
+        primary_key=("id",),
+        indexes=(
+            _index(("id",), name="pkey", primary=True),
+            _index(("a", "b"), name="found", nulls_not_distinct=nulls_not_distinct),
+        ),
+    )
+    findings = [block.finding for block in diff_relation(relation, catalog).blocks]
+
+    assert ("narrowing_unique" in findings) is reported
 
 
 @pytest.mark.parametrize("tenant_aware", [False, True])

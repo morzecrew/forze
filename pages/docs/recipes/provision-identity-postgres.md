@@ -311,7 +311,8 @@ CREATE UNIQUE INDEX ON app.authz_principal_role_bindings
 and the index in one migration, after refusing to run over duplicate rows, which the
 check-then-insert assign could leave behind. Drop a `UNIQUE (principal_id, role_id)`
 constraint in the same migration, or a role held in every tenant can never also be
-bound in one:
+bound in one. `forze schema diff --specs` refuses one still in place, with its drop
+commented, and startup warns about it:
 
 ```sql title="Migration: scope_tenant_id"
 DO $$ BEGIN
