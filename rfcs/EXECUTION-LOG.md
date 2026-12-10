@@ -23076,3 +23076,452 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 - **Action:** decided (corrects D-1600's build; D-1600's proposed row stands).
 
 **Drift count: 2.** Three entries, D-1600 (`discovery`), D-1601 and D-1602 (`drift`).
+
+---
+
+# Unit 96 · RFC 0111 P3 — analytics, search, workflow, sandbox and telemetry legs meet the transport floor (#PR)
+
+Branch `feature/rfc0111-p3`, from `main` at `8a4ba0b2c`. This is §12's P3, one PR:
+
+- **analytics and search:** `forze_bigquery` (gcloud-aio over aiohttp), `forze_firestore` (gRPC),
+  `forze_clickhouse` (clickhouse-connect), `forze_meilisearch` (httpx), `forze_neo4j` (the
+  driver's Bolt and Query API) and `forze_duckdb` (httpfs, its extension repository, and a
+  tenant's lake catalog and metadata database);
+- **workflows:** `forze_temporal` (the SDK's Rust core) and `forze_inngest` (the SDK's own httpx
+  clients);
+- **also:** each container run's daemon connection in `forze_sandbox`, and the OTLP exporters
+  `bootstrap_telemetry` installs.
+
+Each package gains a reader in `kernel/transport.py` (the sandbox's sits beside `endpoint` in its
+client module). Each client admits its legs before any I/O and judges an open client again under a
+later guard. Each lifecycle step passes `<package>:<step id>`. Each routed client gains
+`transport_leg`, or `transport_legs` for DuckDB (D-1862), so no package forze ships reports
+`transport not judged` any more. Every leg sets `accepts_context` and `port` (RFC 0112 row 25).
+Each leg runs against the TLS peer harness where its client can be pointed at one:
+
+- a good peer under the policy's CA, or the client's own;
+- a wrong hostname and an untrusted chain, each failing before a byte is sent;
+- a TLS 1.2 peer under a TLS 1.3 floor, failing before a byte where the client takes the floor,
+  and refused by the guard where it cannot;
+- a plaintext peer, refused before it accepts.
+
+Firestore's TLS leg cannot be pointed at a peer (D-1856). The OTLP exporter's peer tests check the
+facts its leg is read with; its refusal comes when the runtime is built (D-1850). DuckDB's peer
+tests are integration tests, since they download `httpfs`.
+
+`transport-security.md` gains a section per package and the OTLP exporters, and ten pages a
+"Transport floor" line. Report mode stays the default. P4, row 8 and row 15 are not built.
+
+**No check runs per message.** A sandbox run reads and admits one leg: 6.4 µs under the default
+guard, measured with `timeit` over 20 000 reads and admissions, beside a container start. An Inngest `send`
+reads one flag after its client was judged once. Every other leg is judged when its client, step
+or runtime is built. Nothing on a query, publish or request path changed, so nothing was measured
+against `main`.
+
+**Drift count: 0.** Nineteen entries, D-1850 to D-1868: ten `discovery` and nine `spec-gap`.
+D-1868 halts one part on row 1 (`LOCKED`); D-1850 departs from row 6 and D-1855 from row 16, both
+`ASSUMED`.
+
+## D-1850 — The OTLP exporters are judged when the runtime binds its guard
+
+- **Touches:** §12 P3, "the OTLP exporter"; §5.4's OTLP row, "endpoint scheme from config or env
+  | not established"; row 5 (`ASSUMED`), guard sites; row 6 (`ASSUMED`), "no socket before
+  `admit`"; row 16 (`ASSUMED`), the variables a library reads; row 28 (`ASSUMED`), targets.
+- **Built:**
+  - `bootstrap_telemetry` is in `forze.base`, which cannot import the guard, and runs before any
+    posture exists. For each signal it installs with an OTLP exporter, it records the provider
+    and the endpoint the exporter read: `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`, else
+    `OTEL_EXPORTER_OTLP_ENDPOINT`, else `http://localhost:4318`. `otlp_endpoints()` returns the
+    signals whose provider is still the process's, so a provider the application installed, or
+    one a test cleared, is not judged.
+  - The runtime admits each of those legs when it binds its guard, under
+    `forze:OTLPSpanExporter` and `forze:OTLPMetricExporter`. An enforcing production runtime
+    with a refused exporter fails to build. A runtime without a posture reports through the
+    default guard.
+  - The leg is `url_leg` under an empty policy, as requests over urllib3 sends: `https` verifies
+    the chain and the hostname at TLS 1.2 and up (urllib3 2.8.0's default context), and an
+    environment proxy carries it. `accepts_context` is `False`: the exporter builds its own
+    requests session. Nothing is filled, since the exporter is built before the policy exists.
+- **Departs from row 6.** The exporter may export before the runtime is built, so a refused
+  exporter may already have sent. Judging it at bootstrap would need the posture inside
+  `forze.base`, or a second guard with no posture. Neither was chosen: the refusal comes where
+  the posture is.
+- **Evidence:** `tests/unit/test_forze/application/execution/test_otlp_transport_floor.py`:
+  - `TestTheRecord`: the default endpoint, a signal's variable over the shared one, a provider
+    the application installed, a provider no longer installed;
+  - `TestTheLeg`: the facts table, a TLS 1.3 floor, an environment proxy, a declared local
+    collector;
+  - `TestWhereItIsAdmitted::test_an_enforcing_runtime_refuses_a_plaintext_collector`;
+  - `TestRealPeers`: the exporter verifies a good peer under `OTEL_EXPORTER_OTLP_CERTIFICATE`,
+    sends nothing to a wrong hostname or an untrusted chain, and negotiates TLS 1.2 with a TLS 1.2
+    peer;
+  - opentelemetry-exporter-otlp-proto-http 1.45.2 `_common/__init__.py:125-134` (endpoint) and
+    `:191-196` (`verify`).
+- **Class:** `spec-gap`.
+- **Action:** departed (row 6).
+- **Proposed row:** "The OTLP exporters `bootstrap_telemetry` installs are judged when the runtime
+  binds its guard, under `forze:OTLPSpanExporter` and `forze:OTLPMetricExporter`. An export may
+  precede that judgement; an enforcing production runtime refuses to build. Amends row 6 for
+  these legs."
+
+## D-1851 — ClickHouse takes the policy's CA file as `ca_cert`, and no context
+
+- **Touches:** §5.4's clickhouse-connect row, "`secure`; `verify` | no (options only)"; row 14
+  (`ASSUMED`), fills; D-1508.
+- **Built:** `secure=True` is TLS, chain and hostname verified at TLS 1.2 on the context
+  clickhouse-connect builds; forze passes no `verify=False`. The policy's `ca_file` is passed as
+  `ca_cert`, which the driver adds to the system's store, as Redis's `ssl_ca_certs` (D-921). No
+  context reaches the driver, so a TLS 1.3 floor is `FLOOR_BELOW`, refused before connecting
+  under enforce; `accepts_context` is `False`.
+- **Evidence:** clickhouse-connect 1.12.0 `driver/asyncclient.py:259-267`
+  (`create_default_context`, `load_verify_locations(ca_cert)`) and `:161-162`;
+  `test_clickhouse_transport_floor.py::TestRealPeers::test_the_policy_ca_verifies_a_good_peer`
+  (Basic auth canary received), `::test_a_bad_certificate_fails_before_any_byte`,
+  `::test_a_tls13_floor_is_refused_before_it_accepts`;
+  `::TestWhereItIsAdmitted::test_the_policy_s_ca_file_reaches_the_driver`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "Where a driver builds its own context but takes a CA path option, the
+  policy's `ca_file` is filled as that option, added to the driver's anchors; the leg reports no
+  policy context."
+
+## D-1852 — ClickHouse's proxy is read with the driver's own matcher
+
+- **Touches:** row 16 (`ASSUMED`); `env_proxy_set`'s docstring, which ignores `NO_PROXY`.
+- **Built:** the leg is `proxied` where `clickhouse_connect.driver.httputil.check_env_proxy` finds
+  a proxy: `<scheme>_proxy` in either case, `NO_PROXY` honoured, `ALL_PROXY` not read. The
+  library's matcher is the one that runs, so `NO_PROXY` is exact here.
+- **Evidence:** `driver/httputil.py:177-200`, `driver/asyncclient.py:252`;
+  `test_clickhouse_transport_floor.py::TestTheLeg::test_an_environment_proxy_carries_the_leg_unless_no_proxy_names_it`.
+- **Class:** `discovery`.
+- **Proposed row:** "A leg whose driver exposes its own proxy matcher is read with that matcher,
+  `NO_PROXY` included."
+
+## D-1853 — A verifying Neo4j URI reaches the policy's context through its plain scheme
+
+- **Touches:** §5.4's neo4j row, "yes: `ssl_context=` with the plain schemes"; row 13
+  (`ASSUMED`); row 14 (`ASSUMED`).
+- **Built:** the driver refuses `ssl_context`, `encrypted` and `trusted_certificates` beside a
+  `+s` or `+ssc` scheme. Under a policy that asks for a context, `bolt+s`, `neo4j+s` and `https`
+  run as `bolt`, `neo4j` and `http` with `encrypted=True` and `ssl_context=client_context()`;
+  the rest of the URI is kept byte for byte, and `encrypted=True` keeps the Query API's port at
+  443. `+ssc` is never upgraded: its leg reports chain and hostname checks off.
+  `accepts_context` is `True` only for a verifying leg, and only while the guard's CA file is the
+  one the client opened with.
+- **Evidence:** neo4j 6.4.1 `_async/driver.py:223-249` (the refusal), `:251-255`, `:1514-1517`;
+  `_async/config.py:123-125`, `:157-160`, `:169-172`, `:184-187`;
+  `test_neo4j_transport_floor.py::TestTheConnect`, `::TestRealPeers::test_the_policy_ca_verifies_a_good_peer`
+  (Bolt magic received, `bolt+s` and `neo4j+s`), `::test_a_bad_certificate_fails_before_any_byte`,
+  `::test_verification_off_is_refused_before_it_accepts`.
+- **Class:** `discovery`.
+- **Proposed row:** "A driver that takes a context only with its plain scheme is given the plain
+  scheme and the policy's context, for a verifying scheme only; a scheme with verification off
+  is never upgraded."
+
+## D-1854 — A routing Neo4j scheme is never local, and the Query API is read too
+
+- **Touches:** row 10's local legs; D-1501's precedent.
+- **Built:** `neo4j`, `neo4j+s` and `neo4j+ssc` route to every member the server names, so the
+  leg's channel is `tcp` even on loopback. The preview `http`/`https` Query API is plaintext on
+  80 and verified on 443; its aiohttp session reads no environment proxy, and Bolt opens raw
+  sockets, so no Neo4j leg is proxied. An unknown scheme is undetermined.
+- **Evidence:** `neo4j/_api.py:81-104`; `_async_compat/network/_http_query_api.py:124-130`,
+  `:162-165`; `test_neo4j_transport_floor.py::TestTheLeg::test_a_routing_scheme_is_never_local`,
+  `::test_facts_and_findings`. The Query API has no real-peer test.
+- **Class:** `discovery`.
+- **Proposed row:** none; D-1501's pattern.
+
+## D-1855 — BigQuery runs on a session forze builds, so every `https` root is verified
+
+- **Touches:** §5.4's gcloud-aio (BigQuery) row, "through a forze-built session, to be
+  confirmed"; row 16 (`ASSUMED`); D-1506.
+- **Built:** `BigQueryClient` already built the `aiohttp.ClientSession` every `Job` and `Table`
+  shares, and gcloud-aio keeps a session it is given, connector included. `api_is_dev` drops only
+  the `Authorization` header, so an `https` emulator is verified too, unlike GCS's (D-1508). The
+  leg is the API root, `https://www.googleapis.com/bigquery/v2` unless `BIGQUERY_EMULATOR_HOST`
+  replaces it; an address without a scheme is `http`. Where the policy asks, the session runs on
+  `client_context()`; token requests share it; it reads no proxy. A tenant's leg is read before
+  its key file is written, so a refused tenant writes none.
+- **Departs from row 16** ("an emulator-mode leg is a development leg, refused in production
+  unless exempted"), as GCS did in P2: an emulator is judged on its facts. Over verified `https`
+  it meets the floor; over `http` it is plaintext, a local leg on loopback.
+- **Evidence:** gcloud-aio-bigquery 7.3.1 `bigquery.py:73-77`, `:99-100`; gcloud-aio-auth 5.5.0
+  `session.py:143-165`; `test_bigquery_transport_floor.py::TestRealPeers`
+  (`test_the_policy_ca_reaches_the_client`, `test_without_the_policy_ca_an_emulator_root_is_still_verified`,
+  `test_a_bad_certificate_fails_before_any_byte`, `test_a_tls13_floor_fails_against_a_tls12_peer`,
+  `test_a_plaintext_root_is_refused_before_it_accepts`);
+  `test_routed_bigquery_client.py::test_routed_bigquery_refuses_a_cleartext_emulator_before_writing_the_key_file`.
+- **Class:** `discovery`.
+- **Action:** departed (row 16).
+- **Proposed row:** "BigQuery runs on an aiohttp session forze builds: every `https` root is
+  verified, an emulator's included, on the policy's context where the policy asks for one; its
+  token requests share it. An emulator leg is judged on its facts, as any other; amends row 16."
+
+## D-1856 — Firestore's TLS leg is gRPC's, and cannot be pointed at the harness
+
+- **Touches:** §5.4's gRPC (Firestore) row, "no"; §12 P3, "each with its leg in the TLS peer
+  harness"; row 16 (`ASSUMED`); D-923.
+- **Built:** with no emulator, the leg is `firestore.googleapis.com:443`, gRPC core's TLS, chain
+  and hostname verified at TLS 1.2, no context, no fill, `accepts_context=False`. Any
+  `FIRESTORE_EMULATOR_HOST` is plaintext, since the SDK opens an insecure channel to it: local on
+  loopback, `plaintext transport` elsewhere. The SDK reaches its default endpoint unless
+  `client_options.api_endpoint` is given, and forze gives none, so only the plaintext side runs
+  against a peer.
+- **Evidence:** google-cloud-firestore 2.34.1 `base_client.py:140-142`, `:178-185`, `:221`,
+  `:232-237`; `services/firestore/transports/base.py:49`;
+  `test_firestore_transport_floor.py::TestRealPeers::test_an_unjudged_emulator_host_is_where_the_sdk_connects`,
+  `::test_a_plaintext_emulator_is_refused_before_it_accepts`,
+  `::TestTheLeg::test_a_tls13_floor_is_below_what_grpc_can_be_told`.
+- **Class:** `spec-gap`.
+- **Proposed row:** none.
+
+## D-1857 — Temporal's leg is the Rust core's: no context, no fill
+
+- **Touches:** §5.4's temporalio row, "no (Rust core)"; row 12 (`ASSUMED`); row 14 (`ASSUMED`);
+  D-923; D-1508.
+- **Built:** the leg is read from the address and `TemporalConfig.tls`: `False` is plaintext;
+  `True` or a `TLSConfig` verifies the chain and a name (`domain` or `verification_server_name`
+  replaces the host), at TLS 1.2, on the system's roots or `server_root_ca_cert`. Stack
+  `rust-core`, no policy context, `accepts_context=False`, never proxied. An address with a
+  scheme, which the SDK deprecates, is undetermined. A TLS 1.3 policy floor is `FLOOR_BELOW`.
+- **Evidence:** temporalio 1.36.1 `service.py:39-80`, `:255-276`; a probe with `HTTPS_PROXY`
+  pointing at a dead port, whose peer still received the HTTP/2 preface;
+  `test_temporal_transport_floor.py::TestRealPeers` (`test_a_good_peer_receives_the_http2_preface`,
+  `test_a_bad_certificate_fails_before_any_byte`, `test_a_tls13_floor_is_refused_before_it_accepts`,
+  `test_a_plaintext_peer_is_refused_before_it_accepts`), `::test_a_later_guard_judges_an_open_client_s_leg`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "A Temporal leg is read from the address and `TemporalConfig.tls`: TLS verifies
+  the chain and a name on the Rust core, TLS 1.2 floor; no policy context or fill reaches it."
+
+## D-1858 — The routed Temporal step with schedules handed tenants no guard
+
+- **Touches:** row 5 (`ASSUMED`), guard sites; the harness (D-1500).
+- **Built:**
+  - `routed_temporal_lifecycle_step(bootstrap_schedules=True)`, the default, replaced the routed
+    step's startup with a hook that started the client with no guard and no target, so every
+    tenant leg was judged by the default guard. The hook now runs the routed step's own startup,
+    then bootstraps schedules.
+  - tonic drops a TLS connection that does not negotiate `h2` before writing a byte, so the
+    Temporal tests subclass `TlsPeer` with ALPN `h2`. `tests/support/tls_peer.py` is unchanged.
+- **Evidence:** `test_temporal_transport_floor.py::TestWhereItIsAdmitted::test_the_routed_step_with_schedules_hands_over_the_guard`;
+  against the plain peer the client failed with `H2NotNegotiated` and the peer received nothing.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-1859 — Inngest's legs are its SDK's two origins, admitted by a new `initialize`
+
+- **Touches:** §5.4's inngest row, "not established"; row 5 (`ASSUMED`); row 12 (`ASSUMED`);
+  D-1508.
+- **Built:**
+  - The legs are the SDK's public `event_api_origin` and `api_origin`, which it resolves when it
+    is built: its arguments, the `INNGEST_*` variables, then the Dev Server
+    (`http://127.0.0.1:8288/`) or Inngest Cloud. Each is `url_leg` under an empty policy with
+    httpx's default context, then `accepts_context=False`: the SDK builds its own httpx clients.
+  - `InngestClient` had no `initialize`. The new one opens nothing and admits both legs; the
+    existing startup step calls it under `forze_inngest:<step id>`. `send` admits them under the
+    default guard first when the client was never initialized.
+  - A tenant's leg is its Event API, read from an SDK built without keys; the tenant client's
+    `initialize` admits both.
+  - The serve handler's registration calls to `api_origin` are judged only through the step.
+- **Evidence:** inngest 0.5.20 `_internal/client_lib/client.py:173-181`, `_internal/net.py:43-44`;
+  `test_inngest_transport_floor.py::TestWhereTheyAreAdmitted::test_an_uninitialized_client_is_judged_before_it_sends`,
+  `::test_the_step_judges_under_its_own_name`, `::test_a_later_guard_judges_the_legs_again`,
+  `::test_a_tenant_s_leg_is_its_event_api`, `::TestRealPeers` (the event key canary in
+  `POST /e/<key>`; bad certificates, zero bytes; a plaintext loopback peer refused with no accept).
+- **Class:** `spec-gap`.
+- **Proposed row:** "An Inngest client's legs are its SDK's Event API and REST API origins.
+  `InngestClient.initialize`, called by the startup step, admits both, and `send` does under the
+  default guard when the client was never initialized. No policy context reaches the SDK."
+
+## D-1860 — Each sandbox run's daemon connection is judged under a fixed name
+
+- **Touches:** §5.4's sandbox row, "P3 (reports; it already refuses remote plaintext)"; row 5
+  (`ASSUMED`); row 28 (`ASSUMED`); D-1509.
+- **Built:** each run builds a `ContainerEngine`, which admits its leg under
+  `forze_sandbox:ContainerEngine`, with the guard of the run's scope, after `endpoint()`'s own
+  refusals, whose codes stay. `unix://` is a Unix-socket leg; `tcp://` and `http://` are
+  plaintext on 2375; `https://` verifies the chain and the hostname at TLS 1.2. No policy context;
+  not proxied, since the client brings its own transport. Under enforce in production, the
+  default `unix:///var/run/docker.sock` needs a `LocalLeg`.
+- **Evidence:** `test_sandbox_transport_floor.py::TestWhereItIsAdmitted::test_a_remote_cleartext_daemon_keeps_its_own_refusal`,
+  `::test_a_run_judges_the_daemon_under_the_scope_s_guard`, `::TestTheLeg::test_a_declared_socket_meets_the_floor`,
+  `::TestRealPeers` (`test_a_good_peer_receives_the_request`, `test_a_bad_certificate_fails_before_any_byte`,
+  `test_the_standard_input_dial_verifies_too`, `test_a_plaintext_peer_is_refused_before_it_accepts`).
+- **Class:** `spec-gap`.
+- **Proposed row:** "Each `ContainerEngine` is judged under `forze_sandbox:ContainerEngine` by its
+  scope's guard, after the endpoint's own checks; a local daemon needs a `LocalLeg` in
+  production."
+
+## D-1861 — Two sandbox problems found, not fixed
+
+- **Touches:** nothing in this RFC; recorded because the legs above read the code.
+- **Found:**
+  - The daemon client trusts two root sets: httpx's default context for API calls, and
+    `ssl.create_default_context()`, the system's store, for the call carrying standard input.
+  - Standard input over `https://` cannot work: `attach_stdin` calls `write_eof()`, which
+    asyncio's SSL transport raises `NotImplementedError` for. `pages/docs/data-events/sandbox.md`
+    says otherwise.
+- **Evidence:** `src/forze_sandbox/container/kernel/client.py` (`_hijack`, `attach_stdin`);
+  CPython `asyncio/sslproto.py`, `_SSLProtocolTransport.write_eof`.
+- **Class:** `discovery`.
+- **Proposed row:** none. A candidate issue.
+
+## D-1862 — A routed client may read several legs, from outside its secret
+
+- **Touches:** §5.2, the routed base's `transport_leg(creds)`; row 5 (`ASSUMED`).
+- **Built:** `RoutedTenantClientBase.transport_legs(tenant_id, creds)`, defaulting to
+  `(transport_leg(creds),)`, or `None` where that is `None`. `_create_client` admits every leg
+  under one tenant source before the client is built; `None` still reports `transport not
+  judged`. DuckDB overrides it: a tenant's endpoints are in its catalog, not its secret, and one
+  build opens several legs.
+- **Evidence:** `test_duckdb_transport_floor.py::TestTheTenantLegs::test_a_refused_tenant_is_never_built`
+  (the third leg refuses; the inner client is never built); `test_transport_binding.py` and every
+  routed suite pass unchanged.
+- **Class:** `spec-gap`.
+- **Proposed row:** "A routed client whose legs come from outside its secret, or number more than
+  one, overrides `transport_legs(tenant_id, creds)`; each is admitted under one tenant source
+  before the client is built."
+
+## D-1863 — DuckDB's static legs: the repository, typed stores and typed sources
+
+- **Touches:** §5.4's DuckDB row, "`use_ssl`; lake URIs; secret settings | no"; §8, "the
+  download leg itself is a DuckDB leg"; row 12 (`ASSUMED`); row 16 (`ASSUMED`).
+- **Built:** `DuckDbClient.initialize` admits, before `duckdb.connect`, the extension repository
+  when it installs (`custom_extension_repository`, else `http://extensions.duckdb.org`; a local
+  directory opens no leg) and the legs its step hands it: each typed object store (S3's
+  `endpoint`, `s3.amazonaws.com` by default, over HTTPS unless `use_ssl` is off; GCS's
+  `storage.googleapis.com`) and each typed source whose path is `http(s)`. No leg takes a policy
+  context (`accepts_context=False`). An open client is judged again under a later guard.
+- **Evidence:** `test_duckdb_transport_floor.py::TestTheLeg`, `::TestWhereItIsAdmitted`
+  (`test_a_refused_client_never_connects`, `test_a_leg_passed_in_is_admitted_before_connecting`,
+  `test_a_later_guard_judges_an_open_client_s_legs`, `test_the_step_judges_under_its_own_name`,
+  `test_the_step_reads_its_typed_stores_and_sources`);
+  `tests/integration/test_forze_duckdb/test_duckdb_transport_peers.py` (an S3 store on a good
+  peer carries the access key canary; bad certificates, zero bytes; a plaintext store refused
+  before it accepts).
+- **Class:** `spec-gap`.
+- **Proposed row:** "DuckDB's legs are the extension repository, each typed object store and typed
+  `http(s)` source, and for a tenant its catalog, identity provider, vended store and DuckLake
+  metadata database, judged before connect under the client's target. No policy context reaches
+  DuckDB."
+
+## D-1864 — How DuckDB's HTTP clients verify, and their floor and proxy
+
+- **Touches:** row 12 (`ASSUMED`); row 16 (`ASSUMED`).
+- **Built:** verification is on under the default client, curl, whatever
+  `enable_server_cert_verification` says; off under `httpfs_client_implementation='httplib'`
+  without that setting on; undetermined where a raw statement names either setting. The floor is
+  TLS 1.2 on both clients. `proxied` comes from the environment, or `http_proxy` in
+  `connect_config` or a statement.
+- **Evidence:** probes on DuckDB 2.0.0 and 1.5.6 (`duck_probe.py`, `duck_floor.py`,
+  `duck_httplib_off.py`, `duck_proxy_probe.py`): curl sends 0 bytes to an untrusted or
+  wrong-hostname peer with the setting off; httplib sends its request to both unless it is on;
+  both fail against a TLS 1.1-only peer (`UNSUPPORTED_PROTOCOL`) and complete TLS 1.2; both send
+  `CONNECT` to `HTTPS_PROXY`. `test_duckdb_transport_floor.py::TestHttpfs`.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-1865 — DuckDB's default extension repository is plaintext, and the step can skip it
+
+- **Touches:** §8's download leg; row 1 (`LOCKED`), whose exceptions are `Exempt` and `LocalLeg`.
+- **Built:** the `.info` files of DuckDB 2.0.0 record `http://extensions.duckdb.org` for
+  `httpfs`, `ducklake` and `delta`, and `https` only for extensions installed after `httpfs` was
+  loaded; installing from an `https` repository fails before `httpfs` is loaded. So the default
+  step, which always installed, was refused under enforce in production unless its target was
+  exempt, and exempting it exempts its stores too. `duckdb_lifecycle_step(install_extensions=False)`
+  exposes the client's existing option: extensions shipped in the image load with no download,
+  so no repository leg.
+- **Evidence:** `duck_repo_probe.py` (an `https` mirror after `httpfs`: bad certificates, zero
+  bytes; a good peer receives `HEAD /v2.0.0/…`);
+  `test_duckdb_transport_peers.py::test_a_plaintext_extension_mirror_is_refused_before_it_accepts`;
+  `test_duckdb_transport_floor.py::TestWhereItIsAdmitted::test_a_step_that_installs_nothing_opens_no_repository_leg`,
+  `::test_loading_without_installing_meets_an_enforcing_floor`.
+- **Class:** `discovery`.
+- **Action:** decided (`UNLISTED`: the step's option).
+- **Proposed row:** "The extension repository leg is judged from its URL's scheme; the default
+  repository is plaintext. `duckdb_lifecycle_step(install_extensions=False)` loads extensions the
+  image ships, with no download."
+
+## D-1866 — A DuckDB tenant's legs: catalog, identity provider, vended store, metadata database
+
+- **Touches:** D-1862; row 12 (`ASSUMED`).
+- **Built:** `RoutedDuckDbClient.transport_legs` reads the tenant's catalog.
+  - Iceberg: the catalog `uri` and the identity provider's `oauth2_server_uri` through DuckDB's
+    HTTP client, and the store the catalog vends credentials for, whose endpoint arrives with a
+    table: undetermined, so an Iceberg tenant is refused under enforce in production unless
+    exempt. Before this unit it was refused as `transport not judged`.
+  - DuckLake: the metadata database through the `postgres` extension's libpq, read from
+    `PGSSLMODE` (default `prefer`: encryption undetermined, chain and hostname unchecked) and
+    `PGSSLMINPROTOCOLVERSION` (default TLS 1.2); a Unix socket is plaintext; and, for an `s3://`
+    data path, the store's leg.
+- **Evidence:** `duck_pg_probe.py` (with `PGSSLMODE` unset, the extension asks for TLS and falls
+  back to a plaintext startup when the server declines; `disable` is plaintext; `require` refuses
+  TLS 1.1 and completes TLS 1.2); `test_duckdb_transport_floor.py::TestTheLeg::test_a_ducklake_metadata_database`,
+  `::TestTheTenantLegs`. GSSAPI in the bundled libpq and `PGSSLROOTCERT=system` were not
+  established.
+- **Class:** `discovery`.
+- **Proposed row:** "DuckLake's metadata leg is read from `PGSSLMODE` and
+  `PGSSLMINPROTOCOLVERSION`, as the `postgres` extension's libpq reads them. An Iceberg tenant's
+  vended store is undetermined."
+
+## D-1867 — The `delta` extension reads over its own HTTP client
+
+- **Touches:** row 12 (`ASSUMED`).
+- **Built:** a `DeltaSource` over `http(s)` is undetermined. Not built: a Delta table on `s3://`
+  is read by Delta's own client, while the typed store's leg describes DuckDB's.
+- **Evidence:** `duck_delta_probe.py`: `delta_scan` over `https` fails with a `DeltaKernel`
+  `ObjectStoreError` on both DuckDB clients; a good peer with `ca_cert_file` set sees 11
+  connections and 0 bytes, so Delta ignores DuckDB's CA setting.
+- **Class:** `discovery`.
+- **Proposed row:** none.
+
+## D-1868 — Halted: a destination only a DuckDB statement names is not judged
+
+- **Touches:** row 1 (`LOCKED`): "every outbound leg forze opens is TLS, verified"; its only
+  exceptions are `Exempt`, `LocalLeg` and the SDK-internal credential legs it lists.
+- **Found:** DuckDB opens the destination a statement names when the statement runs: a URL in a
+  query, a raw scan expression, a raw `CREATE SECRET`, a bootstrap statement, and the endpoint an
+  `s3://` or `gs://` path reaches through a raw secret or DuckDB's defaults. No hook runs before
+  it connects, and judging them would mean parsing SQL.
+- **Built:** nothing for these destinations. The only reading of statements is a substring check
+  for `httpfs_client_implementation`, `enable_server_cert_verification` and `http_proxy`, which
+  makes the typed legs undetermined. `transport-security.md` lists them as not judged.
+- **Evidence:** `src/forze_duckdb/kernel/transport.py` (`httpfs`);
+  `pages/docs/running-in-prod/transport-security.md#duckdb`, "Not judged".
+- **Class:** `spec-gap`.
+- **Action:** halted. Needs the RFC owner: amend row 1's exceptions, or decide how a statement's
+  destination is judged.
+- **Proposed row:** none from the executor.
+
+## Close-out: `LOCKED` rows
+
+- **RFC 0111 row 1, honored, with one part halted (D-1868).** In production under enforce, each
+  P3 leg is refused unless it is TLS with chain and hostname verified at the floor, its target is
+  exempt, or it is a declared local leg. A Neo4j routing scheme is never local (D-1854). Three legs
+  join P1's list of legs reported and never refused by design: an Inngest client used outside a
+  runtime, a sandbox run outside one, and the OTLP exporters under a runtime without a posture.
+- **RFC 0111 row 2, honored.** Each leg is derived by an adapter in its own package from the
+  effective settings, never by a scheme rule in the posture: the URL and `verify` for Meilisearch;
+  `secure` and the driver's proxy matcher for ClickHouse; the URI scheme for Neo4j; the API root
+  and emulator variables for BigQuery and Firestore; `httpfs`'s settings and the typed payloads for
+  DuckDB; the address and `tls` for Temporal; the SDK's origins for Inngest; `docker_host` for the
+  sandbox; `OTEL_EXPORTER_OTLP_*` for the exporters. `RequireHttps` is untouched.
+- **RFC 0112 rows 1 and 2, honored.** No evidence code changed. The new legs set only the facts
+  the probe reads (`accepts_context`, `port`, `driver_default`).
+
+**Rows followed as written:**
+
+- row 6: nothing connects before `admit`, except the OTLP exporters (D-1850);
+- rows 7 and 9: report mode is the default, and a refusal names the target and rules only;
+- row 13: each policy context is built new per leg from `client_context`;
+- row 14: fills only where unset (ClickHouse's `ca_cert`, D-1851);
+- row 28: `<package>:<ClassName>` outside a step, `<package>:<step id>` in one, and fixed names for
+  the sandbox and the exporters;
+- row 29: Meilisearch's SDK is handed the policy's context as `verify`.
+
+Rows 8, 18 and 19 stay `OPEN`; P3 answers none of them.
+
+## Close-out: drift total
+
+**Drift count: 0.** Nineteen entries, D-1850 to D-1868: ten `discovery` (D-1852 to D-1855,
+D-1858, D-1861, D-1864 to D-1867) and nine `spec-gap` (D-1850, D-1851, D-1856, D-1857, D-1859,
+D-1860, D-1862, D-1863, D-1868).
