@@ -1,11 +1,10 @@
 # RFC 0108 — Security epoch: an anti-rollback floor for crypto policy
 
-- **Status:** 📝 Draft. P1 (a declared floor, checked at wiring with no I/O) is execution-ready
-  once [RFC 0100](0100-purpose-scoped-suites-key-identities-and-crypto-assurance-in-the-production-posture.md)'s
-  `CryptoPolicy` exists. P2 adds a persisted floor record, the `forze crypto epoch` commands,
-  recovery grants and runtime propagation, and follows P1. P3 (signed floor records) is gated on
-  [RFC 0107](0107-digital-signing-and-verification-ports-with-keysets-and-policy-epochs.md) P1 and
-  is demand-gated.
+- **Status:** 🚧 In progress — P1 shipped (#1142): a declared floor, checked with no I/O when the
+  crypto module is built (row 18). P2 adds a persisted floor record, the `forze crypto epoch`
+  commands, recovery grants and runtime propagation. P3 (signed floor records) needs
+  [RFC 0107](0107-digital-signing-and-verification-ports-with-keysets-and-policy-epochs.md) P1,
+  which has shipped, and is demand-gated.
 - **Scope:** A monotonic integer, the security epoch, kept in trusted deployment state and
   independent of the application version. Startup refuses a crypto policy whose epoch is below it.
   The RFC covers:
@@ -574,9 +573,13 @@ Mapped to the F4 gate names of [RFC 0098](0098-cryptographic-resilience-program.
 | 11 | `ASSUMED` | On an observed raise, in order: ratchet; `Keyring.revoke()` on every keyring, RFC 0102's fencing hook, for every raise and every new withdrawal; token-cache entries miss by key; routed tenants are evicted and rebuild under the policy digest this RFC adds to the fingerprint; realtime connections admitted under an earlier floor revision close with 1012 at their next check. The floor revision is a per-process counter that rises on every observed raise and every new withdrawal, so a withdrawal at an unchanged epoch reaches caches, pools and connections too. A process below the floor refuses crypto operations and reports not ready, but does not exit. |
 | 12 | `ASSUMED` | The floor spec holds named monotonic values, not only the security epoch. RFC 0107's keyset epochs live there as `keyset:<trust_domain>` records, per trust domain and distinct from the security epoch, and stay `min_epoch` in configuration until P2. RFC 0105's migration rollback floor is its own record, `migration:<scope>`, which RFC 0105's migration path may write automatically on the first issue under a new reader generation (§5.2); this settles RFC 0105 row 17. Grants, withdrawals and row 4's operator-only rule apply to `security_epoch` alone. |
 | 13 | `ASSUMED` | Signed floor records (P3) are verified against a root that only deployment configuration supplies, never one taken from the record, from storage or from an envelope. Signing adds authorship, never freshness. |
-| 14 | `OPEN` | Whether RFC 0100's strict presets require a configured floor with a persisted witness. Settled by RFC 0100, against how many deployments bind a document backend that can hold the record. |
+| 14 | `OPEN` | Whether RFC 0100's strict presets require a configured floor with a persisted witness. Settled by RFC 0100, against how many deployments bind a document backend that can hold the record. **Settled for now by row 17.** |
 | 15 | `OPEN` | The default grant ceiling, proposed at 72 hours. Settled by the first recovery drill run against a real deployment's restore time. |
 | 16 | `ASSUMED` | The floor is deployment-wide. Per-tenant floors are demand-gated. |
+| 17 | `ASSUMED` | **`pq-standard/1`, `pq-high/1` and `pq-diverse/1` require no security floor and no persisted witness.** RFC 0108's persisted record and the evidence a floor reports do not exist when they ship. A preset that requires a floor is a new constant with a new name (RFC 0100 row 18), proposed once RFC 0108 P2 ships the record and its evidence. Settles row 14 for now. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1252 (Unit 84). |
+| 18 | `ASSUMED` | **The declared floor (W1) is compared when `CryptoDepsModule` is constructed.** A policy epoch below it raises `configuration` `core.crypto.policy_below_floor`, naming both epochs, and is never reported as a `WiringFinding`, so no posture or `Exempt` is consulted. Amends §5.2 W1's "at wiring". Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1400 (Unit 87). |
+| 19 | `ASSUMED` | **With no `required_crypto`, the floor check reads policy epoch 0, so a floor above 0 refuses a deployment with no policy.** A floor of 0, the default, compares nothing. The check reads `required_crypto` only, `CryptoPolicyDepKey`'s one registrant (RFC 0100 row 42). Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1401 (Unit 87). |
+| 20 | `ASSUMED` | **`security_floor` is an `int` of at least 0.** A `bool`, another type or a negative raises `configuration` `core.crypto.policy_declaration`, without echoing the value. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1402 (Unit 87). |
 
 ## 12. Phasing
 
