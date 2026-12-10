@@ -22590,6 +22590,13 @@ Still open:
 
 **Drift count: 0.** Eight entries, D-1450 to D-1457: seven `spec-gap` and one `discovery`.
 
+## Close-out: accepted rows
+
+The maintainer accepted the rows proposed by Unit 88 on 2026-12-10, except D-1457's. They are
+RFC 0109 rows 23 to 27, for D-1450, D-1452, D-1453, D-1454 and D-1456. Row 23 settles row 14,
+with the last sentence of D-1450's row as Unit 91's D-1600 amends it; row 27 amends row 12.
+D-1457 is not accepted and stays proposed, so it has no row. D-1451 and D-1455 proposed no row.
+
 ---
 
 # Unit 89 · RFC 0111 P2 — brokers, storage, the Socket.IO backplane and SageMaker meet the transport floor (#1146)
@@ -22997,6 +23004,12 @@ module-only; each moves in its own change.
 
 **Drift count: 0.** Two entries, D-1550 and D-1551, both `discovery`.
 
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 90 on 2026-12-10. D-1550 is RFC 0091 row 15,
+which amends row 14. D-1551 is RFC 0103 row 20, which amends row 5's carrier in §5.1; D-1309's
+last sentence is superseded by it and stays as written.
+
 ---
 
 # Unit 91 · RFC 0109 row 14 — two authn modules share one source limit (#1150)
@@ -23076,3 +23089,8 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 - **Action:** decided (corrects D-1600's build; D-1600's proposed row stands).
 
 **Drift count: 2.** Three entries, D-1600 (`discovery`), D-1601 and D-1602 (`drift`).
+
+## Close-out: accepted rows
+
+The maintainer accepted D-1600's proposed row on 2026-12-10. It is the last sentence of RFC 0109
+row 23, in place of the last sentence of D-1450's (Unit 88). D-1601 and D-1602 proposed no row.

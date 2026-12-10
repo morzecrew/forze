@@ -127,7 +127,7 @@ only in the code, which is the failure this log exists to prevent.
 | [0114](0114-audit-checkpoints-merkle-batches-with-external-anchors.md) | Audit checkpoints: Merkle batches with external anchors | 📝 Draft | Tamper evidence for the audit trail: an insert-only leaf ledger, signed Merkle batch checkpoints, independent external anchors, truncation detection and membership proofs. |
 | [0115](0115-cursor-token-keys-by-hkdf.md) | Cursor token keys by HKDF | 🚧 In progress | Cursor tokens v2: separate MAC and encryption keys derived from the one secret by HKDF, a version marker outside the payload, and one release of overlap for v1 tokens. |
 | [0116](0116-encrypted-values-in-external-caches.md) | Encrypted values in external caches | 📝 Draft | Encrypting values written to external caches: an opt-in decorator that seals cache values, never keys or TTLs, under the cache port, and corrected docs on what forze already caches sealed. |
-| [0117](0117-framework-owned-document-tables-validated-at-startup-without-an-app-spec-registry.md) | Framework-owned document tables validated at startup without an app spec registry | 📝 Draft | Checking forze's own Postgres document tables at startup by default: deps modules name the framework specs they resolve, in a validation-only catalogue that is never reconciled as an inventory. |
+| [0117](0117-framework-owned-document-tables-validated-at-startup-without-an-app-spec-registry.md) | Framework-owned document tables validated at startup without an app spec registry | 🚧 In progress | Checking forze's own Postgres document tables at startup by default: deps modules name the framework specs they resolve, in a validation-only catalogue that is never reconciled as an inventory. |
 
 ## Status legend
 

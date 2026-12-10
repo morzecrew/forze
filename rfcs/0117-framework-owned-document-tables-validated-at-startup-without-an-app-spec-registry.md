@@ -1,8 +1,9 @@
 # RFC 0117 — Framework-owned document tables validated at startup without an app spec registry
 
-- **Status:** 📝 Draft — not started. Its open questions were settled on 2026-12-10 (§11),
-  except which preset provider carries the specs, which is settled in P3 (§10). PR #1154,
-  which makes the startup finding name the manual fix, is the stopgap until this ships.
+- **Status:** 🚧 In progress — the maintainer accepted it on 2026-12-10, and P1 is being built.
+  Its open questions were settled the same day (§11), except which preset provider carries the
+  specs, which is settled in P3 (§10). PR #1154, which makes the startup finding name the
+  manual fix, is the stopgap until this ships.
 - **Scope:** A core protocol through which a deps module names the framework-owned specs
   it resolves. The deps registry collects them when it freezes, into a **validation-only
   catalogue** that the runtime hands to lifecycle contributors beside the application's own
