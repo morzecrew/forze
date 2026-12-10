@@ -180,6 +180,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **mypy accepts the collection fields of `forze`, `forze_http`, `forze_identity`, `forze_kits`, `forze_load` and `forze_mock` classes,** such as `DocumentSpec.materialized`, where it refused every argument. New converters in `forze.base.primitives`: `str_frozenset` and `str_tuple`.
 
+- **A container sandbox run with standard input works when the daemon is reached over `https://`,** where every such run failed before it started.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.

@@ -24,7 +24,7 @@ import asyncio
 import contextlib
 import json
 import ssl
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import IO, Any, Final, Literal, cast, final
 
 import httpx
@@ -150,7 +150,112 @@ def _refuse_cleartext_to_another_host(docker_host: str, authority: str) -> None:
 # ....................... #
 
 
-async def _upgraded(reader: asyncio.StreamReader) -> None:
+@final
+class _TlsSession:
+    """TLS over a connection this module drives by hand, for the hijacked call.
+
+    asyncio's own TLS transport cannot end its write side alone — its ``write_eof`` raises —
+    and closing it waits for the daemon's close_notify, which an attach made before the start
+    sends only once the child has read its input. Driven over memory buffers, the session
+    ends the input the way the ``docker`` client does over TLS: a close_notify, which the
+    daemon reads as the end of input, then the TCP half-close.
+
+    It answers the stream calls :meth:`ContainerEngine.attach_stdin` makes, so one path serves
+    every scheme.
+    """
+
+    def __init__(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, host: str
+    ) -> None:
+        self._reader = reader
+        self._writer = writer
+        self._incoming = ssl.MemoryBIO()
+        self._outgoing = ssl.MemoryBIO()
+        # Built as httpx builds the API calls' context, so both calls trust the same roots.
+        # The hostname travels with the handshake or the certificate is verified against
+        # nothing, which is the whole of what TLS was for here.
+        self._tls = httpx.create_ssl_context().wrap_bio(
+            self._incoming, self._outgoing, server_hostname=host
+        )
+        self._plain = b""
+
+    @classmethod
+    async def dial(cls, host: str, port: int) -> "_TlsSession":
+        """A session past its handshake, or the connection closed and the error raised."""
+
+        reader, writer = await asyncio.open_connection(host, port)
+        session = cls(reader, writer, host)
+
+        try:
+            await session._pumped(session._tls.do_handshake)
+            await writer.drain()
+
+        except BaseException:
+            writer.close()
+            raise
+
+        return session
+
+    async def readline(self) -> bytes:
+        while b"\n" not in self._plain and (chunk := await self._pumped(self._tls.read)):
+            self._plain += chunk
+
+        line, newline, self._plain = self._plain.partition(b"\n")
+
+        return line + newline
+
+    def write(self, data: bytes) -> None:
+        self._tls.write(data)
+        self._send()
+
+    async def drain(self) -> None:
+        await self._writer.drain()
+
+    def write_eof(self) -> None:
+        # Only our close_notify is wanted; the daemon's comes when it is done with the run.
+        with contextlib.suppress(ssl.SSLWantReadError):
+            self._tls.unwrap()
+
+        self._send()
+        self._writer.write_eof()
+
+    def close(self) -> None:
+        self._writer.close()
+
+    async def wait_closed(self) -> None:
+        await self._writer.wait_closed()
+
+    async def _pumped[T](self, step: Callable[[], T]) -> T:
+        """*step*'s result, fed the daemon's bytes for as long as it asks for more."""
+
+        while True:
+            try:
+                result = step()
+
+            except ssl.SSLWantReadError:
+                self._send()
+
+                if chunk := await self._reader.read(_DOWNLOAD_CHUNK):
+                    self._incoming.write(chunk)
+
+                else:
+                    self._incoming.write_eof()
+
+                continue
+
+            self._send()
+
+            return result
+
+    def _send(self) -> None:
+        if pending := self._outgoing.read():
+            self._writer.write(pending)
+
+
+# ....................... #
+
+
+async def _upgraded(reader: asyncio.StreamReader | _TlsSession) -> None:
     """Read the daemon's answer to an upgrade request, and refuse anything but one.
 
     The status line and the headers have to come off the connection before the stream is
@@ -284,7 +389,8 @@ class ContainerEngine:
         itself does.
 
         Half-closed rather than closed: the daemon reads that as end of input and closes the
-        container's stdin, which is what the child is waiting for.
+        container's stdin, which is what the child is waiting for. Over TLS the half-close is
+        a close_notify first, which :class:`_TlsSession` sends.
         """
 
         reader, writer = await asyncio.wait_for(self._hijack(), timeout=self._timeout)
@@ -312,7 +418,9 @@ class ContainerEngine:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
 
-    async def _hijack(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    async def _hijack(
+        self,
+    ) -> tuple[asyncio.StreamReader | _TlsSession, asyncio.StreamWriter | _TlsSession]:
         """A connection this client owns outright, for the one call that needs one.
 
         Every scheme :func:`endpoint` accepts is dialled here too. They disagreed once —
@@ -337,11 +445,9 @@ class ContainerEngine:
                 if not tls:
                     return await asyncio.open_connection(host, port)
 
-                # The hostname travels with the dial or the certificate is verified against
-                # nothing, which is the whole of what TLS was for here.
-                return await asyncio.open_connection(
-                    host, port, ssl=ssl.create_default_context(), server_hostname=host
-                )
+                session = await _TlsSession.dial(host, port)
+
+                return session, session
 
         raise exc.configuration(
             f"Sandbox container route names its daemon at {self._docker_host!r}, and a "
