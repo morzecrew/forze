@@ -23079,7 +23079,7 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 
 ---
 
-# Unit 98 · RFC 0112 P2 — strict key exchange: held group lists, refusals, and the broker and storage legs (#TBD)
+# Unit 98 · RFC 0112 P2 — strict key exchange: held group lists, refusals, and the broker and storage legs (#1168)
 
 Branch `feature/rfc0112-p2`, from `main` at `8a4ba0b2c`, after #1137 (Unit 82) and #1146 (Unit
 89). This is §12's P2, strict and opt-in, Python 3.15 only:
