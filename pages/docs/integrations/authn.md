@@ -1606,6 +1606,8 @@ its built `Deps`, as `local_identity_deps` returns.
 | `authn.refresh_token`, `authn.invite_token`, `authn.reset_token`, `authn.challenge_token`, `authn.api_key` | `bearer_secret` | the configured `length`, with `key_256` from 32 bytes |
 | the same, and `authn.recovery_codes` | `mac` | `hmac-sha256`; whether the active pepper is named; how many previous peppers the ring keeps; `shared_with`, the other components holding one of its secrets, or `none` |
 | `authn.access_token.issue`, and `authn.access_token.verify` per signer in `access_token_verifiers` | `mac` | for an HMAC signer, its algorithm and whether it has a `kid`; for an `Hs256Signer`, `shared_with` too |
+| the same | `signature` | for an asymmetric signer, its `jws/` suite when catalogued, its algorithm and whether it has a `kid`; custody `software` for a `LocalAsymmetricSigner` or an `MlDsaSigner` |
+| `authn.webauthn.<rp_id>`, per relying party and per entry in `WebAuthnConfig.algorithms`, when a route verifies passkeys | `signature` | its `cose/` suite when catalogued and the COSE id; the authenticator holds the key, so custody is not reported |
 | `authn.password` | `password_hash` | `argon2id`, its three costs, and `memory_hard` |
 
 **A token under 32 random bytes never passes** a requirement that asks for `key_256`:
@@ -1645,6 +1647,41 @@ access-token signer has a `kid`. A record that reports otherwise fails with
 `parameter_mismatch`, and enforcing refuses it as `crypto:mac:<component>`, such as
 `crypto:mac:authn.refresh_token` for an unnamed refresh pepper. See
 [the strict presets](../running-in-prod/production-posture.md#crypto-assurance).
+
+**Signatures are judged by suite.** An `MlDsaSigner`, and a passkey on an ML-DSA algorithm,
+pass `PQ_STANDARD`'s `signature` requirement, which asks for `pq_signature`. `PQ_HIGH` also asks
+for `remote` custody and `verified` evidence, which neither reports. RS256, ES256 and EdDSA fail
+the requirement with `property_missing`, and a `legacy_suites` entry does not change that. To
+accept a classical suite for a while, name the suites in the requirement instead:
+
+```python
+from datetime import UTC, datetime
+
+from forze.application.contracts.crypto import CryptoPurpose, CryptoRequirement, SuiteId
+
+signature = CryptoRequirement(
+    id="signature",
+    purpose=CryptoPurpose.SIGNATURE,
+    permitted_suites=frozenset({SuiteId("jws/ml-dsa-65"), SuiteId("cose/ml-dsa-65")}),
+    legacy_suites=frozenset({SuiteId("jws/es256"), SuiteId("cose/es256")}),
+    legacy_allowed_until=datetime(2027, 12, 31, tzinfo=UTC),
+    owner="identity",
+)
+```
+
+Under it an ES256 signer passes with `legacy_until` until the date, then fails with
+`legacy_expired`.
+
+**A crypto policy's `suites` must permit the access token's.** With a policy registered, the
+registry refuses to freeze with `configuration` (`core.crypto.policy_denied`) when its `suites`
+do not permit the issuing signer's suite for `issue` and `verify`, or a verifier's for `verify`.
+The refusal names the component and the operation, and the suite when it is catalogued. It
+applies in either `mode`, and no `Exempt` lifts it. A policy that sets `suites`, say for a
+keyring's `read`, must also list the access token's suite, `jws/hs256` by default, under both
+`issue` and `verify`. A policy that leaves `suites` unset, as the presets do, permits every
+catalogued suite, so it refuses only a signer of your own whose algorithm the catalogue does not
+hold, such as `PS256` or `HS512`. Without a policy nothing is refused. Passkey algorithms are
+reported, never checked against `suites`.
 
 **Not reported:** pepper ids and secret values, and an asymmetric signer's signatures. Recovery
 codes are not bearer secrets here: each holds 50 bits and is typed by a person. They are

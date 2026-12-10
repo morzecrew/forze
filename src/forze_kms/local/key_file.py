@@ -657,7 +657,12 @@ class PrivateKeyFile:
 
         descriptor = SUITE_CATALOGUE.get(SuiteId(suite))
 
-        if descriptor is None or descriptor.purpose is not self.purpose:
+        # A suite with no seed, such as a JWS token's, is not one this file holds keys for.
+        if (
+            descriptor is None
+            or descriptor.purpose is not self.purpose
+            or "seed" not in descriptor.parameters
+        ):
             raise _invalid_input(f"{suite!r} is not a {self.purpose.value} suite")
 
         seed = bytearray(secure_random_bytes(int(descriptor.parameters["seed"])))

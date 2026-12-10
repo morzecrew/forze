@@ -250,6 +250,46 @@ def _fzsig1(
     )
 
 
+_ML_DSA_SIZES: Final[Mapping[str, tuple[int, int]]] = {
+    "ml-dsa-44": (1312, 2420),
+    "ml-dsa-65": (1952, 3309),
+    "ml-dsa-87": (2592, 4627),
+}
+"""FIPS 204's public-key and signature lengths per parameter set."""
+
+
+def _token_signature(code: int, encoding: str, name: str, primitive: str) -> SuiteDescriptor:
+    # A signature over an identity token: a JWS's ASCII signing input, or a WebAuthn
+    # assertion's authenticator data and client-data hash. ML-DSA signs either with the empty
+    # context; its lengths are fixed, a classical suite's are left to its verifier.
+    properties = {CryptoProperty.PUBLICLY_VERIFIABLE}
+    parameters: dict[str, int | str] = {}
+
+    if primitive in _ML_DSA_SIZES:
+        public_key, signature = _ML_DSA_SIZES[primitive]
+        parameters = {"public_key": public_key, "signature": signature, "context": 0}
+        properties.add(CryptoProperty.PQ_SIGNATURE)
+
+        if primitive == "ml-dsa-87":
+            properties.add(CryptoProperty.NIST_CATEGORY_5)
+
+    jws = encoding == "jws-compact"
+
+    return SuiteDescriptor(
+        id=SuiteId(f"{'jws' if jws else 'cose'}/{name}"),
+        code=code,
+        purpose=CryptoPurpose.SIGNATURE,
+        primitive=primitive,
+        encoding=encoding,
+        framing="compact" if jws else "assertion",
+        transcript="header+payload" if jws else "authenticator-data+client-data-hash",
+        key_role="signing_keypair",
+        reader_generation=1,
+        parameters=parameters,
+        properties=frozenset(properties),
+    )
+
+
 # Append-only. A code is allocated in catalogue order and never reused; an entry is never
 # edited once released, because its id is a promise that it means one construction.
 _SUITES: Final[tuple[SuiteDescriptor, ...]] = (
@@ -296,6 +336,39 @@ _SUITES: Final[tuple[SuiteDescriptor, ...]] = (
         14, "ml-dsa-87", 2592, 4627, CryptoProperty.PQ_SIGNATURE, CryptoProperty.NIST_CATEGORY_5
     ),
     _fzsig1(15, "ed25519", 32, 64),
+    # A JWS access token under each algorithm forze's own signers issue.
+    SuiteDescriptor(
+        id=SuiteId("jws/hs256"),
+        code=16,
+        purpose=CryptoPurpose.MAC,
+        primitive="hmac-sha256",
+        encoding="jws-compact",
+        framing="compact",
+        transcript="header+payload",
+        key_role="mac_key",
+        reader_generation=1,
+    ),
+    _token_signature(17, "jws-compact", "rs256", "rsa-pkcs1v15-sha256"),
+    _token_signature(18, "jws-compact", "rs384", "rsa-pkcs1v15-sha384"),
+    _token_signature(19, "jws-compact", "rs512", "rsa-pkcs1v15-sha512"),
+    _token_signature(20, "jws-compact", "es256", "ecdsa-p256-sha256"),
+    _token_signature(21, "jws-compact", "es384", "ecdsa-p384-sha384"),
+    _token_signature(22, "jws-compact", "es512", "ecdsa-p521-sha512"),
+    _token_signature(23, "jws-compact", "eddsa", "eddsa"),
+    _token_signature(24, "jws-compact", "ml-dsa-44", "ml-dsa-44"),
+    _token_signature(25, "jws-compact", "ml-dsa-65", "ml-dsa-65"),
+    _token_signature(26, "jws-compact", "ml-dsa-87", "ml-dsa-87"),
+    # A passkey assertion under each COSE algorithm the passkey verifier accepts.
+    _token_signature(27, "cose", "es256", "ecdsa-p256-sha256"),
+    _token_signature(28, "cose", "eddsa", "eddsa"),
+    _token_signature(29, "cose", "es384", "ecdsa-p384-sha384"),
+    _token_signature(30, "cose", "es512", "ecdsa-p521-sha512"),
+    _token_signature(31, "cose", "ps256", "rsa-pss-sha256"),
+    _token_signature(32, "cose", "rs256", "rsa-pkcs1v15-sha256"),
+    _token_signature(33, "cose", "es256k", "ecdsa-secp256k1-sha256"),
+    _token_signature(34, "cose", "ml-dsa-44", "ml-dsa-44"),
+    _token_signature(35, "cose", "ml-dsa-65", "ml-dsa-65"),
+    _token_signature(36, "cose", "ml-dsa-87", "ml-dsa-87"),
 )
 
 SUITE_CATALOGUE: Final[Mapping[SuiteId, SuiteDescriptor]] = MappingProxyType(

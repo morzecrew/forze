@@ -21,6 +21,7 @@ from forze.application.contracts.crypto import (
     CryptoPolicy,
     CryptoPolicyDepKey,
     CryptoPurpose,
+    CryptoSuiteUser,
     assess,
 )
 from forze.application.contracts.deps import (
@@ -29,7 +30,7 @@ from forze.application.contracts.deps import (
     DepsModule,
     ProviderStore,
 )
-from forze.base.crypto import REVIEW_REQUIRED
+from forze.base.crypto import REVIEW_REQUIRED, SUITE_CATALOGUE
 from forze.base.exceptions import exc
 from forze.base.primitives import (
     SeededEntropySource,
@@ -227,6 +228,42 @@ def _crypto_policy(store: ProviderStore) -> CryptoPolicy | None:
 # ....................... #
 
 
+def _refuse_unpermitted_suites(
+    modules: Iterable[DepsModule], store: ProviderStore, policy: CryptoPolicy
+) -> None:
+    """Refuse a suite a module or registered provider uses that *policy* does not permit for
+    that operation. Not a finding: ``suites`` states what each operation may use, which no
+    ``mode`` relaxes, so no posture or ``Exempt`` is consulted.
+
+    :raises CoreException: ``configuration`` (``core.crypto.policy_denied``), naming the
+        component, the operation and a catalogued suite.
+    """
+
+    for source in (*modules, *(provider for _, _, provider in store.providers())):
+        if not _declares(source, CryptoSuiteUser, "crypto_suite_uses"):
+            continue
+
+        for use in cast(CryptoSuiteUser, source).crypto_suite_uses():
+            if policy.permits(use.operation, use.suite):
+                continue
+
+            # As everywhere else, an uncatalogued id is not echoed; no policy can permit one.
+            if use.suite in SUITE_CATALOGUE:
+                named, fix = use.suite, "add it to the policy's suites, or configure"
+            else:
+                named, fix = "a suite outside the catalogue", "configure"
+
+            raise exc.configuration(
+                f"Crypto policy {policy.name!r} does not permit {named} for {use.operation}, "
+                f"which {use.component} uses: {fix} the component with a suite the policy "
+                "permits",
+                code="core.crypto.policy_denied",
+            )
+
+
+# ....................... #
+
+
 def _assess_crypto(
     modules: Iterable[DepsModule], store: ProviderStore
 ) -> tuple[CryptoAssessment, tuple[WiringFinding, ...]]:
@@ -235,10 +272,16 @@ def _assess_crypto(
     Returns the assessment and the findings it escalates: a test double, non-system entropy or
     a suite awaiting review always, and under an ``enforce`` policy every finding that does
     not pass. Each finding that does not pass is logged once, in either mode, without values.
+    A suite a component uses that the policy does not permit is refused first
+    (:func:`_refuse_unpermitted_suites`).
     """
 
     evidence = list(_crypto_evidence(modules, store))
     policy = _crypto_policy(store)
+
+    if policy is not None:
+        _refuse_unpermitted_suites(modules, store, policy)
+
     findings = [synthetic_finding(record.component) for record in evidence if record.synthetic]
     secret_entropy = current_secret_entropy()
 

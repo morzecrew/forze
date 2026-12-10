@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`FASTAPI_LOGGER_NAMES` lists every `fastapi.*` logger `forze_fastapi` logs under.** Pass it to `bootstrap_logging(logger_names=...)` so those streams get forze's rendering and scrubbing without copying the names by hand.
 
+- **Token signatures report crypto evidence.** Asymmetric access-token signers report `signature` with a `jws/` suite, passkey routes `authn.webauthn.<rp_id>` per COSE algorithm, and `ConfigurableOidcIdpVerifier` `oidc.<issuer>` per algorithm. ML-DSA suites pass `PQ_STANDARD`'s `signature` requirement.
+
 ### Changed
 
 - **Under `reject_plaintext`, a searchable value shaped like ciphertext that fails to authenticate raises `core.crypto.deterministic_auth_failed`, as it does without strict mode, and is not counted as refused plaintext.** **Breaking** for code matching `core.crypto.plaintext_rejected` on such a value.
@@ -137,6 +139,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`PostgresClient.carry_local_settings` sets each value once per transaction:** carrying a value it already set there sends no `set_config`. A value carried inside a savepoint is set again after the savepoint ends.
 
 - **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory, with `forze_identity.spec_contributions()` for identity routes (`second_factors=True` or `webauthn=True` for second-factor or passkey ones).
+
+- **A crypto policy's `suites` must permit the access token's.** Otherwise the freeze refuses with `core.crypto.policy_denied`, in either mode; see `CryptoSuiteUser`. **Breaking** for `suites` lacking `jws/hs256`, the default, under `issue` and `verify`, and for a custom signer on an uncatalogued algorithm.
 
 ### Deprecated
 

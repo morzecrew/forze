@@ -111,8 +111,14 @@ class TestSignature:
 class TestVerificationKey:
     @pytest.mark.parametrize(
         "suite",
-        ["fzev1/aes-256-gcm", "fzsig1/slh-dsa-sha2-128s", "FZSIG1/ML-DSA-65"],
-        ids=["symmetric", "uncatalogued", "not-normalized"],
+        [
+            "fzev1/aes-256-gcm",
+            "fzsig1/slh-dsa-sha2-128s",
+            "FZSIG1/ML-DSA-65",
+            "jws/ml-dsa-65",
+            "cose/ml-dsa-65",
+        ],
+        ids=["symmetric", "uncatalogued", "not-normalized", "jws-token", "passkey"],
     )
     def test_a_suite_that_is_not_a_catalogued_signature_suite_is_refused(self, suite: str) -> None:
         _declaration(lambda: VerificationKey(key=_identity(), suite=suite, public_key=bytes(32)))
@@ -195,7 +201,9 @@ class TestPolicy:
     def test_a_suite_under_the_wrong_family_is_refused(self) -> None:
         _declaration(lambda: SignatureRequirement(family="ed25519", suites=frozenset({ML65})))
 
-    @pytest.mark.parametrize("suite", ["fzev1/aes-256-gcm", "kms/local-v2"])
+    @pytest.mark.parametrize(
+        "suite", ["fzev1/aes-256-gcm", "kms/local-v2", "jws/ml-dsa-65", "cose/ml-dsa-87"]
+    )
     def test_a_symmetric_suite_is_refused(self, suite: str) -> None:
         _declaration(lambda: SignatureRequirement(family="ml-dsa", suites=frozenset({suite})))
 

@@ -231,7 +231,9 @@ class TestPrivateKeyFile:
 
         assert refused.code == "core.crypto.key_file_input_invalid"
 
-    @pytest.mark.parametrize("suite", ["fzev1/aes-256-gcm", "fzsig1/unknown"])
+    @pytest.mark.parametrize(
+        "suite", ["fzev1/aes-256-gcm", "fzsig1/unknown", "jws/ml-dsa-65", "cose/eddsa"]
+    )
     def test_a_suite_outside_the_files_purpose_is_refused(self, tmp_path: Path, suite: str) -> None:
         refused = _refusal(lambda: _created(tmp_path, suite=suite))
 

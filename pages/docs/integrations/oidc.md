@@ -89,6 +89,16 @@ every issuer:
   The default, `None`, allows any host.
 - An IdP's signature algorithm is the IdP's to choose; `algorithms` only says which
   of its algorithms you accept. Moving off a classical algorithm waits on the IdP.
+- **Crypto evidence.** Wired as an `AuthnDepsModule` `token_verifiers` entry,
+  `ConfigurableOidcIdpVerifier` reports one `signature` record per entry in `algorithms`,
+  `oidc.<issuer>`, with its `jws/` suite when catalogued (an HMAC algorithm reports `mac`
+  and reads `unknown`). Under the strict presets an RS256 verifier fails `signature` with
+  `property_missing`; under a requirement that names `jws/rs256` in `legacy_suites` it
+  passes with `legacy_until`
+  ([authn](authn.md#crypto-evidence) shows one). Without `allowed_endpoint_hosts` each
+  record carries `not_enforced`, since nothing then bounds where the keys come from, so
+  none passes: a finding that would pass reads `unknown`. These records are not checked
+  against a policy's `suites`.
 - Discovery, JWKS, introspection and whoami endpoints must be `https` (plain `http`
   only on a loopback host), and so must a vendor preset's token, JWKS and
   `public_info` endpoints. Discovery, JWKS, introspection and whoami do not
