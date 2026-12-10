@@ -29,8 +29,10 @@ from forze.application.contracts.crypto import (
     CryptoEvidence,
     CryptoPurpose,
     DeterministicCipherDepKey,
+    SecurityFloorState,
     SuiteId,
 )
+from forze.application.contracts.crypto.assurance import CryptoOperation
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.exceptions import exc
 
@@ -73,6 +75,7 @@ _MIN_ROOT_BYTES = 32
 # Fixed, non-secret HKDF salt — a stable salt strengthens extraction over a nil
 # salt (NIST SP 800-56C Rev. 2 §4.1). Changing it re-derives every key.
 _HKDF_SALT = b"forze.det.hkdf.v1"
+_SUITE = SuiteId("fzsiv1/aes-256-siv")
 _NONE_TENANT = "\x00none"
 
 
@@ -109,6 +112,11 @@ class DeterministicFieldCipher:
     """Max derived ``(tenant, field)`` keys to retain per root (LRU). Bounds memory
     under many tenants/fields; eviction just re-derives (cheap, no KMS round-trip)."""
 
+    floor: SecurityFloorState | None = None
+    """The security floor the process holds, asked before each operation: a withdrawn
+    ``fzsiv1/aes-256-siv`` fails closed, a policy below the floor refuses everything.
+    ``CryptoDepsModule(floor_record=True)`` passes it."""
+
     _keys: OrderedDict[tuple[str, str], bytes] = attrs.field(
         factory=OrderedDict, init=False, repr=False
     )
@@ -140,7 +148,7 @@ class DeterministicFieldCipher:
                 component=DeterministicCipherDepKey.name,
                 purpose=CryptoPurpose.DETERMINISTIC,
                 implementation=type(self).__qualname__,
-                configured_suite=SuiteId("fzsiv1/aes-256-siv"),
+                configured_suite=_SUITE,
             ),
         )
 
@@ -195,7 +203,17 @@ class DeterministicFieldCipher:
     ) -> bytes:
         """Deterministically encrypt *plaintext* for ``(tenant, field)`` under the root."""
 
+        self._admit("issue")
+
         return AESSIV(self._key(tenant, field)).encrypt(plaintext, [])
+
+    # ....................... #
+
+    def _admit(self, operation: CryptoOperation) -> None:
+        floor = self.floor
+
+        if floor is not None and floor.restricting:
+            floor.admit(operation, _SUITE)
 
     # ....................... #
 
@@ -212,6 +230,8 @@ class DeterministicFieldCipher:
             available key (the value was not produced by this cipher for this
             ``(tenant, field)``).
         """
+
+        self._admit("read")
 
         return _aessiv_decrypt(
             self._key(tenant, field),
@@ -234,6 +254,7 @@ class DeterministicFieldCipher:
         is single-tenant (the codec resolves one tenant per decode), so keys are held by
         field alone."""
 
+        self._admit("read")
         keys = {field: self._key(tenant, field) for field in fields}
         prev = {
             field: pk for field in keys if (pk := self._previous_key(tenant, field)) is not None
@@ -257,6 +278,7 @@ class DeterministicFieldCipher:
         query matches values written under either key.
         """
 
+        self._admit("read")  # a query matches what is stored: it reads
         primary = AESSIV(self._key(tenant, field)).encrypt(plaintext, [])
         previous = self._previous_key(tenant, field)
 

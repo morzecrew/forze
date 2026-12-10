@@ -1,7 +1,7 @@
 ---
 title: Security floor
 icon: lucide/shield-alert
-summary: Refuse a rollback to a crypto policy older than the one the deployment has moved past
+summary: Refuse a rollback to a crypto policy older than the one the deployment has moved past, and withdraw a suite without a release
 ---
 
 A crypto policy is code, so it ships inside the image. Roll back to an older image and you roll
@@ -49,4 +49,165 @@ The epoch tracks the crypto policy, not the application version. Rolling back a 
 keeps the same policy epoch is not refused, by design. A release older than the first one to
 declare a floor never reads it, so it cannot be refused either.
 
-Every code the check raises is listed under [Crypto codes](../reference/errors.md#crypto-codes).
+## Persist the floor
+
+The declared floor lives in configuration, which a rollback of that configuration lowers with
+it. A second witness lives in the store: a `security_epoch` record that only rises. The process
+runs at the higher of the two, so lowering either one alone moves nothing. Turn it on with
+`floor_record=True`, and bind the record's spec on a route that is not tenant-aware:
+
+```python
+from forze.application.contracts.crypto import security_floor_contributions
+from forze.application.execution import CryptoDepsModule, build_runtime
+
+crypto = CryptoDepsModule(
+    kms=kms,
+    directory=directory,
+    required_crypto=policy,
+    security_floor=settings.security_floor,
+    floor_record=True,
+)
+
+runtime = build_runtime(
+    [postgres, crypto],
+    specs=registry.merge(security_floor_contributions()),
+)
+```
+
+`security_floor_contributions()` catalogues the spec as the framework's, so `forze schema sql
+--specs` prints its table and the startup table check covers it. Bind it under the name
+`security_floor` on an `rw_documents` route, as you bind any other framework document.
+
+A startup step then reads the record, after every client the lifecycle starts:
+
+- **No record, no declared floor.** The process boots and logs that the persisted floor is
+  `uninitialized`. `forze crypto epoch show` reports the same.
+- **No record under a declared floor above `0`.** Refused: `configuration`
+  (`core.crypto.floor_record_missing`). Deleting the record does not lower the floor.
+- **A policy below the record.** Refused: `configuration` (`core.crypto.policy_below_floor`),
+  unless a live recovery grant admits that epoch.
+- **A tenant-aware route.** Refused: `configuration` (`tenant_global_required`). The floor is
+  deployment-wide, and a startup step runs with no tenant bound.
+
+With `floor_record=True` and no catalogued spec, nothing reads the record. The production
+posture reports that as a finding on the target `security_floor`; an `Exempt` naming it accepts
+the missing step. An `Exempt` never lifts `policy_below_floor` or `floor_record_missing`.
+
+## Raise the floor
+
+Initialize the record once, then raise it as each tightened release reaches every process. Each
+command runs through an `OpsApp` whose runtime is `SERVERLESS`-profiled, so its startup reads the
+floor as any process of the deployment does:
+
+```bash
+forze crypto epoch init  --app myapp.ops:app --reason "first floor"
+forze crypto epoch raise --app myapp.ops:app --to 4 --reason "policy 4 everywhere"
+forze crypto epoch show  --app myapp.ops:app
+```
+
+`init` writes the record at the declared floor, and is refused when one exists. `raise --to`
+refuses a target at or below the current floor (`core.crypto.floor_regression`) and one above
+the running policy's epoch (`core.crypto.floor_ahead_of_policy`): a floor above the policy would
+refuse the process that wrote it. When an audit sink is bound, the raise is audited
+(`crypto.security_floor.raise`) before it is written. Each command prints the record as JSON,
+and names the value to set as `security_floor` on stderr. Set it, so the declared witness keeps
+up with the persisted one.
+
+Every write is checked against the record's revision. Of two operators who raise at once,
+exactly one wins, and the other's command fails with `revision_mismatch`: read the floor again
+and decide.
+
+## Withdraw a suite
+
+A withdrawal takes one suite out of one operation, without waiting for a release:
+
+```bash
+forze crypto epoch raise --app myapp.ops:app \
+    --withdraw issue:fzev1/aes-256-gcm --withdraw issue:fzec1/aes-256-gcm \
+    --reason "rotate to ChaCha20-Poly1305"
+```
+
+`--withdraw` takes `OPERATION:SUITE`, the operation one of `issue`, `read`, `verify` or
+`recovery`, and the suite catalogued. With no `--to`, the epoch stays where it is. The keyring and
+the deterministic cipher ask the floor before each operation: sealing under a suite withdrawn
+from `issue`, or opening under one withdrawn from `read`, fails closed with `validation`
+(`core.crypto.policy_denied`). A withdrawal from `issue` alone leaves stored values readable. A
+withdrawal is never removed: a later write that drops it is ignored by every process that has
+seen it.
+
+## Recover with a grant
+
+A grant is the one way to run below the floor: an exception beside it that expires, never a
+lower floor. It admits one lower policy epoch, or re-admits withdrawn pairs:
+
+```bash
+forze crypto epoch grant --app myapp.ops:app --admit-epoch 3 --expires 24h \
+    --reason "restore while the fix ships"
+forze crypto epoch grant --app myapp.ops:app --readmit read:fzev1/aes-256-gcm --expires 2h \
+    --reason "drain the old values"
+```
+
+A grant needs:
+
+- **A verified identity.** The `OpsApp` authenticates with `ApiKeyIdentity`. A `StaticIdentity`
+  is refused.
+- **A bound audit sink.** The entry (`crypto.security_floor.grant`) is written first. If it
+  fails, so does the grant.
+- **An expiry within `max_grant`.** 72 hours by default; set `CryptoDepsModule(max_grant=...)`.
+
+Each refusal is `authorization` (`core.crypto.floor_grant_refused`), exit `5`. A grant never
+admits an epoch below the declared floor, which `CryptoDepsModule` checks before any record is
+read. A grant written with a future `granted_at` or a span over `max_grant` is ignored, however
+it reached the store.
+
+A running process enforces each grant's expiry at its next crypto operation, with no I/O. Past
+it, the process is below the floor again: every operation refuses with
+`core.crypto.policy_below_floor`, and a readiness check on the floor reports it not ready.
+
+## What a raise does to a running process
+
+Without refresh, a process holds the floor it read at startup until it restarts. Turn refresh on
+to have it read the record again:
+
+```python
+crypto = CryptoDepsModule(..., floor_record=True, floor_refresh=timedelta(seconds=60))
+```
+
+The refresh loop needs a long-running runtime: a `SERVERLESS` one refuses it. On each read:
+
+- **The floor only rises.** A lower epoch, a missing record or a shorter withdrawal list is
+  ignored and logged once, so a store restored from an old backup does not lower a running
+  process's floor.
+- **Every raise and every new withdrawal revokes the keyring.** No cached data key is used again,
+  and in-flight streams stop at their next frame. Each one also moves the floor's revision.
+- **Realtime connections are verified again.** A WebSocket connection admitted under an earlier
+  revision is closed with `1012` and the reason `security floor changed - reauthenticate`
+  within 30 seconds, and the client reconnects. Socket.IO ends it at the next sweep of
+  `realtime_identity_expiry_lifecycle_step`. Without that step bound, a Socket.IO connection
+  lasts until its credential expires.
+- **A policy left below the floor refuses every operation.** The process does not exit, since
+  that would kill in-flight requests. Report it not ready, and the orchestrator replaces it:
+
+```python
+from forze.application.contracts.crypto import SecurityFloorDepKey
+from forze_fastapi.routes import attach_readiness_route
+
+attach_readiness_route(router, runtime, probes={"security_floor": SecurityFloorDepKey})
+```
+
+## What the floor does not cover
+
+- **Transport clients.** A withdrawal does not rebuild an outbound client. TLS settings come
+  from the transport policy, and a client keeps them until it is rebuilt.
+- **Token verification caches.** A raise does not empty them. A token stays valid until it
+  expires or its own revocation.
+- **A store writer.** The record is not signed. Whoever can write the store can raise the floor,
+  withdraw a suite or write a grant; the declared floor is the witness the store cannot lower.
+
+Library code that needs its own monotonic value, such as a keyset's epoch or a migration's floor,
+uses `raise_named_floor` and `read_named_floor` with `keyset_floor_name` or
+`migration_floor_name`. Those records sit in the same table. They refuse a lower write, and
+never revoke a keyring or close a connection.
+
+Every code the floor raises is listed under [Crypto codes](../reference/errors.md#crypto-codes),
+and every command under [Crypto CLI](../reference/crypto-cli.md#forze-crypto-epoch).

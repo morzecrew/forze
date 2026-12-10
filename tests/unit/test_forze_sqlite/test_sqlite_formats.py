@@ -16,6 +16,7 @@ from tests.support.sqlite_formats import (
     COUNTER_SUFFIX,
     COUNTER_VALUE,
     DECODES_AS_IS,
+    in_format,
     pinned_fields,
     restore_format,
     sample_id,
@@ -27,6 +28,7 @@ from tests.support.sqlite_store import sqlite_store
 # ----------------------- #
 
 SPECS = framework_document_specs()
+PINNED = in_format(FORMAT, SPECS)
 
 
 def _name(spec: DocumentSpec[Any, Any, Any, Any]) -> str:
@@ -40,7 +42,7 @@ async def test_a_store_written_by_an_earlier_format_opens_and_reads_back(
     restore_format(version, tmp_path)
     store = sqlite_store(tmp_path, documents=map(_name, SPECS), counters=[str(COUNTER.name)])
 
-    for spec in SPECS:
+    for spec in in_format(version, SPECS):
         row = await store.ctx.document.query(spec).get(sample_id(spec))
         shown = {name: value for name, value in sample_payload(spec).items() if hasattr(row, name)}
 
@@ -51,10 +53,10 @@ async def test_a_store_written_by_an_earlier_format_opens_and_reads_back(
 
 
 def test_every_framework_spec_is_pinned() -> None:
-    assert sorted(pinned_fields(FORMAT)) == sorted(map(_name, SPECS))
+    assert sorted(pinned_fields(FORMAT)) == sorted(map(_name, PINNED))
 
 
-@pytest.mark.parametrize("spec", SPECS, ids=_name)
+@pytest.mark.parametrize("spec", PINNED, ids=_name)
 def test_a_spec_stores_what_its_format_pinned(spec: DocumentSpec[Any, Any, Any, Any]) -> None:
     pinned = pinned_fields(FORMAT)[_name(spec)]
     current = stored_fields(spec)

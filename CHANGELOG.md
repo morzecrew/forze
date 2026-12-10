@@ -79,6 +79,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`CryptoDepsModule(security_floor=N)` refuses a rollback to an older crypto policy.** Building the module raises `configuration` (`core.crypto.policy_below_floor`) when `required_crypto`'s `epoch` is below the floor, no policy counting as `0`, in every environment; no `Exempt` lifts it. Set the floor from configuration a rollback does not revert. The default `0` refuses nothing.
 
+- **A persisted security floor a rollback cannot lower.** `CryptoDepsModule(floor_record=True)` refuses a policy below the `security_epoch` record at startup; catalogue `security_floor_contributions()` and create its table with `forze schema sql --specs`. `SecurityFloorDepKey` is a readiness probe.
+
+- **`forze crypto epoch show|init|raise|grant`.** Raise the floor, withdraw `OPERATION:SUITE` pairs (the keyring and deterministic cipher then fail closed with `core.crypto.policy_denied`), and write audited recovery grants that expire within `max_grant` (72 h).
+
+- **`CryptoDepsModule(floor_refresh=...)` re-reads the floor.** A raise or withdrawal revokes the keyring and closes WebSocket connections with `1012`; the Socket.IO expiry sweep disconnects them. `raise_named_floor` and `read_named_floor` keep `keyset:` and `migration:` records.
+
 - **`MlDsaSigner` signs machine clients' access tokens with ML-DSA** (implements FIPS 204) in RFC 9964's JOSE form, from an `MlDsaSigningKey` and a required `kid`. `jwks_document` publishes its `AKP` key beside classical ones, lists a key given twice once, and refuses two different keys under one `kid` (**behaviour change**). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.
 
 - **Digital signatures checked against a keyset and an AND policy.** `sign_payload` and `SignatureVerifier` sign and verify a domain-framed payload with `fzsig1/ml-dsa-65`, `fzsig1/ml-dsa-87` or `fzsig1/ed25519`; a policy needs one signature per family, from distinct keys. The keyset, policy and port types live in `forze.application.contracts.crypto.signing`. `forze_kms.local` adds `PrivateKeyFile`, a passphrase-sealed signing-key file, and `LocalSigner`. New codes: `signature_domain_invalid`, `signer_refused`, `key_file_purpose_mismatch`, `private_key_exists`, `private_key_unknown`.

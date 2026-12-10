@@ -66,6 +66,19 @@ from .directory import (
     TenantTemplateKeyDirectory,
 )
 from .field_encryption import FieldEncryption, validate_sealed_by
+from .floor import (
+    DEFAULT_MAX_GRANT,
+    SECURITY_EPOCH,
+    RecoveryGrant,
+    SecurityFloorDepKey,
+    SecurityFloorRecord,
+    SecurityFloorState,
+    floor_record_id,
+    keyset_floor_name,
+    migration_floor_name,
+    security_floor_contributions,
+    security_floor_spec,
+)
 from .payload_envelope import (
     ENCRYPTED_PAYLOAD_KEY,
     encrypted_payload_ciphertext,
@@ -197,6 +210,18 @@ __all__ = [
     "REJECT_ONLY_PLANES",
     "plaintext_gate",
     "plaintext_reads",
+    # security floor
+    "DEFAULT_MAX_GRANT",
+    "SECURITY_EPOCH",
+    "RecoveryGrant",
+    "SecurityFloorDepKey",
+    "SecurityFloorRecord",
+    "SecurityFloorState",
+    "floor_record_id",
+    "keyset_floor_name",
+    "migration_floor_name",
+    "security_floor_contributions",
+    "security_floor_spec",
     # whole-payload encrypted-message marker
     "ENCRYPTED_PAYLOAD_KEY",
     "wrap_encrypted_payload",

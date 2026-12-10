@@ -1,0 +1,530 @@
+"""The persisted security floor: the startup step that reads it, the loop that re-reads it, and the
+writes an operator's command makes.
+
+Nothing here raises a floor on its own. :func:`init_security_floor`,
+:func:`raise_security_floor` and :func:`grant_recovery` are what ``forze crypto epoch`` calls;
+:func:`raise_named_floor` writes a ``keyset:`` or ``migration:`` record for the code that owns it.
+"""
+
+import asyncio
+from collections.abc import Iterable
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any, Final, final
+
+import attrs
+
+from forze.application._logger import logger
+from forze.application.contracts.audit import (
+    AuditDepKey,
+    AuditEntry,
+    AuditObjectRef,
+    AuditOutcome,
+    AuditScalar,
+)
+from forze.application.contracts.crypto.floor import (
+    SECURITY_EPOCH,
+    SECURITY_FLOOR_SPEC_NAME,
+    SECURITY_FLOOR_TARGET,
+    RecoveryGrant,
+    SecurityFloorCreate,
+    SecurityFloorRecord,
+    SecurityFloorState,
+    SecurityFloorUpdate,
+    check_floor_name,
+    check_reason,
+    floor_record_id,
+    security_floor_spec,
+    suite_mapping,
+    suite_pairs,
+)
+from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
+from forze.application.contracts.tenancy import require_tenant_global
+from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives import utcnow
+
+from ..background import BackgroundLoopControl
+from ..context import InvocationSurface
+from ..posture import WiringFinding
+
+if TYPE_CHECKING:
+    from ..context import ExecutionContext
+    from ..lifecycle import FrozenLifecyclePlan
+
+# ----------------------- #
+
+SECURITY_FLOOR_STEP: Final = "crypto.security_floor"
+"""The startup step that reads the persisted floor."""
+
+SECURITY_FLOOR_REFRESH_STEP: Final = "crypto.security_floor_refresh"
+"""The step running the refresh loop, with ``CryptoDepsModule(floor_refresh=...)``."""
+
+_WHAT: Final = "The security floor"
+
+# ....................... #
+
+
+async def read_floor_record(ctx: "ExecutionContext", name: str) -> SecurityFloorRecord | None:
+    """The record named *name*, or ``None`` when there is none.
+
+    :raises CoreException: ``configuration`` (``tenant_global_required``) for a tenant-aware
+        route.
+    """
+
+    port = ctx.doc.query(security_floor_spec())
+    require_tenant_global(port, what=_WHAT)
+
+    try:
+        return await port.get(floor_record_id(name), skip_cache=True)
+
+    except CoreException as error:
+        if error.kind is ExceptionKind.NOT_FOUND:
+            return None
+
+        raise
+
+
+async def read_named_floor(ctx: "ExecutionContext", name: str) -> int | None:
+    """The epoch of the ``keyset:`` or ``migration:`` record *name*; ``None`` when none was
+    written, which a caller must not read as ``0`` once it has written one."""
+
+    record = await read_floor_record(ctx, check_floor_name(name))
+
+    return None if record is None else record.epoch
+
+
+async def raise_named_floor(
+    ctx: "ExecutionContext",
+    name: str,
+    epoch: int,
+    *,
+    reason: str,
+) -> SecurityFloorRecord:
+    """Raise the ``keyset:`` or ``migration:`` record *name* to *epoch*, writing it if absent.
+
+    The write is ``rev``-checked. The actor is the identity bound on *ctx*, if any. Grants and
+    withdrawals do not apply to these records.
+
+    :raises CoreException: ``precondition`` (``core.crypto.floor_regression``) for an epoch at
+        or below the record's; ``validation`` (``core.crypto.floor_input_invalid``) for
+        ``security_epoch``, a malformed name, a negative epoch or a malformed reason;
+        ``precondition`` (``revision_mismatch``) when another writer won.
+    """
+
+    if check_floor_name(name) == SECURITY_EPOCH:
+        raise exc.validation(
+            "The security epoch is raised by an operator's command",
+            code="core.crypto.floor_input_invalid",
+        )
+
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:  # pyright: ignore[reportUnnecessaryIsInstance]
+        raise exc.validation(
+            "A floor epoch is an int of at least 0", code="core.crypto.floor_input_invalid"
+        )
+
+    record = await read_floor_record(ctx, name)
+
+    if record is not None and epoch <= record.epoch:
+        raise _regression(epoch, record.epoch)
+
+    return await _write(ctx, name, record, epoch=epoch, reason=check_reason(reason))
+
+
+# ....................... #
+
+
+async def init_security_floor(
+    ctx: "ExecutionContext", state: SecurityFloorState, *, reason: str
+) -> SecurityFloorRecord:
+    """Write the first ``security_epoch`` record, at the declared floor, with no withdrawals
+    or grants.
+
+    :raises CoreException: ``conflict`` (``core.crypto.floor_record_exists``) when one exists.
+    """
+
+    reason = check_reason(reason)
+
+    if await read_floor_record(ctx, SECURITY_EPOCH) is not None:
+        raise exc.conflict(
+            "A security floor record exists; raise it instead",
+            code="core.crypto.floor_record_exists",
+        )
+
+    return await _write(ctx, SECURITY_EPOCH, None, epoch=state.declared, reason=reason)
+
+
+async def raise_security_floor(
+    ctx: "ExecutionContext",
+    state: SecurityFloorState,
+    *,
+    to: int | None,
+    withdraw: Iterable[tuple[str, str]] = (),
+    reason: str,
+) -> SecurityFloorRecord:
+    """Raise the ``security_epoch`` record to *to*, add the *withdraw* pairs, or both.
+
+    Without *to* the epoch stays where it is. Expired grants are pruned. When an
+    :class:`~forze.application.contracts.audit.AuditPort` is bound, the raise is audited
+    (``crypto.security_floor.raise``) before it is written; without one it is written and a
+    warning logged.
+
+    :raises CoreException: ``precondition``: ``core.crypto.floor_regression`` for a target at or
+        below the current floor, ``core.crypto.floor_ahead_of_policy`` for one above the
+        running policy's epoch, ``revision_mismatch`` when another writer won;
+        ``configuration`` (``core.crypto.floor_record_missing``) with no record;
+        ``validation`` (``core.crypto.floor_input_invalid``) for neither *to* nor *withdraw*.
+    """
+
+    pairs = frozenset(withdraw)
+    reason = check_reason(reason)
+
+    if to is None and not pairs:
+        raise exc.validation(
+            "A raise names a target epoch, a withdrawal or both",
+            code="core.crypto.floor_input_invalid",
+        )
+
+    record = await _require_record(ctx)
+    current = max(state.declared, record.epoch)
+
+    if to is not None:
+        if to <= current:
+            raise _regression(to, current)
+
+        if to > state.policy_epoch:
+            raise exc.precondition(
+                f"The security floor cannot rise to {to}, above the running policy's epoch "
+                f"{state.policy_epoch}",
+                code="core.crypto.floor_ahead_of_policy",
+            )
+
+    metadata: dict[str, AuditScalar] = {
+        "epoch": to if to is not None else current,
+        "withdraw": ",".join(f"{op}:{suite}" for op, suite in sorted(pairs)),
+    }
+    await _audit(ctx, "crypto.security_floor.raise", metadata, required=False)
+
+    return await _write(
+        ctx,
+        SECURITY_EPOCH,
+        record,
+        epoch=to if to is not None else record.epoch,
+        reason=reason,
+        withdrawn=suite_pairs(record.withdrawn) | pairs,
+        grants=_live(record, state),
+    )
+
+
+async def grant_recovery(
+    ctx: "ExecutionContext",
+    state: SecurityFloorState,
+    *,
+    admit_epoch: int | None = None,
+    readmit: Iterable[tuple[str, str]] = (),
+    expires: timedelta,
+    verified: bool,
+    reason: str,
+) -> SecurityFloorRecord:
+    """Add a recovery grant to the ``security_epoch`` record: one lower policy epoch, or
+    withdrawn pairs, until *expires* from now.
+
+    The audit entry (``crypto.security_floor.grant``) is recorded first; a failed audit write
+    refuses the grant. Expired grants are pruned.
+
+    :param verified: Whether the identity bound on *ctx* was verified.
+    :raises CoreException: ``authorization`` (``core.crypto.floor_grant_refused``) for an
+        unverified identity, no bound audit sink, an expiry over ``max_grant`` or a failed
+        audit; ``validation`` (``core.crypto.floor_input_invalid``) for both or neither of
+        *admit_epoch* and *readmit*, a pair not withdrawn, a negative epoch or a non-positive
+        expiry; ``configuration`` (``core.crypto.floor_record_missing``) with no record.
+    """
+
+    pairs = frozenset(readmit)
+    reason = check_reason(reason)
+    identity = ctx.inv_ctx.get_authn()
+
+    if not verified or identity is None:
+        raise _grant_refused("A recovery grant needs a verified operator identity")
+
+    if not ctx.deps.exists(AuditDepKey):
+        raise _grant_refused("A recovery grant needs a bound audit sink")
+
+    if (admit_epoch is None) == (not pairs):
+        raise exc.validation(
+            "A grant admits one epoch or re-admits withdrawn pairs, not both",
+            code="core.crypto.floor_input_invalid",
+        )
+
+    if admit_epoch is not None and admit_epoch < 0:
+        raise exc.validation(
+            "A grant admits an epoch of at least 0", code="core.crypto.floor_input_invalid"
+        )
+
+    if expires <= timedelta(0):
+        raise exc.validation(
+            "A grant expires after it is written", code="core.crypto.floor_input_invalid"
+        )
+
+    if expires > state.max_grant:
+        raise _grant_refused(f"A recovery grant lasts at most {state.max_grant}")
+
+    record = await _require_record(ctx)
+
+    if pairs - suite_pairs(record.withdrawn):
+        raise exc.validation(
+            "A grant re-admits only withdrawn pairs", code="core.crypto.floor_input_invalid"
+        )
+
+    now = utcnow()
+    grant = RecoveryGrant(
+        admit_epoch=admit_epoch,
+        readmit=suite_mapping(pairs),
+        expires_at=now + expires,
+        granted_at=now,
+        granted_by=identity.principal_id,
+        reason=reason,
+    )
+    metadata: dict[str, AuditScalar] = {
+        "admit_epoch": admit_epoch,
+        "readmit": ",".join(f"{op}:{suite}" for op, suite in sorted(pairs)),
+        "expires_at": grant.expires_at.isoformat(),
+    }
+
+    try:
+        await _audit(ctx, "crypto.security_floor.grant", metadata, required=True)
+
+    except Exception as error:  # whatever the sink raised, the grant is not written
+        raise _grant_refused("The grant's audit entry was not written") from error
+
+    return await _write(
+        ctx,
+        SECURITY_EPOCH,
+        record,
+        epoch=record.epoch,
+        reason=record.reason,
+        raised_at=record.raised_at,
+        raised_by=record.raised_by,
+        withdrawn=suite_pairs(record.withdrawn),
+        grants=(*_live(record, state), grant),
+    )
+
+
+# ....................... #
+
+
+def _regression(target: int, current: int) -> CoreException:
+    return exc.precondition(
+        f"The floor is at {current}; a raise to {target} does not raise it",
+        code="core.crypto.floor_regression",
+    )
+
+
+def _grant_refused(summary: str) -> CoreException:
+    return exc.authorization(summary, code="core.crypto.floor_grant_refused")
+
+
+def _live(record: SecurityFloorRecord, state: SecurityFloorState) -> tuple[RecoveryGrant, ...]:
+    now = utcnow()
+
+    return tuple(g for g in record.grants if g.live(now, state.max_grant))
+
+
+async def _require_record(ctx: "ExecutionContext") -> SecurityFloorRecord:
+    record = await read_floor_record(ctx, SECURITY_EPOCH)
+
+    if record is None:
+        raise exc.configuration(
+            "No security_epoch record exists; run `forze crypto epoch init` first",
+            code="core.crypto.floor_record_missing",
+        )
+
+    return record
+
+
+async def _audit(
+    ctx: "ExecutionContext",
+    action: str,
+    metadata: dict[str, AuditScalar],
+    *,
+    required: bool,
+) -> None:
+    if not ctx.deps.exists(AuditDepKey):
+        if not required:
+            logger.warning("%s is not audited: no audit sink is bound", action)
+
+        return
+
+    identity = ctx.inv_ctx.get_authn()
+    bound = ctx.inv_ctx.get_metadata()
+    entry = AuditEntry(
+        action=action,
+        outcome=AuditOutcome.ALLOWED,
+        actor_id=identity.performer_id if identity is not None else None,
+        subject_id=identity.principal_id if identity is not None else None,
+        actor_ids=identity.actor_ids if identity is not None else (),
+        at=utcnow(),
+        object_ref=AuditObjectRef(type="security_floor", id=SECURITY_EPOCH),
+        metadata=metadata,
+        surface=str(bound.surface if bound is not None else InvocationSurface.UNKNOWN),
+        execution_id=bound.execution_id if bound is not None else None,
+        correlation_id=bound.correlation_id if bound is not None else None,
+    )
+
+    await ctx.deps.resolve_simple(ctx, AuditDepKey).record(entry)
+
+
+async def _write(
+    ctx: "ExecutionContext",
+    name: str,
+    record: SecurityFloorRecord | None,
+    *,
+    epoch: int,
+    reason: str,
+    raised_at: Any = None,
+    raised_by: Any = None,
+    withdrawn: frozenset[tuple[str, str]] = frozenset(),
+    grants: tuple[RecoveryGrant, ...] = (),
+) -> SecurityFloorRecord:
+    port = ctx.doc.command(security_floor_spec())
+    require_tenant_global(port, what=_WHAT)
+
+    if raised_at is None:
+        identity = ctx.inv_ctx.get_authn()
+        raised_at = utcnow()
+        raised_by = identity.principal_id if identity is not None else None
+
+    fields: dict[str, Any] = {
+        "epoch": epoch,
+        "withdrawn": suite_mapping(withdrawn),
+        "grants": list(grants),
+        "raised_at": raised_at,
+        "raised_by": raised_by,
+        "reason": reason,
+    }
+
+    if record is None:
+        written = await port.create(
+            SecurityFloorCreate(name=name, **fields), id=floor_record_id(name)
+        )
+
+    else:
+        # merge=False: a stale rev is refused, never merged, so two writers cannot interleave.
+        written = await port.update(
+            record.id, record.rev, SecurityFloorUpdate(**fields), merge=False
+        )
+
+    if written is None:  # pragma: no cover - return_new defaults to True
+        raise exc.internal("The floor write returned no record")
+
+    return written
+
+
+# ....................... #
+# Lifecycle
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _FloorStartup(LifecycleHook):
+    state: SecurityFloorState
+
+    async def __call__(self, ctx: "ExecutionContext") -> None:
+        self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _RefreshStartup(LifecycleHook):
+    state: SecurityFloorState
+    control: BackgroundLoopControl
+
+    async def __call__(self, ctx: "ExecutionContext") -> None:
+        if self.control.running or self.state.refresh is None:
+            return
+
+        self.control.arm()
+        interval = self.state.refresh.total_seconds()
+
+        async def tick() -> None:
+            while not await self.control.sleep_or_stop(interval):
+                try:
+                    self.state.observe(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
+
+                except Exception:  # one failed read never ends the loop
+                    logger.exception("Security floor refresh failed; the floor held is kept")
+
+        self.control.task = asyncio.create_task(tick(), name=self.control.loop_name)
+        ctx.drainables.register(self.control)
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _RefreshShutdown(LifecycleHook):
+    control: BackgroundLoopControl
+
+    async def __call__(self, ctx: "ExecutionContext") -> None:
+        await self.control.stop(deadline=asyncio.get_running_loop().time() + 5.0)
+
+
+# ....................... #
+
+
+@attrs.define(slots=True, kw_only=True, eq=False)
+class ContributedSecurityFloor(SecurityFloorState):
+    """The floor as ``CryptoDepsModule(floor_record=True)`` registers it: it also contributes
+    the startup step that reads the record, and the refresh loop when one is configured."""
+
+    def lifecycle_steps(
+        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+    ) -> tuple[LifecycleStep, ...]:
+        """The startup step, covering ``security_floor``, when *specs* catalogues the floor
+        spec (so a route binds it), run after every capability *plan* provides; the refresh
+        loop beside it when configured."""
+
+        if specs is None or specs.find(SpecPlane.DOCUMENT, SECURITY_FLOOR_SPEC_NAME) is None:
+            return ()
+
+        # After every client the plan starts, so the store the record lives in is up even when
+        # waves run concurrently; the floor step provides nothing, so this adds no cycle.
+        provided = {cap for step in plan.graph.steps.values() for cap in step.provides}
+        steps = [
+            LifecycleStep(
+                id=SECURITY_FLOOR_STEP,
+                startup=_FloorStartup(state=self),
+                after=tuple(sorted(provided)),
+                covers=frozenset({SECURITY_FLOOR_TARGET}),
+            )
+        ]
+
+        if self.refresh is not None:
+            control = BackgroundLoopControl(name=SECURITY_FLOOR_REFRESH_STEP)
+            steps.append(
+                LifecycleStep(
+                    id=SECURITY_FLOOR_REFRESH_STEP,
+                    startup=_RefreshStartup(state=self, control=control),
+                    shutdown=_RefreshShutdown(control=control),
+                    depends_on=(SECURITY_FLOOR_STEP,),
+                    requires_long_running=True,
+                )
+            )
+
+        return tuple(steps)
+
+    def startup_expectations(
+        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+    ) -> tuple[WiringFinding, ...]:
+        """One finding, target ``security_floor``, when no step reads the persisted floor."""
+
+        if any(SECURITY_FLOOR_TARGET in step.covers for step in plan.graph.steps.values()):
+            return ()
+
+        return (
+            WiringFinding(
+                source="crypto",
+                target=SECURITY_FLOOR_TARGET,
+                rule=(
+                    "the security floor spec is not catalogued, so nothing reads the persisted "
+                    "floor"
+                ),
+            ),
+        )

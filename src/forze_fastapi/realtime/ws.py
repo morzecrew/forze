@@ -52,6 +52,7 @@ from forze.application.contracts.authn import (
     bind_authn_admission,
     current_authn_admission,
 )
+from forze.application.contracts.crypto import SecurityFloorDepKey
 from forze.application.contracts.realtime import RealtimeSignal
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import ExecutionContext
@@ -120,7 +121,11 @@ WS_RECONNECT_CLOSE = 1012
 """Close code ("service restart") asking the client to reconnect: when the replay could not
 confirmably drain the backlog — it reconnects with ``last_event_id`` and continues from
 there; entering the live tail instead would skip the undelivered middle, and a later ack
-would let the all-device trim hard-delete it — and when the replica is draining."""
+would let the all-device trim hard-delete it — when the replica is draining, and when the
+security floor changed since the connection was admitted."""
+
+_FLOOR_CHANGED_REASON = "security floor changed - reauthenticate"
+"""The close reason for a connection admitted before a raise or a withdrawal."""
 
 _DRAINING_REASON = "server draining - reconnect"
 """The close reason a draining replica gives, with :data:`WS_RECONNECT_CLOSE`."""
@@ -377,6 +382,9 @@ class _WsSession:
     admission: object | None = None
     """What the connection's credential was admitted as, bound around each command."""
 
+    floor_revision: int = 0
+    """The security floor's revision when its credential was last verified."""
+
     replay: BacklogDrain = attrs.field(factory=BacklogDrain)
     """The connect-time replay's progress: while it is not ``complete``, acks clamp
     to its run-proven ``claim_floor`` (an ack of a frame whose equal-HLC siblings
@@ -477,6 +485,11 @@ def attach_realtime_ws_route(
 
     async def ws_endpoint(websocket: WebSocket) -> None:
         ctx = ctx_dep()
+        floor = (
+            ctx.deps.provide(SecurityFloorDepKey) if ctx.deps.exists(SecurityFloorDepKey) else None
+        )
+        # Read before the credential is verified: a raise during the handshake closes it.
+        admitted_under = 0 if floor is None else floor.revision
 
         if _draining(ctx, hub):
             await websocket.accept()
@@ -520,7 +533,9 @@ def attach_realtime_ws_route(
             return
 
         connection, admission, topic_set = outcome.value
-        session = _WsSession(connection=connection, admission=admission)
+        session = _WsSession(
+            connection=connection, admission=admission, floor_revision=admitted_under
+        )
         await websocket.accept()
 
         subscription: SseSubscription | None = (
@@ -716,6 +731,7 @@ def attach_realtime_ws_route(
 
         async def _handle_reauth(frame: Mapping[str, Any], cid: Any) -> None:
             async def _unit() -> dict[str, Any]:
+                verified_under = 0 if floor is None else floor.revision
                 refreshed, admission = await _resolve(
                     resolve, WsConnect(websocket=websocket, auth=frame.get("auth")), ctx
                 )
@@ -732,6 +748,7 @@ def attach_realtime_ws_route(
 
                 session.connection = refreshed
                 session.admission = admission
+                session.floor_revision = verified_under
 
                 return {"ok": True}
 
@@ -833,6 +850,11 @@ def attach_realtime_ws_route(
             # sleep) so the ordinary teardown never has to cancel it — a live sibling
             # at TaskGroup exit races any external cancellation of the endpoint task.
             while True:
+                if floor is not None and floor.revision != session.floor_revision:
+                    # Verified under an older floor: reconnect, and be verified under this one.
+                    await _close_socket(WS_RECONNECT_CLOSE, _FLOOR_CHANGED_REASON)
+                    raise WebSocketDisconnect(WS_RECONNECT_CLOSE)
+
                 expires_at = session.connection.expires_at
                 now = utcnow()
 

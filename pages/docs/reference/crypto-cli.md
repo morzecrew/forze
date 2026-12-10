@@ -1,7 +1,7 @@
 ---
 title: Crypto CLI
 icon: lucide/terminal
-summary: The forze crypto inventory command, its JSON output field by field, and its exit codes
+summary: The forze crypto inventory and epoch commands, their JSON output field by field, and their exit codes
 ---
 
 The background is [Crypto assurance](../running-in-prod/production-posture.md#crypto-assurance);
@@ -157,3 +157,45 @@ position in the file, and never echoes a key or a value.
 A `--deps` or `--specs` target that fails to import, build or freeze, or exits while it does,
 is reported by its error's type alone, since its message, exit status or traceback can echo a
 secret from the configuration.
+
+## forze crypto epoch
+
+```text
+forze crypto epoch show  --app MODULE:ATTR
+forze crypto epoch init  --app MODULE:ATTR --reason TEXT
+forze crypto epoch raise --app MODULE:ATTR [--to EPOCH] [--withdraw OPERATION:SUITE]... --reason TEXT
+forze crypto epoch grant --app MODULE:ATTR (--admit-epoch EPOCH | --readmit OPERATION:SUITE...) --expires DURATION --reason TEXT
+```
+
+The background is [Security floor](../running-in-prod/security-floor.md). `--app` names an
+`OpsApp`, as `forze ops` does (default: `$FORZE_OPS_APP`). Its runtime must be
+`SERVERLESS`-profiled, and its composition must set `CryptoDepsModule(floor_record=True)` and
+catalogue `security_floor_contributions()`. Each command starts that runtime, whose startup reads
+the floor, and runs as the app's identity, with no tenant bound. An `ApiKeyIdentity` reads its
+key from its environment variable.
+
+| Command | What it does |
+|---|---|
+| `show` | Prints the floor the process holds once startup read it: `status` (`uninitialized` or `persisted`), `floor`, `declared`, `persisted`, `policy_epoch`, `withdrawn`, the live `grants`, `max_grant_seconds` and `refresh_seconds` |
+| `init` | Writes the `security_epoch` record at the declared floor |
+| `raise` | Raises the epoch to `--to`, adds each `--withdraw` pair, or both; prunes expired grants |
+| `grant` | Adds a grant admitting one lower epoch, or re-admitting withdrawn pairs, until `--expires` from now: a number and `s`, `m`, `h` or `d` |
+
+`--reason` is 1 to 200 characters, stored with the write. `init`, `raise` and `grant` print the
+record as JSON: `name`, `epoch`, `withdrawn` (`{operation: [suite, ...]}`), `grants`, `raised_at`,
+`raised_by` (a principal id, or `null`), `reason`, `rev`, and `declare`, the floor to set as
+`CryptoDepsModule(security_floor=...)`, which stderr repeats.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Done |
+| `1` | Internal error |
+| `2` | Usage error, such as a malformed `--expires` |
+| `4` | Refused: `floor_regression`, `floor_ahead_of_policy`, `floor_record_exists`, `floor_input_invalid`, or `revision_mismatch` when another write won |
+| `5` | `floor_grant_refused`: an unverified identity, no audit sink, or an expiry over `max_grant`; or no API key |
+| `78` | Configuration: the app does not load or its runtime is not `SERVERLESS`, its startup refuses (`policy_below_floor`, `floor_record_missing`, `tenant_global_required`), `raise` or `grant` finds no record (`floor_record_missing`), or its composition reads no persisted floor (`cli_no_security_floor`) |
+
+An error prints one line on stderr: forze's own summary and its code, or the error's kind alone
+for anything else, since a message could echo a value from the configuration.

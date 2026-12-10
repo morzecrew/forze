@@ -51,11 +51,13 @@ from forze.application.contracts.crypto import (
     KeyManagementPort,
     KeyRef,
     LockableKeyManagementPort,
+    SecurityFloorState,
     SyncKeyDirectoryPort,
     SyncKeyDirectoryWithPrevious,
     SyncKeyManagementPort,
     key_backend_evidence,
 )
+from forze.application.contracts.crypto.assurance import CryptoOperation
 from forze.application.contracts.crypto.cipher import SuiteDispatch, aead_storage_evidence
 from forze.application.contracts.crypto.value_objects import _expiring_at_once
 from forze.application.contracts.tenancy import TenantIdentity
@@ -306,6 +308,11 @@ class _FrozenFieldCipher:
         when ``None``); a key frozen under another scope is a miss (``cipher_not_warm``)."""
 
         self.ring._suites.aead_for(envelope.alg, chunked=False)
+
+        if self.ring._floor is not None:  # the per-field path: no call without a floor
+            # Maybe in a worker thread: judge the floor as held, revoking nothing from here.
+            self.ring._admit("read", envelope.alg, chunked=False, expire=False)
+
         self.ring._check_fence(self.fence)
         cipher = self.ciphers.get(_dec_key(_scope(tenant), envelope))
 
@@ -549,6 +556,12 @@ class Keyring:
     _policy: CryptoPolicy | None = attrs.field(default=None, alias="policy")
     """The deployment's crypto policy (see :attr:`policy`)."""
 
+    _floor: SecurityFloorState | None = attrs.field(default=None, alias="floor")
+    """The security floor the process holds, asked before each seal and open: a withdrawn
+    suite fails closed, a policy below the floor refuses everything, and each raise or new
+    withdrawal the floor observes revokes this keyring. ``CryptoDepsModule(floor_record=True)``
+    passes it."""
+
     # ....................... #
 
     _suites: SuiteDispatch = attrs.field(init=False, repr=False)
@@ -659,6 +672,9 @@ class Keyring:
             )
 
         self._suites = SuiteDispatch(self._aead, self._policy)
+
+        if self._floor is not None:
+            self._floor.attach(self)
 
         # A backend that can lock tells this keyring when it does, so no data key cached
         # here outlives the master keys it was unwrapped with.
@@ -798,6 +814,19 @@ class Keyring:
         self.purge()
         self._fence += 1
         self._n_revocations += 1
+
+    # ....................... #
+
+    def _admit(
+        self, operation: CryptoOperation, alg: str, *, chunked: bool, expire: bool = True
+    ) -> None:
+        """Ask the security floor, when one is wired and it can refuse anything; *expire*
+        as :meth:`SecurityFloorState.admit` takes it."""
+
+        floor = self._floor
+
+        if floor is not None and floor.restricting:
+            floor.admit_label(operation, alg, chunked=chunked, expire=expire)
 
     # ....................... #
 
@@ -1067,6 +1096,7 @@ class Keyring:
             KMS call, when *plaintext* is longer than :attr:`DataKeyBudget.encrypt_max_bytes`.
         """
 
+        self._admit("issue", self._aead.algorithm, chunked=False)
         self._refuse_over_budget(len(plaintext))
         dek = await self._sealing_key(tenant, size=len(plaintext))
         nonce, ciphertext = dek.cipher.seal(plaintext=plaintext, aad=aad)
@@ -1103,6 +1133,7 @@ class Keyring:
 
         envelope = unpack_envelope(blob)
         aead = self._suites.aead_for(envelope.alg, chunked=False)
+        self._admit("read", envelope.alg, chunked=False)
         cipher = await self._unwrap(envelope, aead, tenant=tenant)
 
         return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
@@ -1122,6 +1153,7 @@ class Keyring:
         self._n_unscoped += 1
         envelope = unpack_envelope(blob)
         aead = self._suites.aead_for(envelope.alg, chunked=False)
+        self._admit("read", envelope.alg, chunked=False)
         key = _dec_key(_UNSCOPED, envelope)
         cipher = await self._fill_dek(key, envelope, aead, fence=self._fence)
 
@@ -1159,6 +1191,7 @@ class Keyring:
             that would pass :attr:`DataKeyBudget.stream_max_chunks`.
         """
 
+        self._admit("issue", self._aead.algorithm, chunked=True)
         fence = self._fence
         max_chunks = self._budget.stream_max_chunks
 
@@ -1244,6 +1277,7 @@ class Keyring:
                     continue
 
                 aead = self._suites.aead_for(header.alg, chunked=True)
+                self._admit("read", header.alg, chunked=True)
                 await self._authorize_key_id_value(header.key_id, tenant)
 
                 try:
@@ -1316,6 +1350,7 @@ class Keyring:
         fence = self._fence
         header, header_len = unpack_chunked_header(header_bytes, max_chunk_size=self.max_chunk_size)
         aead = self._suites.aead_for(header.alg, chunked=True)
+        self._admit("read", header.alg, chunked=True)
         await self._authorize_key_id_value(header.key_id, tenant)
 
         try:
@@ -1443,6 +1478,7 @@ class Keyring:
             *plaintext* is longer than :attr:`DataKeyBudget.encrypt_max_bytes`.
         """
 
+        self._admit("issue", self._aead.algorithm, chunked=False)
         size = len(plaintext)
         self._refuse_over_budget(size)
         scope = _scope(tenant)
@@ -1523,6 +1559,9 @@ class Keyring:
 
         if envelope.alg not in self._suites.whole_labels:
             self._suites.aead_for(envelope.alg, chunked=False)  # raises for a label outside it
+
+        if self._floor is not None:  # the per-field path: no call without a floor
+            self._admit("read", envelope.alg, chunked=False)
 
         cipher = self._cached_dek(_dec_key(_scope(tenant), envelope))
 

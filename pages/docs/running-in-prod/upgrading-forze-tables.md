@@ -8,7 +8,7 @@ Some Postgres tables belong to forze rather than to your domain: its store table
 durable execution, the outbox and its delivery log, the HLC checkpoint, the inbox,
 idempotency claims, counters, principal epochs and rotating credentials; and the tables of
 the document specs forze ships, for identity, audit, progress jobs, the realtime mailbox and
-cursors, and stored files. Your migration
+cursors, stored files and the security floor. Your migration
 tool creates and changes them, as it does every other table. `forze schema` writes the SQL so you stop transcribing it from the
 docs on each upgrade. **Forze prints the SQL and never runs it**: not at startup, not from
 the CLI. You review the file and apply it with Flyway or your own runner.

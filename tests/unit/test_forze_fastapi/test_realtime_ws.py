@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC
 from typing import Any
 from uuid import UUID, uuid4
@@ -25,6 +26,11 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from forze.application.contracts.authn import AuthnIdentity, ClientIdentity
+from forze.application.contracts.crypto import (
+    SecurityFloorDepKey,
+    SecurityFloorRecord,
+    SecurityFloorState,
+)
 from forze.application.contracts.realtime import Audience, RealtimeSignal
 from forze.application.contracts.tenancy import TenantResolverDepKey
 from forze.application.execution import Deps, ExecutionContext
@@ -35,7 +41,7 @@ from forze.application.integrations.realtime import (
     RealtimeCommandRoute,
 )
 from forze.base.exceptions import CoreException, exc
-from forze.base.primitives import HlcTimestamp
+from forze.base.primitives import HlcTimestamp, utcnow
 from forze_fastapi.realtime import (
     RealtimeSseHub,
     WsConnect,
@@ -44,6 +50,7 @@ from forze_fastapi.realtime import (
 )
 from forze_mock import MockDepsModule, MockState
 from tests.support.execution_context import context_from_deps
+from tests.support.security_floor import floor_record
 
 # ----------------------- #
 
@@ -1416,3 +1423,50 @@ class TestTheRouteRequiresATenant:
             ws.send_text(json.dumps({"type": "nope"}))
 
             assert ws.receive_json()["type"] == "error"
+
+
+# ....................... #
+
+
+class TestSecurityFloorChange:
+    """A connection verified under an earlier floor reconnects, and is verified again."""
+
+    def _build(self, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, SecurityFloorState]:
+        from forze_fastapi.realtime import ws as ws_module
+
+        monkeypatch.setattr(ws_module, "_EXPIRY_CHECK_CEILING_SECONDS", 0.05)
+        floor = SecurityFloorState(policy_epoch=5)
+        floor.apply(floor_record(3), now=utcnow())
+        client, _ = _build(extra=(Deps.plain({SecurityFloorDepKey: floor}),))
+
+        return client, floor
+
+    @pytest.mark.parametrize(
+        "record",
+        [floor_record(4), floor_record(3, withdrawn={"read": ["fzev1/chacha20-poly1305"]})],
+        ids=["raise", "withdrawal-at-the-same-epoch"],
+    )
+    def test_a_connection_admitted_before_it_gets_1012(
+        self, monkeypatch: pytest.MonkeyPatch, record: SecurityFloorRecord
+    ) -> None:
+        client, floor = self._build(monkeypatch)
+
+        # A credential lasting 300 ms: without the floor check the close is 1008, not a hang.
+        with client.websocket_connect("/realtime/ws?token=expiring-soon") as ws:
+            assert floor.observe(record, now=utcnow())
+
+            with pytest.raises(WebSocketDisconnect) as caught:
+                ws.receive_json()
+
+        assert caught.value.code == 1012
+        assert caught.value.reason == "security floor changed - reauthenticate"
+
+    def test_a_connection_admitted_after_it_stays(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client, floor = self._build(monkeypatch)
+        floor.observe(floor_record(4), now=utcnow())
+
+        with client.websocket_connect("/realtime/ws") as ws:
+            time.sleep(0.2)  # several checks
+            ws.send_json({"type": "realtime.reauth", "cid": "r", "auth": {"token": "fresh"}})
+
+            assert ws.receive_json()["data"] == {"ok": True}
