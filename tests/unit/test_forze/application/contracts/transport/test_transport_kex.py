@@ -731,6 +731,19 @@ class TestTheProbe:
 
         assert (record.verification, record.limitations) == ("not_run", {"not_verified"})
 
+    def test_a_policy_ca_file_that_does_not_load_settles_nothing_and_raises_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The group list is built before the CA file is read, on any runtime.
+        monkeypatch.setattr(kex_module, "kex_capable", lambda: True)
+        evidence, ledger = _evidence()
+        leg = _leg()
+
+        evidence.admitted(leg, TransportPolicy(ca_file=str(tmp_path / "missing.pem")))
+        record = _record(ledger, leg.target)
+
+        assert (record.verification, record.limitations) == ("not_run", {"not_verified"})
+
     def test_a_context_that_could_not_be_built_is_built_again_on_renewal(self, pki: Pki) -> None:
         evidence, _ = _evidence()
         transport = _probe_policy(pki)

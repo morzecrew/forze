@@ -176,7 +176,7 @@ class TestTheContext:
     ) -> None:
         policy = TransportPolicy(ca_file=str(tmp_path / "missing.pem"))
 
-        with pytest.raises(CoreException, match="policy's CA file"):
+        with pytest.raises(CoreException, match="TransportPolicy.ca_file"):
             transport.context(_SSL, policy)
 
 

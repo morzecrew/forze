@@ -20,6 +20,8 @@ def verify_for(url: str, verify: bool | str, policy: TransportPolicy) -> bool | 
     """*verify* with the policy's CA file filled in where it is left ``True`` and requests
     reads no CA bundle variable for *url*: it reads ``REQUESTS_CA_BUNDLE`` and
     ``CURL_CA_BUNDLE`` only where it trusts the environment, which it does not for loopback.
+
+    :raises CoreException: ``configuration`` when the CA file it fills cannot be loaded.
     """
 
     if verify is not True or policy.ca_file is None:
@@ -35,6 +37,9 @@ def verify_for(url: str, verify: bool | str, policy: TransportPolicy) -> bool | 
         os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
     ):
         return verify
+
+    # requests loads the file on the first request and raises a bare OSError where it cannot.
+    policy.client_context()
 
     return policy.ca_file
 
