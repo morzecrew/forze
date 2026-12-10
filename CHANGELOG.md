@@ -87,6 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A unique index over part of a declared unique key is reported, on framework tables too.** `forze schema diff` refuses it with its drop commented and exits 11, and startup validation warns, naming the index and the key: it refuses rows the key allows.
 
+- **Two authn modules can share one source limit.** Pass the same `ConfigurableSourceLimit` as `source_limit` to each `AuthnDepsModule`: both modules' routes and the application's own checks then count one budget per source. Two modules that each build their own from a `SourceLimitConfig` still conflict.
+
 - **`FASTAPI_LOGGER_NAMES` lists every `fastapi.*` logger `forze_fastapi` logs under.** Pass it to `bootstrap_logging(logger_names=...)` so those streams get forze's rendering and scrubbing without copying the names by hand.
 
 ### Changed
@@ -129,6 +131,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the release after: no longer read.
 
 - **A provider registered in built `Deps` adds its startup steps and checks.** `build_runtime(deps=...)` collects each registered provider that implements `LifecycleContributor`, as it collects deps modules, where built `Deps` used to add none. An object that is both a module and its own provider counts once.
+
+- **Merging deps counts one object registered twice under a plain key once.** Two modules that register the same object no longer conflict; two distinct objects still do, however equal.
 
 - **`PostgresClient.carry_local_settings` sets each value once per transaction:** carrying a value it already set there sends no `set_config`. A value carried inside a savepoint is set again after the savepoint ends.
 

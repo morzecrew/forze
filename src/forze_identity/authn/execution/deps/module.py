@@ -349,12 +349,17 @@ class AuthnDepsModule(DepsModule):
     that a stolen session can then guess the password there unthrottled, and a password holder
     can guess second factors bounded only by each ticket's attempts."""
 
-    source_limit: SourceLimitConfig | None = attrs.field(default=None)
+    source_limit: SourceLimitConfig | ConfigurableSourceLimit | None = attrs.field(default=None)
     """Optional limit on failed credential checks per request source (a client address, IPv6
     by /64): password and passkey logins, a password change's current password,
     reauthentication, the TOTP confirmation and second factors. ``None`` (default) disables
     it. Registers ``SourceLimitDepKey`` for the application's own checks, which share the
     budget.
+
+    A :class:`SourceLimitConfig` gives the module a limiter of its own. Pass one
+    :class:`ConfigurableSourceLimit` to several modules instead to share its budget: each
+    registers it, and the registry keeps it once. Two modules with limiters of their own
+    conflict when the registry is built.
 
     With :attr:`lockout` set too, a login with a client address counts its lockout per (login,
     source), the login alone on ``login_backstop``, and a source the account logged in from
@@ -367,7 +372,8 @@ class AuthnDepsModule(DepsModule):
 
     source_limit_counter_route: StrKey | None = attrs.field(default=None)
     """Counter route of a store shared by the fleet; ``None`` keeps the sources in this process,
-    which gives every replica its own budget. The route must not be tenant-aware."""
+    which gives every replica its own budget. The route must not be tenant-aware. Refused
+    beside a :class:`ConfigurableSourceLimit`, which names its own."""
 
     _source_limiter: ConfigurableSourceLimit | None = attrs.field(
         init=False,
@@ -378,13 +384,14 @@ class AuthnDepsModule(DepsModule):
                 ConfigurableSourceLimit(
                     config=self.source_limit, counter_route=self.source_limit_counter_route
                 )
-                if self.source_limit is not None
-                else None
+                if isinstance(self.source_limit, SourceLimitConfig)
+                else self.source_limit
             ),
             takes_self=True,
         ),
     )
-    """The one limiter every route and ``SourceLimitDepKey`` hand out, built with the module."""
+    """The one limiter every route and ``SourceLimitDepKey`` hand out: :attr:`source_limit`
+    when it is one, else built with the module."""
 
     # ....................... #
 
@@ -429,6 +436,15 @@ class AuthnDepsModule(DepsModule):
                 "source_limit_counter_route is set without source_limit, which would wire no "
                 "source limit at all: pass source_limit=SourceLimitConfig(...).",
                 code="source_limit_route_without_config",
+            )
+
+        if self.source_limit_counter_route is not None and isinstance(
+            self.source_limit, ConfigurableSourceLimit
+        ):
+            raise exc.configuration(
+                "source_limit_counter_route is set beside a ConfigurableSourceLimit, which names "
+                "its own counter route: pass it as ConfigurableSourceLimit(counter_route=...).",
+                code="source_limit_route_with_limiter",
             )
 
         if self.totp:

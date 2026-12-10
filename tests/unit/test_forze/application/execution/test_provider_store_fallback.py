@@ -16,6 +16,7 @@ from forze.base.exceptions import CoreException
 _A = DepKey[str]("a")
 _B = DepKey[str]("b")
 _R = DepKey[str]("r")
+_O = DepKey[object]("o")
 
 # ....................... #
 
@@ -73,6 +74,43 @@ class TestPlainOverPlain:
     def test_two_real_plain_still_conflict(self) -> None:
         with pytest.raises(CoreException, match="Conflicting plain dependencies: a"):
             Deps.merge(_real_plain("one"), _real_plain("two"))
+
+    def test_one_object_registered_by_two_stores_is_one_registration(self) -> None:
+        shared = object()
+
+        for store in _merged_both_ways(Deps.plain({_O: shared}), Deps.plain({_O: shared})):
+            assert store.get_provider(_O) is shared
+            assert store.fallback_report().empty
+
+    def test_one_object_beside_a_route_of_it_conflicts_in_either_order(self) -> None:
+        # The shared object counts once against its own tier, never against its origins.
+        shared = object()
+        both = ProviderStore(plain_deps={_O: shared}, routed_deps={_O: {"main": shared}})
+        plain = ProviderStore(plain_deps={_O: shared})
+
+        for order in ((both, plain), (plain, both)):
+            with pytest.raises(CoreException, match="registered both as plain and routed: o"):
+                ProviderStore.merge(*order)
+
+    def test_a_shared_object_keeps_the_fallback_route_its_own_store_pairs_it_with(self) -> None:
+        # Displacement weighs every store holding the plain object, not the first one merged.
+        shared = object()
+        paired = ProviderStore(
+            plain_deps={_O: shared},
+            routed_deps={_O: {"main": "spare"}},
+            fallback_routes={_O: frozenset({"main"})},
+        )
+        plain = ProviderStore(plain_deps={_O: shared})
+
+        for order in ((paired, plain), (plain, paired)):
+            merged = ProviderStore.merge(*order)
+
+            assert merged.get_provider(_O, route="main") == "spare"
+            assert merged.get_provider(_O, route="other") is shared
+
+    def test_two_equal_objects_still_conflict(self) -> None:
+        with pytest.raises(CoreException, match="Conflicting plain dependencies: o"):
+            Deps.merge(Deps.plain({_O: ["same"]}), Deps.plain({_O: ["same"]}))
 
     def test_two_fallback_plain_still_conflict(self) -> None:
         # Two fallback environments in one context is a wiring bug, not a resolution question.

@@ -110,6 +110,23 @@ def _has_tier_conflict(entries: Sequence[_Entry]) -> bool:
 # ....................... #
 
 
+def _one_per_object(entries: Sequence[_Entry]) -> list[_Entry]:
+    """*entries* with one per object and tier: one object two stores register under a plain key
+    resolves alike from either, so it is one registration (two modules handed one shared
+    limiter, say). Every entry still counts toward the plain/routed check, by its origin."""
+
+    kept: list[_Entry] = []
+
+    for entry in entries:
+        if not any(held.dep is entry.dep and held.fallback == entry.fallback for held in kept):
+            kept.append(entry)
+
+    return kept
+
+
+# ....................... #
+
+
 def _winner(entries: Sequence[_Entry]) -> _Entry:
     """Pick the surviving registration: a non-fallback one outranks fallbacks."""
 
@@ -127,7 +144,9 @@ def _reject_plain_conflicts(plain_entries: Mapping[DepKey[Any], Sequence[_Entry]
     """Raise when two same-provenance registrations claim one plain key."""
 
     conflicting = sorted(
-        key.name for key, entries in plain_entries.items() if _has_tier_conflict(entries)
+        key.name
+        for key, entries in plain_entries.items()
+        if _has_tier_conflict(_one_per_object(entries))
     )
 
     if conflicting:
@@ -177,16 +196,18 @@ def _reject_cross_conflicts(
                     if routed.origin != plain.origin and routed.fallback == plain.fallback:
                         conflicting.add(key.name)
 
-        plain_winner = _winner(entries)
-
-        if plain_winner.fallback:
+        if _winner(entries).fallback:
             # A fallback catch-all never displaces: it serves only what no route covers.
             continue
+
+        # Every store holding the real plain object, which is one object by now: a store that
+        # pairs it with a fallback route keeps that route, whichever store merged first.
+        real_origins = {entry.origin for entry in entries if not entry.fallback}
 
         for route, route_entries in per_route.items():
             routed_winner = _winner(route_entries)
 
-            if routed_winner.origin != plain_winner.origin and routed_winner.fallback:
+            if routed_winner.fallback and routed_winner.origin not in real_origins:
                 displaced.setdefault(key, set()).add(route)
 
     if conflicting:
@@ -510,7 +531,9 @@ class ProviderStore:
         always has — production wiring keeps its fail-loud guarantee, and two fallback
         environments in one context is still a bug. Overlap between a fallback and a real
         registration resolves in favor of the real one (see :attr:`fallback_plain`), which
-        is what lets one context combine a mock with real backend modules.
+        is what lets one context combine a mock with real backend modules. One object that two
+        stores register under one plain key, in one tier, is one registration and no overlap;
+        two objects conflict however equal they are.
 
         Provenance, not argument position, decides: merging the same stores in any order
         yields the same result, and the same errors.
@@ -571,7 +594,7 @@ class ProviderStore:
             if winner.fallback:
                 fallback_plain.add(key)
 
-            elif len(entries) > 1:
+            elif any(entry.fallback for entry in entries):
                 shadowed[ShadowedFallback(key=key)] = None
 
         routed_acc: dict[DepKey[Any], dict[StrKey, Any]] = {}
