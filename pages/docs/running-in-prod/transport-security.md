@@ -311,12 +311,12 @@ runs in. Either one refusing halts the run.
 ## Meilisearch
 
 - **Read from:** the URL. `http://` is plaintext and `https://` is TLS.
-- **Passes with:** `https://`, whose chain and hostname httpx verifies.
-- **Proxied:** an environment proxy for the URL's scheme, which the SDK's httpx client reads.
-- **Trust roots:** httpx's: `SSL_CERT_FILE` or `SSL_CERT_DIR`, else certifi's bundle.
+- **Passes with:** `https://`, whose chain and hostname the SDK's httpx2 client verifies.
+- **Proxied:** an environment proxy for the URL's scheme, which the SDK's httpx2 client reads.
+- **Trust roots:** httpx2's: `SSL_CERT_FILE` or `SSL_CERT_DIR`, else the system's store.
 - **TLS floor:** TLS 1.2, or the policy's TLS 1.3 floor.
 - **Policy fills:** `ca_file` or a TLS 1.3 floor builds the verifying context the SDK's client is
-  given as `verify`. A `ca_file` replaces httpx's anchors.
+  given as `verify`. A TLS 1.3 floor alone keeps httpx2's anchors; a `ca_file` replaces them.
 
 ## Neo4j
 
@@ -421,7 +421,7 @@ refuses nothing.
 |-----|--------|
 | `forze_http`, `forze_inference`, `forze_identity` (OIDC discovery, JWKS and the rest) | Probed. Each new connection an `HttpClient` opens also reports the group it negotiated, so a classical group seen there fails the target even when the probe was accepted. A connection on an injected transport reports, and is never probed. |
 | RabbitMQ, Kafka, Google Cloud Storage, BigQuery | Probed: aiormq, aiokafka and aiohttp take a context forze builds. Not probed where the client's handshake differs from the probe's: a RabbitMQ URL that turns off verification with `no_verify_ssl`, a CA file the URL or `ssl_cafile` names beside the policy's `ca_file`, a client certificate a RabbitMQ URL names beside it, a GCS emulator, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with. Those are `unknown` (`unobservable`). |
-| Meilisearch, Neo4j | Probed: httpx and the Neo4j driver take a context forze builds. Not probed for a `+ssc` URI, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with: those are `unknown` (`unobservable`). |
+| Meilisearch, Neo4j | Probed: httpx2 and the Neo4j driver take a context forze builds. Not probed for a `+ssc` URI, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with: those are `unknown` (`unobservable`). |
 | Postgres, MongoDB, Redis, the Socket.IO backplane | `unknown` (`unobservable`): libpq, pymongo and redis-py run their handshakes on contexts forze does not build. |
 | ClickHouse, DuckDB, Inngest, sandbox containers, OTLP exporters | `unknown` (`unobservable`): clickhouse-connect, DuckDB's HTTP clients and its `postgres` extension, the Inngest SDK, the daemon client and requests take no context from forze. |
 | AWS KMS, S3, SQS, SageMaker, Vault | `unknown` (`unobservable`): aiobotocore and hvac take no context from forze. |

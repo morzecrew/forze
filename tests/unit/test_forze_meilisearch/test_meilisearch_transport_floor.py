@@ -4,10 +4,13 @@ are admitted."""
 from __future__ import annotations
 
 import ssl
+import subprocess
+import sys
 from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
+import httpx2
 import pytest
 
 from forze.application.contracts.transport import (
@@ -108,6 +111,31 @@ class TestTheVerify:
 
     def test_httpx_s_own_without_a_request(self) -> None:
         assert transport.verify(TransportPolicy()) is True
+
+    def test_a_floor_alone_keeps_the_sdk_s_anchors(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The SDK verifies on httpx2's default context: the system's store, not certifi's.
+        built: list[ssl.SSLContext] = []
+        sdk_default = httpx2.create_ssl_context
+
+        def spy() -> ssl.SSLContext:
+            built.append(sdk_default())
+            return built[-1]
+
+        monkeypatch.setattr(httpx2, "create_ssl_context", spy)
+        verify = transport.verify(TransportPolicy(min_tls=TlsFloor.TLS1_3))
+        derived = transport.leg("https://search.example", target="t", policy=TransportPolicy())
+
+        assert built == [verify]
+        assert derived.driver_default is spy
+
+    def test_the_reader_needs_no_package_the_extra_does_not_install(self) -> None:
+        # The extra installs the SDK, which brings httpx2; httpx comes only with other extras.
+        code = "import sys; sys.modules['httpx'] = None; import forze_meilisearch.kernel.transport"
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=False
+        )
+
+        assert result.returncode == 0, result.stderr
 
 
 class TestWhereItIsAdmitted:
