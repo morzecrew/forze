@@ -23518,7 +23518,53 @@ D-1868 halts one part on row 1 (`LOCKED`); D-1850 departs from row 6 and D-1855 
   the sandbox and the exporters;
 - row 29: Meilisearch's SDK is handed the policy's context as `verify`.
 
-Rows 8, 18 and 19 stay `OPEN`; P3 answers none of them.
+Rows 8, 18, 19 and 24 stay `OPEN`; P3 answers none of them.
+
+## Self-audit findings (2026-12-10)
+
+A pass over the whole branch after the entries above, in two commits and about 5,300 lines. It
+found two defects, both fixed on the branch.
+
+- **The OTLP section said `REQUESTS_CA_BUNDLE` or `CURL_CA_BUNDLE` replaces the file
+  `OTEL_EXPORTER_OTLP_CERTIFICATE` names.** The exporter hands requests that file as an explicit
+  `verify`, which neither variable overrides; they replace certifi's bundle only. The page also
+  left out the per-signal `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE` and
+  `OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE`, which come first. It now gives the exporter's order.
+- **This unit listed rows 8, 18 and 19 as `OPEN`.** Row 24 is `OPEN` too; the line now names it.
+
+Eleven breaks were each run against their suite, and every one failed it:
+
+- the runtime not admitting the exporters;
+- the sandbox only reading findings instead of admitting;
+- the Iceberg tenant's vended store dropped;
+- ClickHouse's `ca_cert` dropped;
+- Neo4j, BigQuery and Meilisearch each ignoring the policy's context;
+- the Firestore emulator read as encrypted;
+- an Inngest send skipping its judgement;
+- the Temporal and Firestore steps each dropping the guard.
+
+Patch coverage of the new source lines is 444 of 453 (98.01%), over the unit suites of the
+touched packages and `tests/unit/test_forze/application` and `base`. The uncovered lines:
+
+- **Four `except ValueError` branches,** in DuckDB's `http_leg`, Neo4j's `leg`, the sandbox's
+  `leg` and Temporal's `leg`, for a port that does not parse. Each was run by hand with port
+  99999: none raises, and each reads no port. DuckDB's leg is `transport security undetermined`.
+  The other three keep their scheme's facts and pass, and the driver then fails to connect.
+- **The routed Neo4j client's `initialize` call.** No unit test builds a routed Neo4j tenant. The
+  routed base has already admitted the leg under the same guard by then.
+
+The unit suite gives 30,572 passed and 43 skipped. The integration suites for BigQuery, Firestore,
+DuckDB, the sandbox, Temporal, Inngest, Meilisearch, ClickHouse and Neo4j, and the OTLP module,
+give 644 passed and 1 skipped. `just quality -s` is green, and the docs build finds no issues.
+
+Still open:
+
+- **Neo4j's leg loses its host along with an unparsable port,** and passes with none. The driver
+  cannot connect to that port, so no byte is sent.
+- **`OTEL_PYTHON_EXPORTER_OTLP_HTTP_TRACES_CREDENTIAL_PROVIDER` can hand the exporter a requests
+  session of the application's own.** The leg reads the exporter's settings, not that session's.
+- **The re-judging block for an open client now appears in six clients.** P2's three use the same
+  block, so it was kept rather than given a shared helper.
 
 ## Close-out: drift total
 
