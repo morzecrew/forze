@@ -288,10 +288,13 @@ class RoutedTenantClientBase(Generic[C]):
             for leg in legs or ():
                 guard.admit(leg, tenant=source)
 
-        except CoreException as error:
+        except BaseException as error:
+            # What legs admitted before the failure showed goes with the build.
+            guard.forget(source)
+
             # Not cached: the pool keeps nothing for a refused build, so the next call
             # re-resolves the tenant's secret, and a corrected one recovers without a restart.
-            if error.code == TRANSPORT_REFUSED:
+            if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
                 logger.warning(
                     "transport.tenant.refused",
                     tenant_id=str(tenant_id),

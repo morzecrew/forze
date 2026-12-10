@@ -5,6 +5,7 @@ admitted. The handshakes against real peers run in
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import UUID
@@ -12,6 +13,7 @@ from uuid import UUID
 import pytest
 from pydantic import SecretStr
 
+from forze.application.contracts.crypto import CryptoPolicy, CryptoPurpose
 from forze.application.contracts.secrets import SecretRef
 from forze.application.contracts.transport import (
     CHAIN_OFF,
@@ -22,10 +24,12 @@ from forze.application.contracts.transport import (
     TRANSPORT_REFUSED,
     UNDETERMINED,
     TlsFloor,
+    TransportEvidence,
     TransportGuard,
     TransportLeg,
     TransportPolicy,
 )
+from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
 from forze_duckdb import (
     CsvSource,
@@ -556,3 +560,30 @@ class TestTheTenantLegs:
             "rules": [UNDETERMINED],
         }
         built.assert_not_called()
+
+    async def test_a_refused_tenant_leaves_no_evidence_behind(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The catalog and identity provider are admitted before the vended store is refused.
+        monkeypatch.setattr(routed_client, "DuckDbClient", Mock())
+        ttl = timedelta(minutes=15)
+        ledger = InMemoryCryptoEvidenceLedger(ttl=ttl)
+        crypto = CryptoPolicy(name="app/1", requirements=(), mode="report", evidence_ttl=ttl)
+        guard = TransportGuard(
+            policy=TransportPolicy(enforce=True),
+            production=True,
+            evidence=TransportEvidence(ledger=ledger, policy=crypto),
+        )
+        routed = _routed(_lake)
+        await routed.startup(transport_guard=guard)
+
+        try:
+            for _ in range(2):
+                with pytest.raises(CoreException):
+                    async with routed.client_scope(_A):
+                        pass
+
+        finally:
+            await routed.close()
+
+        assert ledger.current("forze_duckdb:RoutedDuckDbClient", CryptoPurpose.TRANSPORT) is None
