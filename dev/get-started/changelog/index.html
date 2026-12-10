@@ -12267,6 +12267,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>A unique index over part of a declared unique key is reported, on framework tables too.</strong> <code>forze schema diff</code> refuses it with its drop commented and exits 11, and startup validation warns, naming the index and the key: it refuses rows the key allows.</p>
 </li>
 <li>
+<p><strong>Two authn modules can share one source limit.</strong> Pass the same <code>ConfigurableSourceLimit</code> as <code>source_limit</code> to each <code>AuthnDepsModule</code>: both modules' routes and the application's own checks then count one budget per source. Two modules that each build their own from a <code>SourceLimitConfig</code> still conflict.</p>
+</li>
+<li>
 <p><strong><code>FASTAPI_LOGGER_NAMES</code> lists every <code>fastapi.*</code> logger <code>forze_fastapi</code> logs under.</strong> Pass it to <code>bootstrap_logging(logger_names=...)</code> so those streams get forze's rendering and scrubbing without copying the names by hand.</p>
 </li>
 </ul>
@@ -12330,6 +12333,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A provider registered in built <code>Deps</code> adds its startup steps and checks.</strong> <code>build_runtime(deps=...)</code> collects each registered provider that implements <code>LifecycleContributor</code>, as it collects deps modules, where built <code>Deps</code> used to add none. An object that is both a module and its own provider counts once.</p>
+</li>
+<li>
+<p><strong>Merging deps counts one object registered twice under a plain key once.</strong> Two modules that register the same object no longer conflict; two distinct objects still do, however equal.</p>
 </li>
 <li>
 <p><strong><code>PostgresClient.carry_local_settings</code> sets each value once per transaction:</strong> carrying a value it already set there sends no <code>set_config</code>. A value carried inside a savepoint is set again after the savepoint ends.</p>

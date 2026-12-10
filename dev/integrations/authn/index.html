@@ -9286,10 +9286,18 @@ The two merge in one registry and share the documents:</p>
 <code>access_token_verifiers</code> where a route should accept both. Serve one <abbr title="JSON Web Key Set">JWKS</abbr> document over both:
 <code>jwks_document(es256_signer, ml_dsa_signer)</code>. Give every key its own <code>kid</code>: each module checks
 only its own signers, and the document refuses two different keys under one <code>kid</code>
-(<code>configuration</code>). Only one of the two modules can set
-<code>source_limit</code>, since it registers the application's own <code>SourceLimitDepKey</code>: a second one is
-refused when the registry is frozen (<code>Conflicting plain dependencies: authn_source_limit</code>), and
-the routes of the module without it have no limit per source.</p>
+(<code>configuration</code>). To limit failed checks per source on both, build one limiter and give it
+to each module, so a source has one budget across both audiences and the application's own
+checks:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.integrations.authn</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConfigurableSourceLimit</span><span class="p">,</span> <span class="n">SourceLimitConfig</span>
+
+<span class="n">limit</span> <span class="o">=</span> <span class="n">ConfigurableSourceLimit</span><span class="p">(</span><span class="n">config</span><span class="o">=</span><span class="n">SourceLimitConfig</span><span class="p">(),</span> <span class="n">counter_route</span><span class="o">=</span><span class="s2">"authn_source_limit"</span><span class="p">)</span>
+<span class="n">machine</span> <span class="o">=</span> <span class="n">AuthnDepsModule</span><span class="p">(</span><span class="o">...</span><span class="p">,</span> <span class="n">source_limit</span><span class="o">=</span><span class="n">limit</span><span class="p">)</span>
+<span class="n">browser</span> <span class="o">=</span> <span class="n">AuthnDepsModule</span><span class="p">(</span><span class="o">...</span><span class="p">,</span> <span class="n">source_limit</span><span class="o">=</span><span class="n">limit</span><span class="p">)</span>
+</code></pre></div>
+<p>Each module registers it as the application's <code>SourceLimitDepKey</code>, and the registry keeps it
+once. Two modules given a <code>SourceLimitConfig</code> each build their own limiter and are refused when
+the registry is frozen (<code>Conflicting plain dependencies: authn_source_limit</code>).</p>
 <p><strong>Move an issuer to ML-DSA</strong> in four steps. Before step 1, list every relying party that reads
 your <abbr title="JSON Web Key Set">JWKS</abbr>, and check that each loads a mixed set.</p>
 <ol>
