@@ -7,6 +7,7 @@ import base64
 import hashlib
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import UUID
 
 import pytest
@@ -14,6 +15,8 @@ from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
     COMPATIBLE,
+    PQ_DIVERSE,
+    PQ_HIGH,
     PQ_STANDARD,
     CryptoEvidence,
     CryptoPolicy,
@@ -29,9 +32,12 @@ from forze.application.contracts.deps import Deps
 from forze.application.execution import (
     CryptoDepsModule,
     DepsRegistry,
+    Exempt,
     ProductionPosture,
     build_runtime,
 )
+from forze.application.execution.deps import registry as registry_module
+from forze.base.exceptions import CoreException
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig, Pepper, PepperRing
 from forze_identity.authn.execution.deps.configs import build_authn_shared_services
 from forze_identity.authn.services import (
@@ -713,10 +719,12 @@ def _hardened(**fields: Any) -> AuthnKernelConfig:
     return _kernel(**(hardened | fields))
 
 
-def _strict_secrets(kernel: AuthnKernelConfig) -> dict[str, set[tuple[str, str]]]:
-    """``PQ_STANDARD``'s findings on the module's purposes, by status and reason."""
+def _strict_secrets(
+    kernel: AuthnKernelConfig, policy: CryptoPolicy = PQ_STANDARD
+) -> dict[str, set[tuple[str, str]]]:
+    """A strict preset's findings on the module's purposes, by status and reason."""
 
-    assessment = assess(PQ_STANDARD, _evidence(_module(kernel)), now=datetime.now(UTC))
+    assessment = assess(policy, _evidence(_module(kernel)), now=datetime.now(UTC))
     findings: dict[str, set[tuple[str, str]]] = {}
 
     for f in assessment.findings:
@@ -736,13 +744,27 @@ def test_the_strict_presets_pass_named_single_purpose_secrets() -> None:
     ("fields", "failing"),
     [
         ({"reset_token_pepper": RESET}, {"authn.reset_token"}),
+        # Naming a pepper on a fleet: the named one waits in previous.
+        (
+            {
+                "reset_token_pepper": PepperRing(
+                    active=Pepper(secret=RESET), previous=(Pepper(secret=RESET, id="reset"),)
+                )
+            },
+            {"authn.reset_token"},
+        ),
         (
             {"invite_token_pepper": PepperRing(active=Pepper(secret=REFRESH, id="invite"))},
             {"authn.refresh_token", "authn.invite_token"},
         ),
         ({"access_token_signer": Hs256Signer(secret=ACCESS)}, {"authn.access_token.issue"}),
+        # The old secret kept kid-less for an HS256 rotation's overlap fails too.
+        (
+            {"access_token_verifiers": (Hs256Signer(secret=_secret("access-0")),)},
+            {"authn.access_token.verify"},
+        ),
     ],
-    ids=["unnamed_pepper", "shared_secret", "no_kid"],
+    ids=["unnamed_pepper", "staged_ring", "shared_secret", "no_kid", "kidless_verifier"],
 )
 def test_the_strict_presets_fail_each_fact_reported_as_a_parameter(
     fields: dict[str, Any], failing: set[str]
@@ -752,6 +774,104 @@ def test_the_strict_presets_fail_each_fact_reported_as_a_parameter(
 
     assert set(findings) == {"pass: satisfied", "fail: parameter_mismatch"}
     assert findings["fail: parameter_mismatch"] == {("mac", c) for c in failing}
+
+
+@pytest.mark.parametrize("length", [16, 31])
+@pytest.mark.parametrize("policy", [PQ_STANDARD, PQ_HIGH, PQ_DIVERSE], ids=lambda p: p.name)
+def test_each_strict_preset_holds_a_short_token_at_unknown(
+    policy: CryptoPolicy, length: int
+) -> None:
+    kernel = _hardened(
+        refresh_token=RefreshTokenConfig(length=length),
+        invite_token=InviteTokenConfig(length=length),
+        reset_token=ResetTokenConfig(length=length),
+        api_key=ApiKeyConfig(length=length),
+    )
+    findings = _strict_secrets(kernel, policy)
+
+    # The challenge token takes no length and recovery codes report no bearer secret.
+    assert set(findings) == {"pass: satisfied", "unknown: no_suite"}
+    assert findings["unknown: no_suite"] == {
+        ("bearer_secret", f"authn.{kind}")
+        for kind in ("refresh_token", "invite_token", "reset_token", "api_key")
+    }
+
+
+def test_an_enforcing_strict_preset_refuses_each_fact_naming_no_value(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    freeze_log = MagicMock()
+    monkeypatch.setattr(registry_module, "_logger", freeze_log)
+
+    crypto = CryptoDepsModule(
+        kms=LocalKeyManagement(keys={"k1": _secret("master")}),
+        directory=StaticKeyDirectory(KeyRef(key_id="k1")),
+        required_crypto=PQ_STANDARD,
+    )
+    # What the keyring alone leaves to exempt, so only the module's findings remain.
+    posture = ProductionPosture(
+        settings=_Settings(env="production"),
+        environment="env",
+        exempt=tuple(
+            Exempt(target=target, reason="not the authn module's")
+            for target in (
+                "crypto:aead_storage.plaintext:plaintext:*",
+                "crypto:commitment",
+                "crypto:deterministic",
+                "crypto:signature",
+                "crypto:transport.kex",
+            )
+        ),
+    )
+
+    build_runtime((_module(_hardened()), crypto), posture=posture)
+
+    # A 16-byte refresh token, one secret in the refresh and invite peppers, an unnamed reset
+    # pepper and a kid-less issuer.
+    kernel = _hardened(
+        refresh_token=RefreshTokenConfig(length=16),
+        refresh_token_pepper=PepperRing(active=Pepper(secret=REFRESH, id="zq-refresh")),
+        invite_token_pepper=PepperRing(active=Pepper(secret=REFRESH, id="zq-invite")),
+        reset_token_pepper=RESET,
+        access_token_signer=Hs256Signer(secret=ACCESS),
+    )
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime((_module(kernel), crypto), posture=posture)
+
+    refused = {
+        line.removeprefix("  - ")
+        for line in caught.value.summary.splitlines()
+        if line.startswith("  - ")
+    }
+
+    assert refused == {
+        f"crypto:{target} under crypto policy pq-standard/1"
+        for target in (
+            "bearer_secret:authn.refresh_token: unknown: no_suite",
+            "mac:authn.refresh_token: fail: parameter_mismatch",
+            "mac:authn.invite_token: fail: parameter_mismatch",
+            "mac:authn.reset_token: fail: parameter_mismatch",
+            "mac:authn.access_token.issue: fail: parameter_mismatch",
+        )
+    }
+
+    captured = capsys.readouterr()
+    texts = (
+        caught.value.summary,
+        repr(caught.value.details),
+        repr(freeze_log.mock_calls),
+        captured.out,
+        captured.err,
+    )
+    values = ["zq-refresh", "zq-invite"]
+
+    for secret in (REFRESH, RESET, ACCESS):
+        values += [secret.hex(), repr(secret), base64.urlsafe_b64encode(secret).decode()]
+
+    for value in values:
+        for text in texts:
+            assert value not in text
 
 
 def test_a_module_with_no_route_reports_nothing() -> None:
