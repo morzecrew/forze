@@ -136,6 +136,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`PostgresClient.carry_local_settings` sets each value once per transaction:** carrying a value it already set there sends no `set_config`. A value carried inside a savepoint is set again after the savepoint ends.
 
+- **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory, with `forze_identity.spec_contributions()` for identity routes (`second_factors=True` or `webauthn=True` for second-factor or passkey ones).
+
 ### Deprecated
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.

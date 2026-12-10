@@ -190,7 +190,12 @@ def _validate_dynamic_read_route(
 # The rules of a document route no startup step validates, one per cause.
 
 _UNVALIDATED = "not validated at startup; wire PostgresLifecycleModule(documents=, specs=)"
-_UNVALIDATED_NO_REGISTRY = "not validated at startup: the runtime has no spec registry"
+_UNVALIDATED_NO_REGISTRY = (
+    "not validated at startup: the runtime has no spec registry; wire "
+    "PostgresLifecycleModule(documents=, specs=), which reconciles no inventory, with specs "
+    "cataloguing every bound route (forze_identity.spec_contributions() for the identity routes, "
+    "with second_factors=True or webauthn=True if you bind second-factor or passkey routes)"
+)
 _UNVALIDATED_PARTITIONED = (
     "not validated at startup: the introspector is partitioned, so only an Exempt accepts it"
 )
