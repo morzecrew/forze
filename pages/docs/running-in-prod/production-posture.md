@@ -152,8 +152,8 @@ The crypto test doubles from `forze_mock`, and entropy that is not the system's,
 boot too; [Crypto assurance](#crypto-assurance) lists them.
 
 A Postgres document route that no startup step validates against its table is a finding too,
-named `postgres_document:<route>`. With a spec registry, forze validates its own tables by
-default; your routes need `PostgresLifecycleModule(documents=..., specs=...)`, as
+named `postgres_document:<route>`. Forze validates its own tables by default; your routes need
+`PostgresLifecycleModule(documents=..., specs=...)`, as
 [Schema checks at startup](../integrations/postgres.md#schema-checks-at-startup) describes.
 Outside production the runtime logs each unchecked route once, as a warning, when it is built.
 The finding depends on the lifecycle plan as well as the deps, so `check_wiring` reports it for a

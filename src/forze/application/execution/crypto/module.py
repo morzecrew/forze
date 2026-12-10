@@ -138,14 +138,20 @@ class _ReportedPlaintextAcceptance(PlaintextAcceptance):
         return tuple(_lapsed(a.source) for a in self.declared if a.until <= now)
 
     def lifecycle_steps(
-        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: "FrozenLifecyclePlan",
+        framework: FrozenSpecRegistry,
     ) -> tuple[LifecycleStep, ...]:
         """None: the declaration is judged by :meth:`startup_expectations`."""
 
         return ()
 
     def startup_expectations(
-        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: "FrozenLifecyclePlan",
+        framework: FrozenSpecRegistry,
     ) -> tuple[WiringFinding, ...]:
         """One finding per declared allowance that cannot stand, target
         ``crypto:plaintext:<source>``, carrying no value:

@@ -110,13 +110,17 @@ lifecycle = LifecyclePlan.from_modules(
 
 ### Schema checks at startup
 
-When the runtime has a spec registry, forze checks its own document tables before it serves.
-Each route whose spec the registry catalogues as framework-owned (the identity, audit, progress,
-realtime and stored-file documents) is compared with its table once the lifecycle step that
-opens the pool has run, and a missing column refuses the boot. A column that a later release added names that release, whose
+By default, forze checks its own document tables before it serves. Each bound route whose spec
+forze ships is compared with its table once the lifecycle step that opens the pool has run, and
+a missing column refuses the boot. A spec counts as forze's when the deps module that resolves
+it says so (`AuthnDepsModule`, `AuthzDepsModule`, `TenancyDepsModule` and `AuditDepsModule`
+do), or when the runtime's spec registry catalogues it as framework-owned, as each contribution
+helper does (the progress, realtime and stored-file documents among them). No spec registry is
+needed for the first. A column that a later release added names that release, whose
 upgrade notes say how to add it. The check refuses what a spec requires of its table, which is the
 columns, their types and nullability, and the index behind each declared guarantee; the other
-indexes a spec relies on are `forze schema diff`'s to report.
+indexes a spec relies on are `forze schema diff`'s to report. No setting turns the check off: a
+step of your own whose `covers` names `postgres_document:<route>` takes that route off it.
 
 ```text
 Postgres schema validation failed for 'authz_principal_role_bindings read'
@@ -138,9 +142,12 @@ PostgresLifecycleModule(
 ```
 
 Each route in `ro_documents` and `rw_documents` is paired with the `DocumentSpec` of the same
-name, so a document added later is validated too. The framework-owned routes are checked in the
-same step, which then stands in for the check above. A bound route with no spec in the registry is refused
-with `postgres_schema_spec_uncatalogued`. A route on a per-tenant relation resolver is skipped
+name, so a document added later is validated too. A framework-owned route the registry
+catalogues is checked in the same step, which then stands in for the check above. A bound route
+the registry leaves out is left to the check above when forze owns its spec, and is refused with
+`postgres_schema_spec_uncatalogued` when the runtime is built otherwise. Both are the deps
+module's, so they need it among the runtime's deps modules; wiring passed as built `Deps` gets
+neither. A route on a per-tenant relation resolver is skipped
 with a warning, because its relation names are known only per request. A catalogued document
 that nothing binds is refused by the inventory reconciliation when the runtime is built with the
 registry. To check a list you build yourself, pass `schema_specs=` instead, built with
@@ -148,26 +155,22 @@ registry. To check a list you build yourself, pass `schema_specs=` instead, buil
 with `documents=`. A step you build yourself around `PostgresDocumentSchemaValidationHook` sets
 `covers` to the targets it validates, `postgres_document:<route>`, or its routes stay findings.
 
-Without a spec registry, forze has no model to compare a table with, so its own document tables
-go unchecked and each bound route is a finding (see the rules below). Passing one to
-`build_runtime(specs=...)` also turns on inventory reconciliation, which refuses every other
-bound route the inventory leaves out, such as a counter or an idempotency route. To check the
-tables without adopting the inventory, give the registry to `PostgresLifecycleModule` only. It
-must catalogue every document route the deps module binds: `forze_identity.spec_contributions()`
-catalogues the identity ones, and your own specs merge in. If you bind second-factor or passkey
-routes, pass `second_factors=True` or `webauthn=True` too: without them it leaves those routes
-out, and startup is refused with `postgres_schema_spec_uncatalogued`. The module opens the pool
-too, so it replaces a `postgres_lifecycle_step` of your own:
+Without a spec registry, forze has no model to compare your own tables with, so each of your
+bound routes is a finding (see the rules below). Passing one to `build_runtime(specs=...)` also
+turns on inventory reconciliation, which refuses every other bound route the inventory leaves
+out, such as a counter or an idempotency route. To check the tables without adopting the
+inventory, give the registry to `PostgresLifecycleModule` only. It must catalogue your own
+document routes; the framework-owned ones it may leave out. The module opens the pool too, so
+it replaces a `postgres_lifecycle_step` of your own:
 
 ```python
-import forze_identity
 from forze.application.contracts.inventory import SpecRegistry
 
 PostgresLifecycleModule(
     client=pg,
     dsn="postgresql://…",
     documents=pg_deps,
-    specs=SpecRegistry().register(order_spec).merge(forze_identity.spec_contributions()),
+    specs=SpecRegistry().register(order_spec),
 )
 ```
 
@@ -196,7 +199,7 @@ warning. The rule says why the route is unchecked:
 | Rule | Cause |
 |------|-------|
 | `not validated at startup; wire PostgresLifecycleModule(documents=, specs=)` | nothing checks this route |
-| `not validated at startup: the runtime has no spec registry; wire PostgresLifecycleModule(documents=, specs=), …` | without one forze has no model to compare a table with, so framework routes are findings too; give a registry to the lifecycle module as above, which reconciles no inventory, or pass it to the runtime |
+| `not validated at startup: the runtime has no spec registry; wire PostgresLifecycleModule(documents=, specs=), …` | a route of yours: without a registry forze has no model to compare its table with; give a registry to the lifecycle module as above, which reconciles no inventory, or pass it to the runtime |
 | `not validated at startup: the introspector is partitioned, so only an Exempt accepts it` | a database per tenant has no catalog to read before a tenant is bound, so every route is a finding whatever a step covers |
 | `not validated at startup: its relation is resolved per request, so only an Exempt accepts it` | a per-tenant relation resolver names the table only inside a request, so no startup step can check it, and it is a finding whatever a step covers |
 | `not validated at startup: no startup step provides postgres.client` | the client is opened outside the lifecycle plan, so the framework routes' check has nothing to run after; open it in a step that provides `POSTGRES_CLIENT_CAPABILITY` |

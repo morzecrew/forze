@@ -28,6 +28,7 @@ from .catalog_warmup import postgres_catalog_warmup_lifecycle_step
 from .document_schema import (
     postgres_document_schema_specs,
     postgres_document_schema_validation_lifecycle_step,
+    uncatalogued_document_routes,
 )
 from .owned_schema import postgres_owned_schema_validation_lifecycle_step
 from .pool import postgres_lifecycle_step, routed_postgres_lifecycle_step
@@ -85,13 +86,18 @@ class PostgresLifecycleModule(LifecycleModule):
 
     documents: PostgresDepsModule | None = None
     """The deps module whose document routes to validate at startup, with :attr:`specs`. Every
-    bound route is validated in one step, the framework-owned ones too, so one boot names every
-    table that needs a migration; the deps module then adds no check of its own. Behind a
-    partitioned introspector the step covers
-    no route, since startup binds no tenant to read a catalog for. Not with :attr:`schema_specs`."""
+    bound route :attr:`specs` catalogues is validated in one step, the framework-owned ones too,
+    so one boot names every table that needs a migration. A bound route :attr:`specs` omits is
+    left to the deps module, which sees the framework specs the deps registry collected: it
+    covers a framework-owned route with its own step and refuses any other route with
+    ``postgres_schema_spec_uncatalogued`` when the runtime is built, if it is one of the
+    runtime's deps modules: wiring passed as built ``Deps`` gets neither. Behind a partitioned
+    introspector the step covers no route, since startup binds no tenant to read a catalog for.
+    Not with :attr:`schema_specs`."""
 
     specs: SpecRegistry | FrozenSpecRegistry | None = None
-    """The spec registry describing :attr:`documents`: the one the runtime is built with."""
+    """The spec registry describing :attr:`documents`: the one the runtime is built with, if
+    any. It need not catalogue the framework-owned routes."""
 
     owned_schema_step_name: str = "postgres_owned_schema_validate"
     """Step id for the owned-table check."""
@@ -156,15 +162,21 @@ class PostgresLifecycleModule(LifecycleModule):
             )
 
         schema_specs = self.schema_specs
+        uncatalogued: tuple[str, ...] = ()
 
         if self.documents is not None and self.specs is not None:
             registry = self.specs.freeze() if isinstance(self.specs, SpecRegistry) else self.specs
-            schema_specs = postgres_document_schema_specs(registry, self.documents)
+            # Recorded on the hook, not refused: only the deps module sees the framework specs.
+            uncatalogued = uncatalogued_document_routes(registry, self.documents)
+            schema_specs = postgres_document_schema_specs(
+                registry, self.documents, exclude=uncatalogued
+            )
 
-        if schema_specs:
+        if schema_specs or uncatalogued:
             step = postgres_document_schema_validation_lifecycle_step(
                 self.schema_step_name,
                 specs=schema_specs,
+                uncatalogued=uncatalogued,
             )
 
             # Startup binds no tenant, so a partitioned introspector reads no catalog for it.

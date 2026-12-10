@@ -42,6 +42,7 @@ from forze.application.contracts.crypto import (
     CryptoPurpose,
 )
 from forze.application.contracts.deps import DepKey, Deps, DepsModule
+from forze.application.contracts.inventory import SpecRegistry, SpecSource
 from forze.application.execution import WiringFinding
 from forze.application.execution.deps.registry import (
     _declares,  # pyright: ignore[reportPrivateUsage]
@@ -58,6 +59,7 @@ from forze.base.validators import require_bool_flags
 from forze_identity._routes import normalize_route_set as _normalize_route_set
 from forze_identity._routes import refuse_undeclared_overrides
 from forze_identity.authn._logger import logger
+from forze_identity.authz.application.specs import policy_principal_spec
 
 from ...services import TotpConfig
 from ...services.webauthn import WebAuthnConfig
@@ -617,6 +619,33 @@ class AuthnDepsModule(DepsModule):
         return self.eligibility == "allow_all" or isinstance(
             self.eligibility, ConfigurableAllowAllEligibility
         )
+
+    # ....................... #
+
+    def framework_specs(self) -> SpecRegistry:
+        """The identity documents this module may resolve, catalogued as
+        :func:`~forze_identity.spec_contributions` catalogues them, for startup validation.
+
+        The authn plane; the second-factor group with :attr:`totp` or :attr:`recovery_codes`
+        routes; the passkey group with a passkey route; both with :attr:`principal_deactivation`
+        routes, which deactivate TOTP and passkey credentials where they are bound; and the authz
+        policy principal, which an epoch raise locks under any gate but one admitting everyone
+        and a deactivation writes under any gate.
+        """
+
+        # The inventory imports every plane package, and each imports this module.
+        from forze_identity.inventory import spec_contributions
+
+        registry = spec_contributions(
+            planes=["authn"],
+            second_factors=bool(self.totp or self.recovery_codes or self.principal_deactivation),
+            webauthn=bool(self._passkey_routes() or self.principal_deactivation),
+        )
+
+        if not self._allows_all or self.principal_deactivation:
+            registry.register(policy_principal_spec, source=SpecSource.FRAMEWORK, identity=True)
+
+        return registry
 
     # ....................... #
 

@@ -20,7 +20,7 @@ from forze.application.contracts.guarantees import (
     guarantees_of,
     validate_storage_guarantees,
 )
-from forze.application.contracts.inventory import InventoryRouteGuard
+from forze.application.contracts.inventory import FrozenSpecRegistry, InventoryRouteGuard
 from forze.application.execution.tracing import (
     NOOP_RUNTIME_TRACER,
     RuntimeTrace,
@@ -91,6 +91,14 @@ class FrozenDepsRegistry:
     (see :class:`~forze.application.execution.posture.LifecycleContributor`), collected when the
     registry was frozen. Wiring passed as built ``Deps`` carries no module, so only its
     providers add any."""
+
+    framework_specs: FrozenSpecRegistry = attrs.field(
+        factory=lambda: FrozenSpecRegistry(entries=(), edges=())
+    )
+    """The framework-owned specs the deps modules, then the registered providers, may resolve
+    (see :class:`~forze.application.execution.posture.FrameworkSpecSource`), collected when the
+    registry was frozen; empty when nothing contributes. Handed to each lifecycle contributor
+    for validation, and never reconciled: it is not the application's inventory."""
 
     crypto_assessment: CryptoAssessment | None = None
     """The crypto evidence the deps modules and providers reported when the registry was
