@@ -23606,3 +23606,21 @@ Still open:
 **Drift count: 0.** Nineteen entries, D-1850 to D-1868: ten `discovery` (D-1852 to D-1855,
 D-1858, D-1861, D-1864 to D-1867) and nine `spec-gap` (D-1850, D-1851, D-1856, D-1857, D-1859,
 D-1860, D-1862, D-1863, D-1868).
+
+## D-1869 — The maintainer settles D-1868: row 1 lists statement-named destinations
+
+- **Touches:** row 1 (`LOCKED`), its exceptions; D-1868.
+- **Decided:** on 2026-12-10 the maintainer chose to amend row 1 rather than design how a
+  statement's destination is judged. A destination DuckDB opens only because a statement names
+  it is listed rather than judged, as the SDK-internal credential legs are.
+- **Built:** nothing beyond D-1868. `transport-security.md` already lists these destinations as
+  not judged.
+- **Class:** `spec-gap`, as D-1868.
+- **Proposed row:** amends row 1's third sentence: "Credential legs an SDK opens internally
+  (Google's OAuth token endpoints, AWS STS, instance-metadata and container-credential
+  endpoints), and a destination DuckDB opens only because a statement names it (a URL in a
+  query, a raw scan, a raw `CREATE SECRET`, a bootstrap statement, and the endpoint an
+  `s3://` or `gs://` path reaches through a raw secret or DuckDB's defaults), are outside any
+  adapter's view, and are listed rather than judged (§8)." The rest of row 1 stands.
+
+**Drift count: 0.** Twenty entries, D-1850 to D-1869: ten `discovery` and ten `spec-gap`.
