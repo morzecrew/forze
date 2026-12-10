@@ -23079,7 +23079,7 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 
 ---
 
-# Unit 95 · RFC 0110 P3 — the strict presets judge the token floor (#PR)
+# Unit 95 · RFC 0110 P3 — the strict presets judge the token floor (#1160)
 
 Branch `feature/rfc0110-p3`, from `main` at `8a4ba0b2c`. The rest of §12's P3, after RFC 0100 P2
 (#1143). Unit 77 (#1117) shipped §5.8's evidence and §5.1's floor check, the `key_256` property a
