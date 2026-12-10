@@ -56,6 +56,16 @@ DECODES_AS_IS: Final[dict[str, frozenset[str]]] = {}
 """Per spec, fields added since its format that an old row decodes without: each has a
 default, so a row that lacks it validates."""
 
+ADDED_AFTER: Final[dict[str, int]] = {"security_floor": 1}
+"""Per framework spec added since a format, the last format written without it. A store that
+format wrote holds no row of it, which reads as absent, so the format pins nothing for it."""
+
+
+def in_format(version: int, specs: list[DocumentSpec[Any, Any, Any, Any]]) -> list[Any]:
+    """The *specs* format *version* holds a row of."""
+
+    return [spec for spec in specs if ADDED_AFTER.get(str(spec.name), 0) < version]
+
 # ....................... #
 
 
@@ -141,9 +151,13 @@ def sample_payload(spec: DocumentSpec[Any, Any, Any, Any]) -> dict[str, Any]:
 
 
 def sample_id(spec: DocumentSpec[Any, Any, Any, Any]) -> UUID:
-    """The fixed id of *spec*'s fixture row."""
+    """The fixed id of *spec*'s fixture row; a spec added since a format numbers after those
+    it holds, so their ids stay put."""
 
-    names = [str(each.name) for each in framework_document_specs()]
+    names = sorted(
+        (str(each.name) for each in framework_document_specs()),
+        key=lambda name: ADDED_AFTER.get(name, 0),
+    )
 
     return UUID(int=1000 + names.index(str(spec.name)))
 

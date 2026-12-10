@@ -20,7 +20,8 @@ Exit codes are a contract for CI. They say what the diff found, whether or not i
 
 ``--check`` prints no SQL and keeps the code; warnings still go to stderr. ``--keep-retired``
 leaves retired indexes out. ``--specs`` adds the framework-owned document tables: identity,
-audit, progress, the realtime mailbox and cursors, and stored files (RFC 0080 §5.7).
+audit, progress, the realtime mailbox and cursors, stored files and the security floor
+(RFC 0080 §5.7).
 """
 
 from __future__ import annotations
@@ -92,7 +93,7 @@ schema_app = typer.Typer(
         "durable runs, steps and schedules, outboxes and their delivery logs, the HLC "
         "checkpoint, inboxes, idempotency claims, counters, principal epochs and rotating "
         "credentials. With --specs, also the document tables forze owns: identity, audit, "
-        "progress, the realtime mailbox and cursors, and stored files."
+        "progress, the realtime mailbox and cursors, stored files and the security floor."
     ),
 )
 

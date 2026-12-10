@@ -7,6 +7,7 @@ and registers the whole crypto stack under its dep keys. Integrations that opt
 into encryption (object storage, field codecs) resolve ``KeyringDepKey`` from here.
 """
 
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, final
 
 import attrs
@@ -33,9 +34,11 @@ from forze.application.contracts.crypto import (
     PlaintextAcceptance,
     PlaintextAcceptanceDepKey,
     RequiredReachDepKey,
+    SecurityFloorDepKey,
     key_backend_evidence,
 )
 from forze.application.contracts.crypto.cipher import aead_storage_evidence
+from forze.application.contracts.crypto.floor import DEFAULT_MAX_GRANT
 from forze.application.contracts.crypto.plaintext import plane_of
 from forze.application.contracts.deps import DepKey, Deps
 from forze.application.contracts.execution import LifecycleStep
@@ -50,6 +53,7 @@ from forze.base.exceptions import exc
 from forze.base.primitives import utcnow
 
 from ..posture import WiringFinding
+from .floor import ContributedSecurityFloor
 
 if TYPE_CHECKING:
     from ..lifecycle import FrozenLifecyclePlan
@@ -285,6 +289,26 @@ class CryptoDepsModule:
     A floor that is not an ``int`` of at least ``0`` raises ``configuration``
     (``core.crypto.policy_declaration``)."""
 
+    floor_record: bool = False
+    """Read the persisted floor too: the ``security_epoch`` record in
+    :func:`~forze.application.contracts.crypto.security_floor_spec`, which the application
+    binds to a route that is not tenant-aware and catalogues as the framework's.
+
+    A startup step reads it, refusing a policy below the higher of the two floors unless a live
+    recovery grant admits it, and refusing a missing record under a declared floor above ``0``.
+    The floor the process holds is registered under ``SecurityFloorDepKey``; the keyring and the
+    deterministic cipher ask it before each operation, so a withdrawn suite fails closed with
+    ``core.crypto.policy_denied``. Without a catalogued spec, the posture reports a finding on
+    ``security_floor``."""
+
+    max_grant: timedelta = DEFAULT_MAX_GRANT
+    """The longest a recovery grant may last; a grant written for longer is ignored."""
+
+    floor_refresh: timedelta | None = None
+    """How often a running process reads the persisted floor again (``None``: at startup only).
+    A raise or a new withdrawal then revokes the keyring and closes realtime connections at their
+    next check. Needs :attr:`floor_record`, and a runtime that allows long-running steps."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -304,9 +328,41 @@ class CryptoDepsModule:
                 code="core.crypto.policy_below_floor",
             )
 
+        self._check_floor_options()
+
+    # ....................... #
+
+    def _check_floor_options(self) -> None:
+        grant: object = self.max_grant
+        refresh: object = self.floor_refresh
+
+        if not isinstance(grant, timedelta) or grant <= timedelta(0):
+            raise exc.configuration(
+                "CryptoDepsModule: max_grant must be a positive timedelta",
+                code="core.crypto.policy_declaration",
+            )
+
+        if refresh is not None and (
+            not self.floor_record or not isinstance(refresh, timedelta) or refresh <= timedelta(0)
+        ):
+            raise exc.configuration(
+                "CryptoDepsModule: floor_refresh must be a positive timedelta, with floor_record",
+                code="core.crypto.policy_declaration",
+            )
+
     # ....................... #
 
     def __call__(self) -> Deps:
+        floor = (
+            ContributedSecurityFloor(
+                declared=self.security_floor,
+                policy_epoch=0 if self.required_crypto is None else self.required_crypto.epoch,
+                max_grant=self.max_grant,
+                refresh=self.floor_refresh,
+            )
+            if self.floor_record
+            else None
+        )
         keyring = Keyring(
             kms=self.kms,
             aead=self.aead,
@@ -322,6 +378,7 @@ class CryptoDepsModule:
             dek_ttl_seconds=self.dek_ttl_seconds,
             max_chunk_size=self.max_chunk_size,
             policy=self.required_crypto,
+            floor=floor,
         )
 
         deps: dict[DepKey[Any], Any] = {
@@ -336,7 +393,11 @@ class CryptoDepsModule:
             deps[DeterministicCipherDepKey] = DeterministicFieldCipher(
                 root=self.deterministic_root,
                 previous_root=self.deterministic_previous_root,
+                floor=floor,
             )
+
+        if floor is not None:
+            deps[SecurityFloorDepKey] = floor
 
         if self.required_reach is not None:
             deps[RequiredReachDepKey] = self.required_reach

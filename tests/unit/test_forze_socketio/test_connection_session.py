@@ -23,10 +23,18 @@ from engineio.async_socket import AsyncSocket
 from socketio.async_server import AsyncServer
 
 from forze.application.contracts.authn import AuthnIdentity
+from forze.application.contracts.crypto import (
+    SecurityFloorDepKey,
+    SecurityFloorRecord,
+    SecurityFloorState,
+)
+from forze.application.contracts.deps import Deps
 from forze.application.integrations.realtime import (
     REALTIME_REAUTH_EVENT,
     InMemoryRealtimePresence,
 )
+from forze.base.primitives import utcnow
+from forze.testing.context import context_from_deps
 from forze_socketio import (
     CONNECTION_SESSION_KEY,
     IDENTITY_SESSION_KEY,
@@ -36,6 +44,7 @@ from forze_socketio import (
     attach_realtime_connection,
     sweep_expired_connections,
 )
+from tests.support.security_floor import floor_record
 
 # ----------------------- #
 
@@ -279,3 +288,47 @@ class TestIdentityEndsWithTheConnection:
 
         assert ack["error"]["kind"] == "conflict"
         assert (await _kept(server))[CONNECTION_SESSION_KEY] is refreshed
+
+
+# ....................... #
+
+
+class TestSecurityFloorChange:
+    """The sweep ends a connection whose credential was verified under an earlier floor."""
+
+    def _attached(self) -> tuple[AsyncServer, SecurityFloorState]:
+        floor = SecurityFloorState(policy_epoch=5)
+        floor.apply(floor_record(3), now=utcnow())
+        ctx = context_from_deps(Deps.plain({SecurityFloorDepKey: floor}))
+        server = _server()
+        attach_realtime_connection(server, resolve=_resolve, ctx_dep=lambda: ctx)
+
+        return server, floor
+
+    @pytest.mark.parametrize(
+        "record",
+        [floor_record(4), floor_record(3, withdrawn={"issue": ["fzev1/aes-256-gcm"]})],
+        ids=["raise", "withdrawal-at-the-same-epoch"],
+    )
+    async def test_a_connection_admitted_before_it_is_swept(
+        self, record: SecurityFloorRecord
+    ) -> None:
+        server, floor = self._attached()
+        await _connect(server, "ok")
+
+        assert await sweep_expired_connections(server, namespace="/") == 0
+
+        floor.observe(record, now=utcnow())
+
+        assert await sweep_expired_connections(server, namespace="/") == 1
+        assert await _kept(server) == {}
+
+    async def test_a_reauth_after_it_verifies_under_the_new_floor(self) -> None:
+        server, floor = self._attached()
+        await _connect(server, "ok")
+        floor.observe(floor_record(4), now=utcnow())
+
+        ack = await server.handlers["/"][REALTIME_REAUTH_EVENT](_sids(server)[0], {"token": "ok"})
+
+        assert ack == {"ok": True}
+        assert await sweep_expired_connections(server, namespace="/") == 0

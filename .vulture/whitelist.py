@@ -843,3 +843,11 @@ _.from_spki  # unused method (src/forze/application/contracts/crypto/signing.py:
 _.unlocked  # unused method (src/forze_kms/local/adapters/signer.py:111) — public API, called by applications unlocking a signer
 sign_payload  # unused function (src/forze/application/integrations/crypto/signing.py:260) — public API, called by applications and signed formats
 SignatureVerifier  # unused class (src/forze/application/integrations/crypto/signing.py:164) — public API, built by applications and signed formats
+granted_by  # unused variable (src/forze/application/contracts/crypto/floor.py:196) — a RecoveryGrant field, stored and shown by `forze crypto epoch`
+SecurityFloorSpec  # unused variable (src/forze/application/contracts/crypto/floor.py:267) — the spec's type alias, named in a string annotation
+read_named_floor  # unused function (src/forze/application/execution/crypto/floor.py:87) — public API, read by keyset and migration checks
+raise_named_floor  # unused function (src/forze/application/execution/crypto/floor.py:96) — public API, written by keyset and migration checks
+show_command  # unused function (src/forze_cli/crypto_epoch.py:152) — a Typer command callback
+init_command  # unused function (src/forze_cli/crypto_epoch.py:174) — a Typer command callback
+raise_command  # unused function (src/forze_cli/crypto_epoch.py:184) — a Typer command callback
+grant_command  # unused function (src/forze_cli/crypto_epoch.py:205) — a Typer command callback

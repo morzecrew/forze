@@ -153,6 +153,12 @@ _EXEMPTIONS: dict[str, tuple[str, str]] = {
         "forze.application.execution.CryptoDepsModule registers the in-memory ledger with a "
         "crypto policy; the ledger is in-process already, so there is nothing to mock.",
     ),
+    "crypto.security_floor": (
+        _OTHER_MODULE,
+        "forze.application.execution.CryptoDepsModule(floor_record=True) registers the "
+        "in-process floor state; it reads its record through the document port, which the "
+        "mock already serves, so there is nothing to mock.",
+    ),
     "transport.guard": (
         _CONFIG_VALUE,
         "DepKey[TransportGuard] — the runtime binds it from its posture's transport policy; a "
