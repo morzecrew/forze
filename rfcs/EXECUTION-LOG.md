@@ -21413,6 +21413,13 @@ RFC 0108 row 14, which says RFC 0100 settles it, gets a proposed row in D-1252.
 
 **Drift count: 0.** Seven entries, D-1250 to D-1256: six `spec-gap` and one `discovery`.
 
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 84 on 2026-12-10. They are RFC 0100 rows 60
+to 65, for D-1250, D-1251 and D-1253 to D-1256, and RFC 0108 row 17 for D-1252, which settles
+that RFC's row 14 for now. Row 60 amends row 57. Row 64, which amends RFC 0110 §5.8, sits with
+the strict presets in RFC 0100.
+
 ---
 
 # Unit 85 · RFC 0103 P1 — one plaintext declaration, a gate at every decoder but Temporal's and Inngest's (#1147)
@@ -21747,6 +21754,14 @@ tested with a source name), 17. Row 6 is followed for `plaintext_rejected` and d
 **Drift count: 0.** Eleven entries, D-1300 to D-1310: six `spec-gap` (D-1300, D-1301, D-1302,
 D-1303, D-1306, D-1309), four `discovery` (D-1304, D-1307, D-1308, D-1310) and one `irreducible`
 (D-1305).
+
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 85 on 2026-12-10. They are RFC 0103 rows 21
+to 31, for D-1300 to D-1310. Row 21 settles row 18 for every source but Temporal's; row 26
+amends row 6, and row 29 row 16. Row 30 is D-1309's proposed row. It leaves out the last
+sentence of D-1309's "Built", that the two source findings stay the module's startup
+expectations: D-1551 (Unit 90, RFC 0103 row 20) supersedes it, and it stays as written.
 
 ---
 
@@ -22140,6 +22155,13 @@ cross-language form, no SLH-DSA provider, no root keyset.
 **Drift count: 0.** Twelve entries, D-1350 to D-1361: ten `spec-gap` and two `discovery`. No
 `LOCKED` row is departed from.
 
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 86 on 2026-12-10. They are RFC 0107 rows 27
+to 33, for D-1350, D-1353 to D-1357 and D-1360. Row 29 records the maintainer's 2026-12-08
+settlement of row 11 (D-1354); row 27 amends row 7, and row 31 row 23. D-1351, D-1352, D-1358,
+D-1359 and D-1361 proposed no row.
+
 ---
 
 # Unit 87 · RFC 0108 P1 — a declared security floor, checked when the crypto module is built (#1142)
@@ -22270,6 +22292,11 @@ declared value; row 16 (`ASSUMED`): one floor per module, deployment-wide, with 
 ## Close-out: drift total
 
 **Drift count: 0.** Four entries, D-1400 to D-1403, all `spec-gap`.
+
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 87 on 2026-12-10. They are RFC 0108 rows 18
+to 20, for D-1400 to D-1402. D-1403 proposed no row.
 
 ---
 
@@ -22597,6 +22624,11 @@ RFC 0109 rows 23 to 27, for D-1450, D-1452, D-1453, D-1454 and D-1456. Row 23 se
 with the last sentence of D-1450's row as Unit 91's D-1600 amends it; row 27 amends row 12.
 D-1457 is not accepted and stays proposed, so it has no row. D-1451 and D-1455 proposed no row.
 
+## Close-out: D-1457 accepted
+
+Later on 2026-12-10 the maintainer accepted D-1457 too, which the close-out above leaves
+proposed. It is RFC 0109 row 28.
+
 ---
 
 # Unit 89 · RFC 0111 P2 — brokers, storage, the Socket.IO backplane and SageMaker meet the transport floor (#1146)
@@ -22922,6 +22954,12 @@ Rows 8, 18 and 19 stay `OPEN`; P2 answers none of them.
 
 **Drift count: 0.** Ten entries, D-1500 to D-1509: two `discovery` (D-1503, D-1506) and eight
 `spec-gap`.
+
+## Close-out: accepted rows
+
+The maintainer accepted every row proposed by Unit 89 on 2026-12-10. They are RFC 0111 rows 33
+to 40, for D-1501 to D-1507 and D-1509, and RFC 0112 row 35 for D-1508, which extends that RFC's
+row 25. Rows 34 and 40 extend RFC 0111 row 28, and row 35 amends row 14. D-1500 proposed no row.
 
 ---
 
