@@ -85,6 +85,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`CryptoDepsModule(plaintext=PlaintextAcceptance(...))` decides what every encrypting decoder does with a value that is not ciphertext.** `"tolerate"` (the default) passes and counts it; `"reject"` raises `core.crypto.plaintext_rejected` unless a dated `LegacyPlaintext` allowance names the source, such as `outbox:orders`. Caches and snapshots treat a refusal as a miss, consumers as poison; a lapsed allowance is a startup finding. Adds `forze.crypto.legacy_reads` and `forze.crypto.plaintext_rejected`, labelled by plane, and `plaintext:*` evidence. Temporal payloads and Inngest events are not governed yet.
 
+- **A unique index over part of a declared unique key is reported, on framework tables too.** `forze schema diff` refuses it with its drop commented and exits 11, and startup validation warns, naming the index and the key: it refuses rows the key allows.
+
 - **Two authn modules can share one source limit.** Pass the same `ConfigurableSourceLimit` as `source_limit` to each `AuthnDepsModule`: both modules' routes and the application's own checks then count one budget per source. Two modules that each build their own from a `SourceLimitConfig` still conflict.
 
 - **`FASTAPI_LOGGER_NAMES` lists every `fastapi.*` logger `forze_fastapi` logs under.** Pass it to `bootstrap_logging(logger_names=...)` so those streams get forze's rendering and scrubbing without copying the names by hand.
@@ -137,11 +139,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.
+
 - **A crypto policy whose `read` set leaves out a keyring's own suites is deprecated.** A keyring or `EnvelopeCipher` still opens them and logs a warning naming them; a later release refuses it at wiring. List them in the policy's `read` suites.
 
 ### Fixed
 
 - **Logs keep a crypto finding's target whole.** Text in the lowercase shape `crypto:<requirement>:<component>[:<route>]` is no longer masked where a requirement, component or route follows a word such as `token` or `api_key`; the text around it is scrubbed as before.
+
 - **A keyring's remembered key lookups follow the directory.** It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.
 
 - **A TOTP check whose key is locked, revoked or unreachable raises that error,** not `totp_secret_unreadable`, which now means only a stored secret that does not open.
@@ -167,6 +171,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A cached document of a spec with `reject_plaintext` reads from the cache,** where every cache hit used to raise `core.crypto.plaintext_rejected`: a cache body's fields are no longer judged as stored rows.
 
 - **Analytics ingest of a row of another model is sealed under `reject_plaintext`,** instead of refused as plaintext before it is sealed.
+
+- **mypy accepts the string-collection fields of the `forze_fastapi` middlewares,** through `app.add_middleware` or the constructor, on `InvocationMetadataMiddleware`, `SecurityContextMiddleware`, `EdgeGuardMiddleware`, `SecureHeaders` and `CookieCsrf`, where it refused every argument.
 
 - **A failed tick of a `periodic_lifecycle_step` loop is logged at ERROR, not CRITICAL;** the loop runs the next tick as before.
 

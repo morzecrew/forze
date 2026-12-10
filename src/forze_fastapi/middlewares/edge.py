@@ -21,6 +21,7 @@ from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.logging import Logger
 from forze.base.validators import require_bool_flags
 
+from .._converters import str_frozenset, str_tuple
 from ..exceptions import build_core_exception_response
 from ..security.value_objects import (
     _DEFAULT_PORTS,  # pyright: ignore[reportPrivateUsage]
@@ -117,7 +118,7 @@ class SecureHeaders:
     content_type_options: bool = True
     """Send ``X-Content-Type-Options: nosniff``."""
 
-    no_store_prefixes: tuple[str, ...] = attrs.field(default=(), converter=tuple)
+    no_store_prefixes: tuple[str, ...] = attrs.field(default=(), converter=str_tuple)
     """Path prefixes whose responses get ``Cache-Control: no-store``, matched on a segment
     boundary (``/api`` covers ``/api`` and ``/api/x``, not ``/apix``), against the full path
     or the path relative to the root path."""
@@ -355,21 +356,23 @@ class EdgeGuardMiddleware:
     app: ASGIApp
     """The next ASGI application."""
 
-    origins: frozenset[str] = attrs.field(kw_only=True, converter=frozenset)
+    origins: frozenset[str] = attrs.field(kw_only=True, converter=str_frozenset)
     """The origins this app is served at, each an exact ``scheme://host[:port]``."""
 
     cross_origins: frozenset[str] = attrs.field(
-        kw_only=True, factory=frozenset, converter=frozenset
+        kw_only=True, factory=frozenset, converter=str_frozenset
     )
     """Other origins allowed to send unsafe requests, as :class:`OriginAllowlist` entries
     (a port range on a loopback host for a dev server: ``http://localhost:5173-5199``)."""
 
-    extra_hosts: frozenset[str] = attrs.field(kw_only=True, factory=frozenset, converter=frozenset)
+    extra_hosts: frozenset[str] = attrs.field(
+        kw_only=True, factory=frozenset, converter=str_frozenset
+    )
     """Exact ``host[:port]`` values accepted in ``Host`` beyond those of :attr:`origins`, such
     as the address a probe sends."""
 
     no_origin_paths: frozenset[str] = attrs.field(
-        kw_only=True, factory=frozenset, converter=frozenset
+        kw_only=True, factory=frozenset, converter=str_frozenset
     )
     """Route templates (``/api/t/{token}/{rest:path}``) on which an unsafe request may carry
     no ``Origin``, matched against the full path or the path relative to the root path. A

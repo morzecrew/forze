@@ -136,7 +136,8 @@ no warning for it. A retired column's note still prints.
 | A partitioned table whose partitions are all yours, none `DEFAULT` | A note with the same statement commented |
 | An index with a retired shape's keys that is not a retired match | A refusal naming the index and the condition it failed |
 | A retired column present | A note with the `DROP COLUMN` commented |
-| A column or index neither declared nor retired | Nothing |
+| A unique index over part of a declared unique key or the primary key | A refusal naming both key lists, the `DROP INDEX` or `DROP CONSTRAINT` commented |
+| Any other column or index neither declared nor retired | Nothing |
 
 Type families: `text`, `varchar`, `char` and `citext` are one; `smallint`, `integer` and
 `bigint` are one; every other type is its own. Within a family, a narrower column than
@@ -161,6 +162,18 @@ unique index on a nullable key, on which two rows without a key collide, partial
 unless its predicate keeps those rows out with `<key> IS NOT NULL` for every nullable key. Each refusal carries the
 `DROP CONSTRAINT` or `DROP INDEX` commented, unless a foreign key depends on the index, when
 it says to drop that key first. The diff still prints forze's own index when it is missing.
+
+A unique index over only some of a declared unique key's columns, or the primary key's, refuses
+rows that differ only in the others, which forze writes. It is most likely what an earlier,
+narrower key left behind, so the diff refuses it on every table, a framework document table
+included, and leaves it in place, as it may be yours. Its columns are compared as a set, so
+`(role_id, principal_id)` is part of `(principal_id, role_id, scope_tenant_id)`, and how either
+index compares nulls makes no difference. It is not reported when its predicate names a
+column it leaves out, since the predicate may hold that column to one value, nor when another
+declared key's columns are all in it and that key refuses whatever it refuses. A partial key
+does not, and neither does a key that lets two rows holding a null through, beside an index
+that is `NULLS NOT DISTINCT`.
+An expression key is not a declared column, so an index with one is never reported.
 
 Keys and predicates are compared after normalizing: casts on literals and whitespace dropped,
 keywords and bare names case-insensitive, `AND` and `OR` compared as a tree. A cast on a
