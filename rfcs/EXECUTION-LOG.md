@@ -23079,7 +23079,7 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 
 ---
 
-# Unit 99 · RFC 0104 P2 — the custom-`Aead` refusal, before the format review (#PR)
+# Unit 99 · RFC 0104 P2 — the custom-`Aead` refusal, before the format review (#1161)
 
 Branch `feature/rfc0104-p2-custom-aead-refusal`, from `main` at `8a4ba0b2c`. This is the one item
 of §12's P2 that needs nothing from the v2 layout: the last sentence of §5.1's custom-`Aead`
