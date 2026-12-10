@@ -12356,6 +12356,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>A deps module passed to the registry twice adds its startup steps and expected checks once.</strong> Before, its steps were refused as not unique.</p>
+</li>
+<li>
 <p><strong>Logs keep a crypto finding's target whole.</strong> Text in the lowercase shape <code>crypto:&lt;requirement&gt;:&lt;component&gt;[:&lt;route&gt;]</code> is no longer masked where a requirement, component or route follows a word such as <code>token</code> or <code>api_key</code>; the text around it is scrubbed as before.</p>
 </li>
 <li>
@@ -12402,6 +12405,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A failed tick of a <code>periodic_lifecycle_step</code> loop is logged at ERROR, not CRITICAL;</strong> the loop runs the next tick as before.</p>
+</li>
+<li>
+<p><strong>mypy accepts the collection fields of <code>forze</code>, <code>forze_http</code>, <code>forze_identity</code>, <code>forze_kits</code>, <code>forze_load</code> and <code>forze_mock</code> classes,</strong> such as <code>DocumentSpec.materialized</code>, where it refused every argument. New converters in <code>forze.base.primitives</code>: <code>str_frozenset</code> and <code>str_tuple</code>.</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
