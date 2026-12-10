@@ -124,7 +124,12 @@ from .factories import (
     ConfigurablePostgresSearch,
     postgres_txmanager,
 )
-from .keys import PostgresClientDepKey, PostgresIntrospectorDepKey, PostgresSessionSettingsDepKey
+from .keys import (
+    PostgresClientDepKey,
+    PostgresIntrospectorDepKey,
+    PostgresSessionSettingsDepKey,
+    PostgresStartupChecksDepKey,
+)
 from .session_settings import (
     PostgresSessionSettings,
     SessionSource,
@@ -240,7 +245,11 @@ def _with_framework(
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class PostgresDepsModule(DepsModule):
-    """Dependency module that registers Postgres clients and adapters."""
+    """Dependency module that registers Postgres clients and adapters.
+
+    It contributes startup steps and checks (:meth:`lifecycle_steps`,
+    :meth:`startup_expectations`), and registers itself so the ``Deps`` it builds carry them
+    when the runtime is given those instead of the module."""
 
     client: PostgresClientPort
     """Pre-constructed Postgres client (single-DSN or routed). For :class:`~forze_postgres.kernel.client.RoutedPostgresClient`, set :attr:`introspector_cache_partition_key` to match tenant routing."""
@@ -823,6 +832,9 @@ class PostgresDepsModule(DepsModule):
                     cache_partition_key=self.introspector_cache_partition_key,
                     cache_ttl=self.introspector_cache_ttl,
                 ),
+                # Built ``Deps`` carry no module, so the module registers itself to carry its
+                # startup steps and checks there; wired as a module too, it counts once.
+                PostgresStartupChecksDepKey: self,
             }
         )
 

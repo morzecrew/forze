@@ -515,7 +515,9 @@ that reads `authz_policy_principals`, and authn binds an authz document the sele
 catalogue, which the inventory check will tell you about.
 
 On Postgres, the identity tables are checked at startup with or without an inventory: the
-identity deps modules name the documents they resolve. See
+identity deps modules name the documents they resolve when the runtime is given them as modules.
+The `Deps` they build, as `local_identity_deps` returns, name nothing, so those routes need the
+contributions above. See
 [Schema checks at startup](../integrations/postgres.md#schema-checks-at-startup).
 
 Identity settles *who* the caller is; scoping *which data* they may reach is

@@ -23287,3 +23287,131 @@ recorded routes.
 ## Close-out: drift total
 
 **Drift count: 0.** Six entries, D-1650 to D-1655, all `spec-gap`; D-1655 is open.
+
+---
+
+# Unit 100 · RFC 0117 row 17 — Postgres's startup checks travel with built `Deps` (#1169)
+
+Branch `feature/postgres-checks-with-built-deps`, from `feature/rfc0117-p1` at `08028b7b3`
+(#1162, not merged; Unit 92's proposed rows are built on as that branch's code shows them).
+It settles D-1655: wiring passed as `build_runtime(deps=...)` carried no `PostgresDepsModule`
+to the freeze, so a route a `PostgresLifecycleModule` registry omits was neither validated nor
+refused there.
+
+- `PostgresDepsModule.__call__` registers the module itself under a new plain key,
+  `PostgresStartupChecksDepKey`; the registry's provider walk (Unit 90) then finds it in built
+  `Deps`, and wired as a module it counts once;
+- tests build each Postgres wiring twice, as a module and as the `Deps` it builds, and compare
+  steps, findings and refusals;
+- the Postgres, production posture and identity pages, and one changelog entry.
+
+Not built: HTTP's TLS-leg check and tenant client start and stop, which stay module-only
+(Unit 90's close-out); row 16's preset providers (P3). No hot path is touched: one more plain
+registration per module call, read once per freeze.
+
+**Drift count: 0.**
+
+## D-2050 — The module carries its own checks into the `Deps` it builds
+
+- **Touches:** row 17 (`ASSUMED`): `PostgresDepsModule.lifecycle_steps` "refuses the rest …
+  when the runtime is built, so an application route the registry omits is still refused";
+  §8's "How built `Deps` carry Postgres startup checks. That is a separate planned change.";
+  RFC 0091 row 15 (`ASSUMED`, accepted from D-1550): "Built `Deps` carry their providers'
+  contributions and no module's"; RFC 0091 §5.1: "Wiring passed as built `Deps` carries no
+  module, so it contributes no step and declares no expectation". Which object carries the
+  contribution is not listed in either RFC.
+- **Found:** D-1655. Over built `Deps` the record on the lifecycle module's hook was read by
+  nothing, and the default framework step and the unchecked-route findings were absent too.
+- **Built:** the module registers itself under `PostgresStartupChecksDepKey`
+  (`postgres_startup_checks`, typed `DepKey[LifecycleContributor]`, not exported)
+  ([`module.py`](../src/forze_postgres/execution/deps/module.py) `__call__`,
+  [`keys.py`](../src/forze_postgres/execution/deps/keys.py)). `_implementers` takes it from the
+  store through `_declares`; wired as a module, the same object is already collected and its
+  registration is skipped, which Unit 90's `test_a_module_that_registers_itself_contributes_once`
+  pins. Both wirings then call one object with one plan, so they agree by construction. A
+  plain key suffices: the module's introspector is a plain registration built per call, so a
+  registry already refuses two Postgres modules, or one module passed both ways, on
+  `postgres_introspector`. Not chosen:
+  - a separate carrier taking both methods off the module, as D-1551 did for the crypto
+    declaration. The carrier would have to hold the module anyway, since
+    `postgres_document_schema_specs`, `framework_document_routes` and the lifecycle module
+    read the bound routes from a `PostgresDepsModule`, and the two methods would leave the
+    module's public surface;
+  - the introspector, which the module registers but which is a kernel object that knows no
+    routes and may not import the execution layer.
+
+  The module implements no other protocol the freeze reads from providers (`requirements`,
+  `posture_findings`, `crypto_evidence`, `framework_specs`), so its registration adds nothing
+  else to either wiring.
+- **Evidence:** `test_startup_schema_checks.py::TestTheLifecycleModulesRegistryOmitsARoute::
+  test_an_application_route_is_refused_when_the_runtime_is_built[static-built deps]` and
+  `[partitioned-built deps]` fail with "DID NOT RAISE" on `08028b7b3`.
+  `::TestTheSameChecksWiredAsAModuleOrAsBuiltDeps`: the default step, the narrowed and plain
+  findings, no client, partitioned, an application step covering a framework route, a lifecycle
+  registry omitting a framework or an application route, and a production refusal, each built
+  both ways and compared, and `test_the_module_carries_its_checks_and_counts_once`, one
+  contributor either way. With the registration removed, all nine and both red cases fail.
+- **Class:** `spec-gap`: §8 and row 16 named the change and left the carrier unchosen.
+- **Action:** decided (unlisted; row 17 is `ASSUMED` and now holds in both wirings).
+- **Proposed row:** replace D-1655's proposed row, and append to row 17: "`PostgresDepsModule`
+  registers itself under `PostgresStartupChecksDepKey`, so wiring passed as the `Deps` it
+  builds contributes the same steps, findings and refusals; wired as a module too, it counts
+  once."
+
+## D-2051 — A boot given Postgres as built `Deps` now gets its findings: Breaking
+
+- **Touches:** row 14 (`ASSUMED`): P1 "ships as one breaking change"; §5.8.
+- **Found:** parity carries the findings too. On `main`, wiring passed as built `Deps` reported
+  no `postgres_document:<route>` finding, so a production posture booted with every document
+  route unchecked. It now refuses each route no step validates, as module wiring does, and a
+  drifted framework table refuses wherever a source in the wiring names its spec.
+- **Built:** a second **Breaking** changelog bullet under `Changed`, and a
+  `💥 feat(postgres)!` subject with a `BREAKING CHANGE:` footer. The production posture page
+  says the finding comes from either wiring.
+- **Evidence:** `::TestTheSameChecksWiredAsAModuleOrAsBuiltDeps::
+  test_production_refuses_the_routes_left_unchecked`; `validate_changelog.py --house-rules`
+  reports 175 problems, as on `08028b7b3`.
+- **Class:** `spec-gap`.
+- **Action:** decided (row 14 governs P1's commit; this follow-up is not in it).
+- **Proposed row:** none; row 14 stays P1's.
+
+## D-2052 — What this leaves for row 16
+
+- **Touches:** row 16 (`OPEN`, P3): which provider of each built-`Deps` identity preset
+  implements `FrameworkSpecSource`, "settled in P3, together with the planned change to how
+  built `Deps` carry Postgres startup checks". §5.7's last table row.
+- **Found:** Postgres now reads the catalogue over built `Deps`, but there it holds only what a
+  registered provider names, and none of the four P1 modules' providers name anything. A
+  probe: `AuthzDepsModule` contributes 11 entries through `DepsRegistry.from_modules` and 0
+  through `DepsRegistry().with_deps(AuthzDepsModule()())`; `AuditDepsModule`, 1 and 0. So an
+  identity or audit route Postgres binds, when those modules come as built `Deps`
+  (`local_identity_deps`, the OIDC presets, or a module called by hand), is the application's:
+  a `_UNVALIDATED_NO_REGISTRY` or `_UNVALIDATED` finding, or refused with
+  `postgres_schema_spec_uncatalogued` when a lifecycle module's registry omits it, as `main`
+  refused it. With Postgres wired as a module this was already so on `08028b7b3`.
+- **Built:** nothing for row 16. The Postgres and identity pages say that the modules name
+  their specs only when given as modules, so those routes need a spec registry.
+- **Left for row 16:** the carrier. This change's shape is one answer: a preset's module
+  registering itself, which `_implementers` counts once for `FrameworkSpecSource` as it does
+  for `LifecycleContributor`. P3 checks it per module against the other protocols the freeze
+  reads from providers (`AuthnDepsModule` reports `posture_findings`, which the freeze
+  deduplicates by target and rule).
+- **Class:** `spec-gap`.
+- **Action:** flagged (row 16 is `OPEN` and P3's).
+- **Proposed row:** none.
+
+## Close-out: LOCKED rows
+
+- **Row 2** honoured: the new import in `forze_postgres` is `forze.application.execution.posture`
+  (`LifecycleContributor`), core only; `lint-imports` green.
+- **Row 5** honoured: neither method's signature changes.
+- **Row 12** honoured: no switch; an application step covering `postgres_document:<route>` keeps
+  the default step off it in both wirings
+  (`::test_with_a_step_of_the_applications_covering_a_framework_route`).
+- **Row 13** honoured in both wirings now: a framework route a lifecycle registry omits is left
+  to the default step (`::test_with_a_lifecycle_registry_omitting_a_framework_route`).
+- **Rows 1, 6 and 11** not touched: the catalogue, the merge and the collection are unchanged.
+
+## Close-out: drift total
+
+**Drift count: 0.** Three entries, D-2050 to D-2052, all `spec-gap`; D-2052 is flagged for P3.
