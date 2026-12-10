@@ -84,14 +84,16 @@ class RoutedInngestClient(
 
     # ....................... #
 
-    def transport_leg(self, creds: InngestRoutingCredentials) -> TransportLeg:
-        """The leg to the Event API, the one :meth:`send` uses; the tenant's client admits the
-        REST API's leg too when it is built."""
+    def transport_legs(
+        self, tenant_id: UUID, creds: InngestRoutingCredentials
+    ) -> tuple[TransportLeg, ...]:
+        """The legs to the Event API, which :meth:`send` uses, and to the REST API, both admitted
+        under the tenant before its client is built."""
 
         # Built for its origins alone: no key reaches it.
         sdk = inngest.Inngest(app_id=creds.app_id, is_production=creds.is_production)
 
-        return transport.legs(sdk, target=self.leg_target)[0]
+        return transport.legs(sdk, target=self.leg_target)
 
     async def initialize_client(
         self,

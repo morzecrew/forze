@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import inngest
 import pytest
@@ -165,16 +166,37 @@ class TestWhereTheyAreAdmitted:
 
         assert caught.value.details == {"target": "forze_inngest:r", "rules": [PLAINTEXT]}
 
-    def test_a_tenant_s_leg_is_its_event_api(self) -> None:
+    def test_a_tenant_s_legs_are_both_its_apis(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("INNGEST_EVENT_API_BASE_URL", "https://events.example")
+        monkeypatch.setenv("INNGEST_API_BASE_URL", "https://api.example")
         routed = RoutedInngestClient(
             secrets=MagicMock(), secret_ref_for_tenant={}, tenant_provider=lambda: None
         )
         creds = InngestRoutingCredentials(app_id="tenant-app", is_production=False)
 
-        derived = routed.transport_leg(creds)
+        derived = routed.transport_legs(uuid4(), creds)
 
-        assert derived.target == "forze_inngest:RoutedInngestClient"
-        assert (derived.host, derived.port, derived.encrypted) == ("127.0.0.1", 8288, False)
+        assert {leg.target for leg in derived} == {"forze_inngest:RoutedInngestClient"}
+        assert [(leg.host, leg.port, leg.encrypted) for leg in derived] == [
+            ("events.example", 443, True),
+            ("api.example", 443, True),
+        ]
+
+    async def test_the_step_hands_a_routed_client_the_runtime_s_guard(self) -> None:
+        step = inngest_lifecycle_step("events")
+        routed = RoutedInngestClient(
+            secrets=MagicMock(), secret_ref_for_tenant={}, tenant_provider=lambda: None
+        )
+        ctx = MagicMock()
+        ctx.deps.exists.return_value = True
+        ctx.deps.provide.side_effect = lambda key: (
+            _ENFORCING if key.name == "transport.guard" else routed
+        )
+
+        await step.startup(ctx)
+
+        assert routed.transport_guard is _ENFORCING
+        assert routed.leg_target == "forze_inngest:events"
 
 
 # ....................... #

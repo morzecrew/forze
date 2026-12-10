@@ -33,7 +33,7 @@ leg is read from, the settings it treats as verification off, and how to make it
 | `forze_meilisearch` | clients, tenant clients | `forze_meilisearch:MeilisearchClient` |
 | `forze_neo4j` | clients, tenant clients | `forze_neo4j:Neo4jClient` |
 | `forze_temporal` | clients, tenant clients | `forze_temporal:TemporalClient` |
-| `forze_inngest` | the Event API and REST API each client sends to; a tenant client's Event API | `forze_inngest:InngestClient` |
+| `forze_inngest` | the Event API and REST API each client and tenant client sends to | `forze_inngest:InngestClient` |
 | `forze_sandbox` | the container daemon, for each run | `forze_sandbox:ContainerEngine` |
 | `forze` | the OTLP exporters `bootstrap_telemetry` installed | `forze:OTLPSpanExporter`, `forze:OTLPMetricExporter` |
 
@@ -350,7 +350,9 @@ runs in. Either one refusing halts the run.
   `INNGEST_EVENT_API_BASE_URL`, `INNGEST_API_BASE_URL`, `INNGEST_BASE_URL` or `INNGEST_DEV`, then
   the Dev Server (`http://127.0.0.1:8288`, a local leg) or Inngest Cloud.
 - **When:** `inngest_lifecycle_step` judges both legs at startup. A client that was never
-  initialized judges them, under the default guard, before its first send.
+  initialized judges them, under the default guard, before its first send. A
+  `RoutedInngestClient` judges a tenant's two legs before it builds the tenant's client, under
+  the guard the step hands it.
 - **Passes with:** `https` origins, which verify the chain and the hostname.
 - **Trust roots:** httpx's bundle (certifi's, or `SSL_CERT_FILE`).
 - **TLS floor:** TLS 1.2. The SDK builds its own HTTP clients, so no policy context reaches them,

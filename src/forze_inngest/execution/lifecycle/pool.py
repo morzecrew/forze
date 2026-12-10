@@ -8,7 +8,7 @@ from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 
-from ...kernel.client import InngestClient
+from ...kernel.client import InngestClient, RoutedInngestClient
 
 # ----------------------- #
 
@@ -26,11 +26,16 @@ class InngestStartupHook(LifecycleHook):
 
         client = ctx.deps.provide(InngestClientDepKey)
 
+        guard = transport_guard_of(ctx.deps)
+        target = f"forze_inngest:{self.step_id}"
+
         if isinstance(client, InngestClient):
-            await client.initialize(
-                transport_guard=transport_guard_of(ctx.deps),
-                transport_target=f"forze_inngest:{self.step_id}",
-            )
+            await client.initialize(transport_guard=guard, transport_target=target)
+
+        elif isinstance(client, RoutedInngestClient):
+            # Each tenant's legs are admitted under this guard when its client is built; the
+            # pool itself starts with its own lifecycle step, if one is registered.
+            await client.adopt_transport(transport_guard=guard, transport_target=target)
 
 
 # ....................... #
