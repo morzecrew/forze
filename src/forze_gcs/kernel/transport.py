@@ -1,5 +1,6 @@
 """The transport leg gcloud-aio-storage opens to the storage API, read without network I/O."""
 
+import ssl
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -65,16 +66,23 @@ def leg(
     )
 
 
-def session(judged: TransportLeg, policy: TransportPolicy) -> aiohttp.ClientSession | None:
-    """The HTTP session the storage client runs on where the leg takes the policy's context;
-    ``None`` leaves gcloud-aio-storage to open its own. The caller closes it: the storage client
-    does not close a session it is handed.
+def context(judged: TransportLeg, policy: TransportPolicy) -> ssl.SSLContext | None:
+    """The context the storage client's session runs on where the leg takes the policy's;
+    ``None`` leaves gcloud-aio-storage to its own."""
+
+    return policy.client_context() if judged.policy_context else None
+
+
+def session(context: ssl.SSLContext | None) -> aiohttp.ClientSession | None:
+    """The HTTP session the storage client runs on, over *context*; ``None`` for no context
+    leaves gcloud-aio-storage to open its own. The caller closes it: the storage client does not
+    close a session it is handed.
     """
 
-    if not judged.policy_context:
+    if context is None:
         return None
 
     return aiohttp.ClientSession(
-        connector=aiohttp.TCPConnector(ssl=policy.client_context()),
+        connector=aiohttp.TCPConnector(ssl=context),
         timeout=aiohttp.ClientTimeout(total=_SESSION_TIMEOUT),
     )

@@ -2,14 +2,22 @@
 
 import ssl
 from collections.abc import Callable
+from weakref import WeakKeyDictionary
 
 from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
     TransportGuard,
+    TransportPolicy,
     url_leg,
 )
 
 # ----------------------- #
+
+_HELD: WeakKeyDictionary[TransportGuard, dict[tuple[str, TransportPolicy], ssl.SSLContext]] = (
+    WeakKeyDictionary()
+)
+"""Each strict target's context, per guard and the policy it was built under: a client built per
+call runs on the one whose handshake was probed, instead of probing a new one each time."""
 
 
 def admit_url(
@@ -35,18 +43,33 @@ def admit_url(
     """
 
     guard = guard or DEFAULT_TRANSPORT_GUARD
-    guard.admit(
-        url_leg(
-            url,
-            target=target,
-            kind="identity",
-            policy=guard.policy,
-            injected=injected,
-            driver_default=driver_default,
-        )
+    policy = guard.policy_for(target)
+    leg = url_leg(
+        url,
+        target=target,
+        kind="identity",
+        policy=policy,
+        injected=injected,
+        driver_default=driver_default,
     )
 
-    if injected or not guard.policy.asks_for_context:
-        return None
+    if policy.kex_groups is None:
+        guard.admit(leg)
 
-    return guard.policy.client_context(driver_default=driver_default)
+        if injected or not policy.asks_for_context:
+            return None
+
+        return policy.client_context(driver_default=driver_default)
+
+    context = None
+
+    if not injected:
+        held = _HELD.setdefault(guard, {})
+        context = held.get((target, policy))
+
+        if context is None:
+            context = held[target, policy] = policy.client_context(driver_default=driver_default)
+
+    guard.admit(leg, context=context)
+
+    return context

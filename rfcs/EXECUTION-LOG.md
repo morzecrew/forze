@@ -23076,3 +23076,377 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 - **Action:** decided (corrects D-1600's build; D-1600's proposed row stands).
 
 **Drift count: 2.** Three entries, D-1600 (`discovery`), D-1601 and D-1602 (`drift`).
+
+---
+
+# Unit 98 · RFC 0112 P2 — strict key exchange: held group lists, refusals, and the broker and storage legs (#TBD)
+
+Branch `feature/rfc0112-p2`, from `main` at `8a4ba0b2c`, after #1137 (Unit 82) and #1146 (Unit
+89). This is §12's P2, strict and opt-in, Python 3.15 only:
+
+- **enforcement:** a strict leg's driver runs on a context held to its requirement's hybrid
+  groups, TLS 1.3 only, asking for no session ticket; an `HttpClient` runs one inner client per
+  group list (row 22);
+- **refusals:** `key exchange requirement unmet` (`KEX_UNMET`) through the guard, on one
+  handshake of the driver's own context before its first connection; strict mode on a runtime
+  that cannot hold a group list refused at startup;
+- **drivers:** the httpx legs (`forze_http`, `forze_inference`, `forze_identity`), aiormq,
+  aiokafka and gcloud-aio over aiohttp are held and probed; the aiobotocore legs (S3, SQS, AWS
+  KMS, SageMaker) take no context (RFC 0111 row 31) and are refused unless exempt.
+
+A leg is strict only where row 16's gate opens: the guard refuses (production,
+`TransportPolicy.enforce`, target not exempt) and the crypto policy enforces a `transport`
+requirement selecting the target. Everywhere else a leg is admitted, probed and recorded as in
+P1, so report mode is unchanged.
+
+Not built: P3 (`transport.auth`, exception expiry, proxy-aware probing); strict as a default (row
+15); strict for RFC 0111 P3's analytics, search and workflow legs; reading a handshake's own time
+(D-1958).
+
+**Measurement.** `HttpClient.request` now picks its inner client by URL; with no strict service
+that is a loop over an empty list, and its request hook checks the context the request runs on.
+Measured against `main` (`8a4ba0b2c`) on Python 3.14.8, one request through
+`httpx.MockTransport`, as the median of 15 per-round minimums over 2,000 requests each. Three
+runs were interleaved:
+
+| Build | Run 1 | Run 2 | Run 3 |
+|-------|-------|-------|-------|
+| `main` | 106.0 µs | 106.1 µs | 104.7 µs |
+| branch | 105.3 µs | 105.0 µs | 102.4 µs |
+
+No change beyond run-to-run noise. `tests/perf/test_forze_transport_kex_perf.py` passes.
+
+**Tests.** On Python 3.15.2 with OpenSSL 3.5.9 (`kex_capable()` true) every strict test ran:
+`test_transport_kex_strict.py` (45) and `test_strict_key_exchange_drivers.py` (15), against
+in-process TLS peers holding X25519MLKEM768, SecP384r1MLKEM1024 or X25519 alone, a TLS 1.2
+peer, a wrong hostname and an untrusted chain. On Python 3.14 the gate, refusal, tenant-pool
+and startup tests run (24) and the handshake classes skip (36).
+
+**Drift count: 0.** Fourteen entries, D-1950 to D-1963: four `discovery` and ten `spec-gap`; two
+depart from `ASSUMED` rows (D-1955 from row 22, D-1958 from row 27's P2 note).
+
+## D-1950 — A strict leg's context comes from the guard's policy for its target
+
+- **Touches:** §5.6, "strict follows RFC 0111's gate"; row 16 (`ASSUMED`); RFC 0111 rows 13 and
+  14 (`ASSUMED`).
+- **Built:**
+  - `TransportGuard.strict_groups(target)` names a strict leg's groups: where `refuses(target)`
+    and `TransportEvidence.strict_groups(target)` names them. `TransportGuard.policy_for(target)`
+    is `TransportGuard.policy` itself, except for a strict leg on a capable runtime: a copy
+    carrying `kex_groups` and a TLS 1.3 floor. Every context that copy builds through
+    `client_context` is held to those groups (`kex.hold`).
+  - `strict_groups` reads the crypto policy: `enforce` mode, and a `transport` requirement that
+    selects the target by `component_prefix` and scope, as `assess` matches records. The groups
+    are P1's `_groups`: the hybrid suites every selecting requirement permits.
+  - Each driver builds its context from `policy_for(target)` before it admits the leg, and passes
+    it as `admit(leg, context=...)`. A routed client's `transport_leg` reads the leg's facts from
+    the same policy.
+  - Two requirements whose lists do not intersect fall back to P1's default probe group; the
+    handshake then fails the requirement that does not permit it, and the leg is refused.
+- **Evidence:** `test_transport_kex_strict.py::TestTheGate`.
+- **Class:** `spec-gap`: §5.6 says a strict leg gets "the requirement's list" without saying how
+  a driver learns it.
+- **Proposed row:** "A driver learns a strict leg's group list from
+  `TransportGuard.policy_for(target)`, a copy of the transport policy carrying the list and a
+  TLS 1.3 floor; it builds its context from that copy before `admit` and hands the context to
+  `admit`. Elsewhere `policy_for` is the policy itself."
+
+## D-1951 — Enforcement is read from the context a handshake ran on
+
+- **Touches:** row 1 (`LOCKED`), "ran on a context whose group list forze set to permitted
+  hybrid groups only"; RFC 0100 row 37 (`LOCKED`).
+- **Built:**
+  - `kex.hold(context, suites)` sets the groups, TLS 1.3 and `OP_NO_TICKET`, and records the
+    suites in a weak map keyed by the context object. `held_groups(context)` reads them back,
+    and returns `None` for a context whose verification was turned off since.
+  - An observation is enforced, with no `not_enforced` limitation, only when the handshake ran
+    on such a context and its suites are within the target's groups: the admission probe on the
+    driver's context, and an `HttpClient` connection whose `SSLObject.context` is held.
+  - `configured_suite` stays unset: the record still names only what a handshake negotiated.
+- **Evidence:** `TestTheHandshake::test_a_context_held_to_another_requirement_s_list_is_refused`,
+  `::test_a_held_context_whose_verification_was_turned_off_is_refused`,
+  `TestAnHttpClient::test_it_requests_over_a_hybrid_group_and_its_connections_keep_the_pass`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "Whether a handshake was enforced is read from the context object it ran
+  on, which `hold` registers when it sets the list, and only while that context still requires
+  a verified chain and hostname; never from a configured string."
+
+## D-1952 — A strict admission probes the driver's own context on the caller's thread
+
+- **Touches:** rows 5 and 21 (`ASSUMED`); row 26 (`ASSUMED`), "`probe_timeout` bounds its
+  connect and handshake, not the name lookup"; D-1166's "name lookup bounded by the probe
+  deadline belongs to P2".
+- **Built:**
+  - `admit` on a strict leg completes one handshake on the context it was given, writing no
+    application byte, before it returns. The probe runs in a daemon thread the caller joins for
+    `probe_timeout`, so the name lookup is inside the bound; a probe past it is left to its
+    thread and its result dropped.
+  - The leg passes only if a record folded from that one observation passes every requirement
+    selecting the target, under `assess`; anything else returns the leg refused.
+  - The caller waits on its own thread. For an async driver that is the event loop, for up to
+    `probe_timeout`, once per new context and origin.
+- **Evidence:** `TestTheHandshake`, `TestTheBound::test_a_peer_that_never_answers`,
+  `::test_a_slow_name_lookup`.
+- **Class:** `discovery`: the admission is synchronous in every driver, so a strict probe holds
+  the loop.
+- **Proposed row:** "A strict admission waits on the calling thread, the event loop for an async
+  client, for at most `probe_timeout`, name lookup included; a probe past the bound is left to
+  its daemon thread and its result dropped. Amends rows 21 and 26 for strict legs."
+
+## D-1953 — A pass admits later clients on the same context while it is fresh
+
+- **Touches:** row 5 (`ASSUMED`), "one probe handshake per pool or tenant client"; row 25 of
+  RFC 0111 (`ASSUMED`).
+- **Built:**
+  - A source's pass on context C admits the same leg again on C, without a handshake, until
+    `evidence_ttl` after the probe: a Kafka consumer on its client's context, a request hook's
+    second destination check. A new context, or none, is judged on its own.
+  - The identity plane builds an httpx client per call. `admit_url` keeps one strict context
+    per guard, target and policy, so those clients run on the context whose handshake passed
+    rather than probing a new one on every call.
+- **Evidence:** `TestTheHandshake::test_the_same_context_is_not_probed_again_while_its_pass_holds`,
+  `::test_a_new_context_is_probed_on_its_own`,
+  `::test_a_pass_admits_no_client_without_a_context_of_its_own`,
+  `test_strict_key_exchange_drivers.py::TestTheIdentityPlane`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "A strict leg's pass on a context admits that leg again on the same context
+  object until `evidence_ttl` after its probe. A client built per call keeps one context per
+  target, so it is probed once."
+
+## D-1954 — A tenant pool's source is settled by its client's own admission
+
+- **Touches:** §5.6, "for a routed tenant this happens when its client is built"; row 16
+  (`ASSUMED`); RFC 0111 row 9 (`ASSUMED`), "not cached".
+- **Built:**
+  - P1's pool admits the tenant's leg before the client exists, and the client's own admission
+    returns early. Under strict the pool's admission has no context, so it records the source
+    as unsettled and admits.
+  - The pool builds the client inside `building_tenant_client(source)`. The client's own
+    admission finds that source through the context variable, probes its context and settles
+    it.
+  - Where `TransportGuard.strict_groups(target)` names groups, whatever the runtime can hold,
+    the pool admits the leg once more after the build. A source the client never settled, as
+    for a client that never admits its leg, is refused there; the pool disposes of the client
+    and caches nothing.
+- **Evidence:** `TestATenantPool`, `test_strict_key_exchange_drivers.py::TestATenantRoutedClient`,
+  `::TestATenantClientThatNeverAdmits`, `test_transport_binding.py::TestTenantEvidence`.
+- **Class:** `discovery`.
+- **Proposed row:** "Under strict, a tenant pool's admission records the tenant's source as
+  unsettled; the tenant's client, built inside `building_tenant_client`, settles it by its own
+  admission on its own context, and the pool refuses a source still unsettled after the build."
+
+## D-1955 — An `HttpClient` runs one inner client per group list
+
+- **Touches:** row 22 (`ASSUMED`), "each static HTTP service a strict requirement selects gets
+  its own client and transport with that requirement's list".
+- **Built:**
+  - A service whose strict list differs from the shared client's gets an inner httpx client of
+    its own on its own context: no list, or another list. Requests, streams and prepared sends
+    under its base URL go through it, and the response hook observes it too.
+  - A strict service whose list equals the shared client's stays on the shared client: under
+    `PQ_STANDARD`, whose requirement selects every target, every service would otherwise open a
+    pool of its own for the same list. Two lists are still never merged into one context.
+  - Each inner client judges the destination of a request it carries, a followed redirect
+    included, on its own context. A redirect onto another client's service is judged under that
+    service's target on the context that carries it, so a shared client following one onto a
+    service held to another list is refused.
+  - An injected transport gets no inner clients; its legs are refused under strict.
+- **Evidence:** `TestAnHttpClient::test_a_service_held_to_another_list_runs_on_a_client_of_its_own`,
+  `::test_a_redirect_onto_that_service_from_the_shared_client_is_refused`.
+- **Class:** `spec-gap`.
+- **Action:** departed from row 22's "each": one client per distinct list.
+- **Proposed row:** "An `HttpClient` holds one inner client per group list: a static service
+  whose strict list differs from the shared client's gets its own, and the rest stay on the
+  shared client. Amends row 22."
+
+## D-1956 — Strict on an incapable runtime is refused once, when the runtime binds the guard
+
+- **Touches:** row 3 (`ASSUMED`); §5.6, "strict without a capable runtime is refused at startup,
+  under the same gate".
+- **Built:**
+  - `TransportGuard.require_kex_runtime()` raises `configuration`, code `core.transport.refused`,
+    rule `KEX_UNMET`, with the runtime named, where the policy enforces in production, the
+    crypto policy enforces any `transport` requirement, and `kex_capable()` is false. The
+    runtime calls it as it binds the guard.
+  - Exemptions are not read: which targets will open is not known when the runtime starts.
+  - A guard built outside a runtime on such a runtime gives `policy_for` the plain policy, so
+    each strict leg it admits is refused as `not_enforced`.
+- **Evidence:** `TestStartup`, `TestARefusal::
+  test_an_incapable_runtime_builds_the_policy_s_own_context_which_is_refused`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "Strict mode is refused at startup where the transport policy enforces in
+  production and the crypto policy enforces a `transport` requirement on a runtime without
+  `kex_capable()`, whatever the exemptions."
+
+## D-1957 — A strict deployment boots by exempting `crypto:transport.kex`
+
+- **Touches:** RFC 0100 row 36 (`ASSUMED`), `REPORTED_PURPOSES`; RFC 0100 §5.4.
+- **Built:**
+  - Nothing has connected when the registry freezes, so an enforcing policy's `transport.kex`
+    reads `unknown` (`no_reporter`) there and the posture refuses the boot as
+    `crypto:transport.kex`, as on `main`.
+  - Not changed: `transport` joining `REPORTED_PURPOSES` is RFC 0100's call. The docs show the
+    exemption, with each leg judged when its client is built.
+- **Evidence:** `TestStartup::test_a_capable_runtime_boots` exempts it;
+  `transport-security.md#strict-key-exchange`.
+- **Class:** `discovery`.
+- **Proposed row:** "A strict deployment exempts `crypto:transport.kex` at boot, where nothing has
+  connected; each leg is judged at admission instead. Whether `transport` joins
+  `REPORTED_PURPOSES` is RFC 0100 row 36's."
+
+## D-1958 — Renewal stays per source; a handshake's own time is not read
+
+- **Touches:** row 12 (`ASSUMED`); row 27 (`ASSUMED`), "reading the handshake's own time is P2";
+  row 33 (`ASSUMED`).
+- **Built:**
+  - A strict deployment source carries its context, so the re-probe step renews it on that
+    context at half `evidence_ttl`, and a pass renews the source's pass. A strict tenant source
+    is not renewed: it lapses, and the tenant's next client build probes again.
+  - An `HttpClient` connection is still reported as of its first response. Under strict the
+    record's time comes from the admission probe, and every connection runs on the held
+    context, so the response latency no longer stands in for the handshake time of a pass.
+- **Evidence:** `TestRenewal`.
+- **Class:** `spec-gap`.
+- **Action:** departed from row 27's P2 note: httpcore's `connection.start_tls.complete` trace
+  is not read.
+- **Proposed row:** "Reading a connection's own handshake time is not needed under strict: the
+  pass comes from the admission probe on the held context, renewed by the re-probe step for a
+  deployment leg. Amends row 27."
+
+## D-1959 — Strict refuses at admission only; the re-probe step stays best effort
+
+- **Touches:** row 31 (`ASSUMED`), "P2 revisits it: there, an enforced leg refuses on an expired
+  record".
+- **Built:**
+  - Nothing refuses on an expired record. An open client's connections stay on its held context,
+    and admission refuses only a new admission without a fresh pass, which probes first.
+  - On a frozen host a lapsed pass is probed again by the next admission, so
+    `crypto.transport_reprobe` stays out of `requires_long_running`.
+- **Evidence:** `TestRenewal::test_a_lapsed_pass_is_probed_again_before_the_next_client`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "Strict refuses at admission, never on an expired record of an open client;
+  a lapsed pass is probed again by the next admission, so the re-probe step stays best effort.
+  Settles row 31's revisit."
+
+## D-1960 — No strict leg calls `ensure_evidence`
+
+- **Touches:** RFC 0100 row 59 (`ASSUMED`), "the `ensure_evidence` refusal counter waits for its
+  first caller, RFC 0112 P2's strict legs".
+- **Built:** a strict leg is refused through the guard at admission (row 16), so no transport
+  operation calls `ensure_evidence` and its counter still has no caller.
+- **Evidence:** `grep ensure_evidence src/forze/application/contracts/transport` finds nothing.
+- **Class:** `spec-gap`.
+- **Proposed row:** "Transport legs are refused through the guard at admission and never call
+  `ensure_evidence`; RFC 0100 row 59's counter waits for another caller. Amends RFC 0100 row
+  59."
+
+## D-1961 — A driver that builds its own context is refused under strict
+
+- **Touches:** row 4 (`ASSUMED`); row 25 (`ASSUMED`), `accepts_context`; D-1508 (Unit 89); RFC
+  0111 row 14 (`ASSUMED`).
+- **Built:**
+  - Under strict, what is probed is the context the driver was handed, so P1's
+    `accepts_context` and `anchored` facts matter only in report mode. A pool's admission still
+    needs `accepts_context` to leave its source unsettled.
+  - A driver that builds its own context gets none from forze and is refused as
+    `not_enforced`: a RabbitMQ URL with TLS query options, a GCS emulator, an injected httpx
+    transport, an HTTP client forze did not build. Nothing fills in a list the deployment set
+    otherwise.
+  - A Kafka `ssl_cafile` keeps its anchors: the context is still built from the strict policy,
+    with the file as its default, and held.
+- **Evidence:** `test_strict_key_exchange_drivers.py::TestRabbitMQ::
+  test_a_url_that_builds_its_own_context_is_refused`,
+  `TestARefusal::test_a_leg_without_a_context_forze_built`.
+- **Class:** `spec-gap`.
+- **Proposed row:** "Under strict a leg is admitted on the context its driver was handed; a
+  driver that builds its own context is refused as `not_enforced`. `accepts_context` decides only
+  report-mode probes and a pool's unsettled source. Extends row 25."
+
+## D-1962 — The aiobotocore legs join strict as refused
+
+- **Touches:** §12 P2, "aio-pika, aiokafka and aiobotocore storage and queue legs join as RFC
+  0111 P2 lands them"; RFC 0111 row 31 (`ASSUMED`); row 4 (`ASSUMED`).
+- **Built:** S3, SQS, AWS KMS and SageMaker legs are admitted with no context, since
+  aiobotocore takes none from forze, so a strict leg there is recorded `not_enforced` and refused
+  unless its target is exempt. aio-pika and aiokafka join as held legs (D-1950).
+- **Evidence:** `test_strict_key_exchange_drivers.py::TestADriverThatTakesNoContext`.
+- **Class:** `discovery`: RFC 0111 P2 landed them without a context.
+- **Proposed row:** "The aiobotocore legs are refused under strict unless exempt until aiobotocore
+  takes a context from forze (RFC 0111 row 31)."
+
+## D-1963 — A held context asks for no session ticket
+
+- **Touches:** row 6 (`ASSUMED`), "never handed a saved session"; §12 P2, "no session reuse".
+- **Built:** `hold` sets `OP_NO_TICKET`. No forze driver hands a saved session to
+  `wrap_socket`, the only way a Python client resumes, and P1 already reads a resumed handshake
+  as `not_verified`.
+- **Evidence:** `TestTheHandshake::test_a_hybrid_peer_passes_and_the_driver_runs_on_that_context`
+  asserts the option.
+- **Class:** `spec-gap`.
+- **Proposed row:** none; row 6 as written.
+
+## Self-audit findings (2026-12-10)
+
+A pass over the whole branch after the entries above. It found four defects, all fixed on the
+branch.
+
+- **A tenant client that never admitted its leg was cached on a runtime that cannot hold a group
+  list.** The pool's confirming admission ran only where `policy_for` held groups, which it
+  never does there. It now runs wherever `TransportGuard.strict_groups` names groups.
+  `TestATenantClientThatNeverAdmits` fails on the earlier condition on Python 3.14.
+- **A shared `HttpClient` following a redirect onto a service held to another list was admitted
+  on its own context.** Each inner client now judges a destination on the context it runs on
+  (D-1955); `::test_a_redirect_onto_that_service_from_the_shared_client_is_refused` fails
+  without the context check.
+- **A held context whose verification was turned off after `hold` still counted as held.**
+  `held_groups` now requires `CERT_REQUIRED` and hostname checking;
+  `::test_a_held_context_whose_verification_was_turned_off_is_refused` fails without it.
+- **An admission with no context was admitted on another context's fresh pass,** so a second
+  client on the leg, built without a context from forze, rode the first one's handshake. A fresh
+  pass now admits its own context only, and a tenant pool's confirmation of its own source;
+  `::test_a_pass_admits_no_client_without_a_context_of_its_own` fails on the earlier check.
+
+Sabotage on Python 3.15, each against the strict and driver files: dropping the `KEX_UNMET`
+refusal, `OP_NO_TICKET`, the verification check in `held_groups`, the held-list subset check, the
+fresh-pass context check, the probe's `enforced` flag, the pool's confirming admission, the
+startup runtime check, the inner-client routing, the redirect context check, or `policy_for`'s
+strict copy each fails at least one test.
+
+Patch coverage of the new source lines is 314 of 318 on Python 3.15, over the transport,
+tenancy, transport-binding, strict-driver, HTTP, RabbitMQ, Kafka, GCS, identity and inference
+unit tests. The four lines not run fall in three places:
+
+- `_probe_within`'s refusal when a thread cannot start, at interpreter shutdown;
+- report mode's return for a source already held, a line this unit moved;
+- the identity plane's non-strict return of a policy context, a line this unit re-indented.
+
+Still open: a strict admission holds the event loop for up to the probe timeout per new context
+and origin (D-1952); moving the probe off the loop needs an async admission in every driver.
+
+## Close-out: `LOCKED` rows
+
+- **RFC 0112 row 1, honored.** A strict leg passes only from a completed, verified, unresumed TLS
+  1.3 handshake on the context forze held to permitted hybrid groups (D-1951), probed before the
+  driver's first connection (D-1952), with the negotiated group judged against the permitted
+  suites by `assess`. A context not held, held to another list, or with verification turned off
+  is `not_enforced`; a leg with no context is `unobservable` or `not_enforced`.
+  `TestTheHandshake` covers a classical peer, a TLS 1.2 peer, a wrong hostname, an untrusted
+  chain, a group the peer does not accept, and a context held to another list.
+- **RFC 0112 row 2, honored.** `transport.auth` is untouched; a pass is `transport.kex` only.
+- **RFC 0100 row 37, honored.** Every non-pass strict state carries one of the closed codes,
+  `not_enforced`, `unobservable` or `not_verified`, and `assess` caps it at `unknown`.
+- **RFC 0111 rows 1 and 2, honored.** The floor's findings are decided first, unchanged;
+  `KEX_UNMET` is one more rule through the same `_decide`. Each leg is still read by its own
+  package's adapter, now from `policy_for(target)`.
+- **RFC 0099 rows 1 and 2, honored.** The record's shape is P1's: no tenant id, host or key id.
+  A tenant's source key and the identity plane's context map stay in memory.
+
+**Rows followed as written:** row 3 (capability by operation); row 6 (TLS 1.3, no saved
+session); row 9 (closed group table); row 16 (one refusal path, the guard's gate); row 18
+(a proxied leg refused unless exempt); RFC 0111 rows 6 and 9 (nothing connects before
+`admit`; a refusal names target and rules only, and a tenant's is not cached).
+
+## Close-out: drift total
+
+**Drift count: 0.** Fourteen entries, D-1950 to D-1963: four `discovery` (D-1952, D-1954,
+D-1957, D-1962) and ten `spec-gap`.

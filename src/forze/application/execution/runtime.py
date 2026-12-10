@@ -439,6 +439,9 @@ class ExecutionRuntime:
                 else None
             ),
         )
+        # Strict key exchange on a runtime that cannot hold a context to groups would refuse
+        # every strict leg it opens: refused here, once, naming the runtime.
+        transport_guard.require_kex_runtime()
         store = attrs.evolve(
             deps.store,
             plain_deps={**deps.store.plain_deps, TransportGuardDepKey: transport_guard},

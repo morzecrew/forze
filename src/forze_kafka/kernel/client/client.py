@@ -104,17 +104,17 @@ class KafkaClient(KafkaClientPort):
         async def setup() -> None:
             nonlocal opened
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            leg = transport.leg(
-                bootstrap_servers, config, target=transport_target, policy=guard.policy
-            )
-            guard.admit(leg)
+            policy = guard.policy_for(transport_target)
+            leg = transport.leg(bootstrap_servers, config, target=transport_target, policy=policy)
+            context = transport.context(config, policy)
+            guard.admit(leg, context=context)
             self.__opened = self.__leg = leg
             self.__guard, self.__ca_file = guard, guard.policy.ca_file
             opened = True
 
             self.__bootstrap = bootstrap_servers
             self.__config = config
-            self.__ssl_context = transport.context(config, guard.policy)
+            self.__ssl_context = context
 
             producer = AIOKafkaProducer(
                 bootstrap_servers=bootstrap_servers,
@@ -164,7 +164,7 @@ class KafkaClient(KafkaClientPort):
             )
             # Bound before it judges: a guard that refuses the open leg refuses each consumer too.
             self.__leg, self.__guard = leg, transport_guard
-            transport_guard.admit(leg)
+            transport_guard.admit(leg, context=self.__ssl_context)
 
     # ....................... #
 
@@ -172,7 +172,7 @@ class KafkaClient(KafkaClientPort):
         """Judge the client's leg before a consumer connects on it, as its producer's was."""
 
         if self.__leg is not None:
-            self.__guard.admit(self.__leg)
+            self.__guard.admit(self.__leg, context=self.__ssl_context)
 
     # ....................... #
 

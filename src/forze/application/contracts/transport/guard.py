@@ -1,6 +1,9 @@
 """The one decision on a leg, made where its client is created and before it connects."""
 
-from collections.abc import Hashable, Iterable
+import ssl
+from collections.abc import Hashable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast, final
 
 import attrs
@@ -10,12 +13,16 @@ from forze.base.exceptions import exc
 from forze.base.validators import require_bool_flags
 
 from ..deps import DepKey
-from .policy import TransportLeg, TransportPolicy, floor_below
+from .kex import kex_capable, runtime_version
+from .policy import TlsFloor, TransportLeg, TransportPolicy, floor_below
 
 if TYPE_CHECKING:
     from .evidence import TransportEvidence
 
 # ----------------------- #
+
+BUILDING: ContextVar[Hashable | None] = ContextVar("forze_transport_building", default=None)
+"""The pool's source for the tenant whose client is being built, if any."""
 
 TRANSPORT_REFUSED: Final[str] = "core.transport.refused"
 """Code on a refused leg, so a deployment can tell a transport refusal from any other failure."""
@@ -28,6 +35,7 @@ HOSTNAME_OFF: Final[str] = "hostname verification off"
 FLOOR_BELOW: Final[str] = "TLS floor below policy"
 UNDETERMINED: Final[str] = "transport security undetermined"
 NOT_JUDGED: Final[str] = "transport not judged"
+KEX_UNMET: Final[str] = "key exchange requirement unmet"
 
 _REPORTED: set[tuple[str, str]] = set()
 """Each ``(target, rule)`` already logged by this process, so a finding is logged once."""
@@ -117,13 +125,26 @@ class TransportGuard:
 
     # ....................... #
 
-    def admit(self, leg: TransportLeg, *, tenant: Hashable | None = None) -> None:
+    def admit(
+        self,
+        leg: TransportLeg,
+        *,
+        tenant: Hashable | None = None,
+        context: ssl.SSLContext | None = None,
+    ) -> None:
         """Return, warn, or refuse *leg*, then record its key-exchange evidence where
         :attr:`evidence` is bound.
+
+        A strict leg (see :meth:`policy_for`) is probed on *context* before this returns, within
+        the probe timeout, and refused unless that handshake meets its requirement.
 
         :param tenant: For a tenant-routed pool, an opaque key for the tenant's client, which the
             evidence keeps in memory only and the pool hands to :meth:`forget` when it drops the
             client.
+        :param context: The context the leg's driver runs its handshakes on, where forze built
+            it, from :meth:`policy_for`. A strict leg without one is refused, except a tenant
+            pool's first admission, which the tenant's client settles (see
+            :func:`building_tenant_client`).
         :raises CoreException: ``configuration``, code ``core.transport.refused``, naming the
             target and the rules and never a value, when the policy enforces, the deployment is
             production and the target is not exempt. Otherwise each finding is logged once per
@@ -132,8 +153,65 @@ class TransportGuard:
 
         self._decide(leg.target, self.findings(leg))
 
-        if self.evidence is not None:
-            self.evidence.admitted(leg, self.policy, tenant=tenant)
+        if self.evidence is not None and not self.evidence.admitted(
+            leg, self.policy, tenant=tenant, context=context, refusing=self.refuses(leg.target)
+        ):
+            self._decide(leg.target, (KEX_UNMET,))
+
+    def strict_groups(self, target: str) -> tuple[str, ...] | None:
+        """The hybrid suite ids a leg under *target* is held to, where it is strict: the crypto
+        policy enforces a transport requirement on it, and this guard refuses it. ``None``
+        anywhere else, whatever this runtime can hold.
+
+        :param target: The leg's target.
+        """
+
+        if self.evidence is None or not self.refuses(target):
+            return None
+
+        return self.evidence.strict_groups(target)
+
+    def policy_for(self, target: str) -> TransportPolicy:
+        """The policy a leg under *target* builds its driver's context from.
+
+        :attr:`policy` itself, except for a strict leg (see :meth:`strict_groups`). Its copy is
+        held to the requirement's hybrid groups and TLS 1.3, so every context it builds is too.
+
+        :param target: The leg's target.
+        :returns: The policy.
+        """
+
+        groups = self.strict_groups(target)
+
+        # A runtime that cannot hold one builds the policy's own context, which is refused.
+        if groups is None or not kex_capable():
+            return self.policy
+
+        return attrs.evolve(self.policy, min_tls=TlsFloor.TLS1_3, _kex_groups=groups)
+
+    def require_kex_runtime(self) -> None:
+        """Refuse strict key exchange on a runtime that cannot hold a context to groups.
+
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, naming the
+            runtime, where the policy enforces in production and the crypto policy enforces a
+            transport requirement, but this runtime is not Python 3.15 or later linked against
+            OpenSSL 3.5 or later.
+        """
+
+        if (
+            self.policy.enforce
+            and self.production
+            and self.evidence is not None
+            and self.evidence.enforces_transport
+            and not kex_capable()
+        ):
+            raise exc.configuration(
+                "Strict transport key exchange needs Python 3.15 or later linked against "
+                f"OpenSSL 3.5 or later; this runtime is {runtime_version()}. Run the crypto "
+                "policy in report mode, or leave the transport policy's enforce off, to boot.",
+                code=TRANSPORT_REFUSED,
+                details={"rules": [KEX_UNMET], "runtime": runtime_version()},
+            )
 
     def forget(self, owner: Hashable) -> None:
         """Drop the key-exchange evidence *owner* holds: a tenant key :meth:`admit` was given, or
@@ -238,3 +316,21 @@ def transport_guard_of(deps: _Deps) -> TransportGuard:
         return cast(TransportGuard, deps.provide(TransportGuardDepKey))
 
     return DEFAULT_TRANSPORT_GUARD
+
+
+@contextmanager
+def building_tenant_client(source: Hashable) -> Iterator[None]:
+    """While a tenant pool builds the client of *source*, that client's own admission of the
+    leg settles the pool's source: under a strict requirement it carries the context the
+    client's handshakes run on, which the pool's admission could not.
+
+    :param source: The key the pool admitted the tenant's leg with.
+    """
+
+    token = BUILDING.set(source)
+
+    try:
+        yield
+
+    finally:
+        BUILDING.reset(token)

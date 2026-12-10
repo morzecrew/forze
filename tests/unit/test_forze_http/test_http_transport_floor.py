@@ -323,7 +323,7 @@ def test_a_policy_context_starts_from_httpx_s_own_default(monkeypatch: pytest.Mo
     original = httpx.create_ssl_context
     monkeypatch.setattr(httpx, "create_ssl_context", lambda: built.append(1) or original())
 
-    policy_verify(TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_3)))
+    policy_verify(TransportPolicy(min_tls=TlsFloor.TLS1_3))
 
     assert built == [1]
 
@@ -603,7 +603,7 @@ class TestStaticServices:
 
     async def test_a_service_declared_again_is_judged_once_when_the_client_opens(self) -> None:
         guard = MagicMock(spec=TransportGuard)
-        guard.policy = TransportPolicy()
+        guard.policy = guard.policy_for.return_value = TransportPolicy()
         client = HttpClient()
         client.admit_service("https://ledger.example", target="http_service:ledger")
         client.admit_service("https://ledger.example", target="http_service:ledger")

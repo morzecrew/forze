@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`TransportPolicy.client_context(groups=...)` holds a context to hybrid groups** from a closed table (`HYBRID_GROUPS`), with a TLS 1.3 floor; it raises `configuration` on a runtime that cannot (`kex_capable()`). `InMemoryCryptoEvidenceLedger.crypto_evidence()` returns its live records, which the inventory exports.
 
+- **Strict key exchange: a leg is admitted only on a passing handshake held to hybrid groups.** Where the guard refuses and an enforcing crypto policy's `transport` requirement selects a target, its client runs on a context held to those groups, TLS 1.3, probed first; else `KEX_UNMET`. Needs Python 3.15, OpenSSL 3.5.
+
 - **`forze crypto inventory --deps MODULE:ATTR [--specs ...] [--retention FILE] --json` prints a composition's crypto:** each reporting component and sealed surface with its purpose, suite, evidence level and policy findings. It reads the frozen registry only, and never prints a secret or key id.
 
 - **`CRYPTO_METRIC_LABELS` closes the label keys a crypto metric may carry:** `purpose`, `suite`, `provider_namespace`, `operation`, `outcome` and `plane`, each emitted as `forze.crypto.<key>`. The keyring counters keep `forze.keyring` and `forze.crypto.path`.
@@ -137,6 +139,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`PostgresClient.carry_local_settings` sets each value once per transaction:** carrying a value it already set there sends no `set_config`. A value carried inside a savepoint is set again after the savepoint ends.
 
 - **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory, with `forze_identity.spec_contributions()` for identity routes (`second_factors=True` or `webauthn=True` for second-factor or passkey ones).
+
+- **An enforcing transport policy beside an enforcing `transport` crypto requirement now runs strict key exchange in production.** **Breaking:** such a runtime refuses to start without Python 3.15 and OpenSSL 3.5, and refuses unheld legs; run the crypto policy as `.reporting()` to keep report mode.
 
 ### Deprecated
 

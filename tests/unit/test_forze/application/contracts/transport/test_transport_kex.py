@@ -816,9 +816,9 @@ class TestTheProbe:
         release = threading.Event()
         original = evidence_module.probe_handshake
 
-        def held(*args: Any) -> Any:
+        def held(*args: Any, **kwargs: Any) -> Any:
             release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             leg = _leg(host="localhost", port=peer.port)
@@ -839,9 +839,9 @@ class TestTheProbe:
         release = threading.Event()
         original = evidence_module.probe_handshake
 
-        def held(*args: Any) -> Any:
+        def held(*args: Any, **kwargs: Any) -> Any:
             release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             leg = _leg(host="localhost", port=peer.port)
@@ -864,9 +864,9 @@ class TestTheProbe:
         release = threading.Event()
         original = evidence_module.probe_handshake
 
-        def held(*args: Any) -> Any:
+        def held(*args: Any, **kwargs: Any) -> Any:
             release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             leg = _leg(host="localhost", port=peer.port)
@@ -894,13 +894,13 @@ class TestTheProbe:
         calls: list[object] = []
         original = evidence_module.probe_handshake
 
-        def counted(*args: Any) -> Any:
+        def counted(*args: Any, **kwargs: Any) -> Any:
             calls.append(args)
 
             if len(calls) > 1:
                 release.wait(5)
 
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             leg = _leg(host="localhost", port=peer.port)
@@ -923,9 +923,9 @@ class TestTheProbe:
         gates: dict[str, threading.Event] = {}
         original = evidence_module.probe_handshake
 
-        def gated(*args: Any) -> Any:
+        def gated(*args: Any, **kwargs: Any) -> Any:
             gates[threading.current_thread().name].wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             legs = [_leg(host="localhost", port=peer.port) for _ in range(2)]

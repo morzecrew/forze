@@ -54,7 +54,8 @@ class RoutedKafkaClient(DsnRoutedTenantClientBase[KafkaClient], KafkaClientPort)
     )
 
     def transport_leg(self, creds: str) -> TransportLeg:
-        policy = (self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy
+        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
+        policy = guard.policy_for(self.leg_target)
 
         return transport.leg(creds, self.connection_config, target=self.leg_target, policy=policy)
 

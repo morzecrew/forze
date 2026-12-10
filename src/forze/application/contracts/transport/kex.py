@@ -10,6 +10,7 @@ from datetime import datetime
 from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal, final
+from weakref import WeakKeyDictionary
 
 import attrs
 
@@ -37,7 +38,40 @@ DEFAULT_PROBE_GROUPS: Final[tuple[str, ...]] = ("x25519mlkem768",)
 
 _GROUPS_CODE: Final = "transport_policy_declaration"
 
+_HELD: WeakKeyDictionary[ssl.SSLContext, tuple[str, ...]] = WeakKeyDictionary()
+"""Each context forze held to hybrid groups, with their suite ids: read from the context a
+handshake ran on, never from a configured string."""
+
 # ....................... #
+
+
+def hold(context: ssl.SSLContext, suites: Iterable[str]) -> None:
+    """Hold *context* to *suites*' groups, TLS 1.3 only, with no session ticket, and remember
+    that it is.
+
+    :raises CoreException: As :func:`openssl_groups`.
+    """
+
+    suites = tuple(suites)
+    context.set_groups(openssl_groups(suites))  # type: ignore[attr-defined, unused-ignore]
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    # A client resumes only a session handed to it; it asks for no ticket either.
+    context.options |= ssl.OP_NO_TICKET
+    _HELD[context] = suites
+
+
+def held_groups(context: object) -> tuple[str, ...] | None:
+    """The suite ids *context* was held to by :func:`hold`, while it still verifies the peer's
+    chain and hostname; ``None`` for any other."""
+
+    if not isinstance(context, ssl.SSLContext):
+        return None
+
+    # A held context whose verification was turned off since vouches for nothing.
+    if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+        return None
+
+    return _HELD.get(context)
 
 
 def openssl_groups(suites: Iterable[str]) -> str:
@@ -140,13 +174,17 @@ class KexObservation:
     """``proxied`` or ``local_gateway`` where the leg's bytes take a hop forze cannot see past."""
 
 
-def handshake_observation(tls: ssl.SSLObject | ssl.SSLSocket, *, at: datetime) -> KexObservation:
-    """What a completed handshake shows, on a leg whose own handshakes forze does not hold to
-    a group list: always ``not_enforced``, so it never passes. The group it names still counts
-    against a requirement's permitted suites, so a classical one fails there.
+def handshake_observation(
+    tls: ssl.SSLObject | ssl.SSLSocket, *, at: datetime, enforced: bool = False
+) -> KexObservation:
+    """What a completed handshake shows. On a leg whose own handshakes forze does not hold to
+    a group list it is always ``not_enforced``, so it never passes; the group it names still
+    counts against a requirement's permitted suites, so a classical one fails there.
 
     :param tls: The connection, after its handshake.
     :param at: When it completed.
+    :param enforced: Whether the handshake ran on the leg's own context, held to permitted
+        hybrid groups only: only then can it back a pass.
     """
 
     group = getattr(tls, "group", None)
@@ -172,6 +210,6 @@ def handshake_observation(tls: ssl.SSLObject | ssl.SSLSocket, *, at: datetime) -
     return KexObservation(
         verification="passed",
         negotiated=negotiated,
-        limitations=frozenset({"not_enforced"}),
+        limitations=frozenset() if enforced else frozenset({"not_enforced"}),
         observed_at=at,
     )

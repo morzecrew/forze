@@ -237,9 +237,9 @@ owner = "forze"
 [[site]]
 path = "src/forze/application/contracts/transport/policy.py"
 function = "TransportPolicy.client_context"
-primitives = ["ssl.CERT_REQUIRED", "ssl.TLSVersion.TLSv1_3", "ssl.create_default_context"]
+primitives = ["ssl.CERT_REQUIRED", "ssl.create_default_context"]
 purpose = "transport"
-algorithm = "ssl.create_default_context(cafile=ca_file), else the driver's own default context (the system store unless given), then only tightened: CERT_REQUIRED, check_hostname, minimum_version raised to the policy floor; given hybrid groups, set_groups() to them alone and a TLS 1.3 minimum"
+algorithm = "ssl.create_default_context(cafile=ca_file), else the driver's own default context (the system store unless given), then only tightened: CERT_REQUIRED, check_hostname, minimum_version raised to the policy floor; given hybrid groups, or a strict leg's copy of the policy carrying them, held to them by kex.hold"
 strength = "TLS 1.2 minimum by default, 1.3 under min_tls=TLS1_3 or a group list; certificate and hostname verification; a group list holds the key exchange to X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024"
 protocol_fixed = false
 owner = "forze"
@@ -252,6 +252,27 @@ primitives = ["ssl.SSLObject"]
 purpose = "transport"
 algorithm = "SSLObject.group exists (Python 3.15 and later)"
 strength = "n/a: decides whether a negotiated group can be read"
+protocol_fixed = false
+owner = "forze"
+
+[[site]]
+path = "src/forze/application/contracts/transport/kex.py"
+function = "hold"
+primitives = ["ssl.OP_NO_TICKET", "ssl.TLSVersion.TLSv1_3"]
+purpose = "transport"
+algorithm = "set_groups() to the hybrid suites' OpenSSL groups alone, a TLS 1.3 minimum, OP_NO_TICKET, and the context remembered in a weak map with its suite ids"
+strength = "holds the key exchange to X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024; TLS 1.3 only; no session ticket asked for"
+protocol_fixed = false
+owner = "forze"
+note = "A handshake on a held context is the only one that can make a leg's key exchange pass; the weak map is read from the context a handshake ran on, never from configuration."
+
+[[site]]
+path = "src/forze/application/contracts/transport/kex.py"
+function = "held_groups"
+primitives = ["ssl.CERT_REQUIRED", "ssl.SSLContext"]
+purpose = "transport"
+algorithm = "looks up the suite ids hold() set on a context, by identity, while the context still requires a verified chain and hostname"
+strength = "n/a: decides whether a handshake ran on a context held to a group list"
 protocol_fixed = false
 owner = "forze"
 
