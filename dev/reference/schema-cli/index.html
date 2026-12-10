@@ -7363,7 +7363,11 @@ no warning for it. A retired column's note still prints.</p>
 <td>A note with the <code>DROP COLUMN</code> commented</td>
 </tr>
 <tr>
-<td>A column or index neither declared nor retired</td>
+<td>A unique index over part of a declared unique key or the primary key</td>
+<td>A refusal naming both key lists, the <code>DROP INDEX</code> or <code>DROP CONSTRAINT</code> commented</td>
+</tr>
+<tr>
+<td>Any other column or index neither declared nor retired</td>
 <td>Nothing</td>
 </tr>
 </tbody>
@@ -7389,6 +7393,17 @@ unique index on a nullable key, on which two rows without a key collide, partial
 unless its predicate keeps those rows out with <code>&lt;key&gt; IS NOT NULL</code> for every nullable key. Each refusal carries the
 <code>DROP CONSTRAINT</code> or <code>DROP INDEX</code> commented, unless a foreign key depends on the index, when
 it says to drop that key first. The diff still prints forze's own index when it is missing.</p>
+<p>A unique index over only some of a declared unique key's columns, or the primary key's, refuses
+rows that differ only in the others, which forze writes. It is most likely what an earlier,
+narrower key left behind, so the diff refuses it on every table, a framework document table
+included, and leaves it in place, as it may be yours. Its columns are compared as a set, so
+<code>(role_id, principal_id)</code> is part of <code>(principal_id, role_id, scope_tenant_id)</code>, and how either
+index compares nulls makes no difference. It is not reported when its predicate names a
+column it leaves out, since the predicate may hold that column to one value, nor when another
+declared key's columns are all in it and that key refuses whatever it refuses. A partial key
+does not, and neither does a key that lets two rows holding a null through, beside an index
+that is <code>NULLS NOT DISTINCT</code>.
+An expression key is not a declared column, so an index with one is never reported.</p>
 <p>Keys and predicates are compared after normalizing: casts on literals and whitespace dropped,
 keywords and bare names case-insensitive, <code>AND</code> and <code>OR</code> compared as a tree. A cast on a
 column is kept, since it can change the value, and so is a cast on a literal whose type

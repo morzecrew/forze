@@ -7451,7 +7451,8 @@ would miss. <code>NULLS NOT DISTINCT</code> counts <code>NULL</code> (every tena
 and the index in one migration, after refusing to run over duplicate rows, which the
 check-then-insert assign could leave behind. Drop a <code>UNIQUE (principal_id, role_id)</code>
 constraint in the same migration, or a role held in every tenant can never also be
-bound in one:</p>
+bound in one. <code>forze schema diff --specs</code> refuses one still in place, with its drop
+commented, and startup warns about it:</p>
 <div class="highlight"><span class="filename">Migration: scope_tenant_id</span><pre><span></span><code><span class="k">DO</span><span class="w"> </span><span class="err">$$</span><span class="w"> </span><span class="k">BEGIN</span>
 <span class="w">  </span><span class="k">IF</span><span class="w"> </span><span class="k">EXISTS</span><span class="w"> </span><span class="p">(</span><span class="k">SELECT</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">app</span><span class="p">.</span><span class="n">authz_principal_role_bindings</span>
 <span class="w">             </span><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">principal_id</span><span class="p">,</span><span class="w"> </span><span class="n">role_id</span><span class="w"> </span><span class="k">HAVING</span><span class="w"> </span><span class="k">count</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">1</span><span class="p">)</span><span class="w"> </span><span class="k">THEN</span>

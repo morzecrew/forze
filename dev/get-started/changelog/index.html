@@ -12264,6 +12264,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><code>CryptoDepsModule(plaintext=PlaintextAcceptance(...))</code> decides what every encrypting decoder does with a value that is not ciphertext.</strong> <code>"tolerate"</code> (the default) passes and counts it; <code>"reject"</code> raises <code>core.crypto.plaintext_rejected</code> unless a dated <code>LegacyPlaintext</code> allowance names the source, such as <code>outbox:orders</code>. Caches and snapshots treat a refusal as a miss, consumers as poison; a lapsed allowance is a startup finding. Adds <code>forze.crypto.legacy_reads</code> and <code>forze.crypto.plaintext_rejected</code>, labelled by plane, and <code>plaintext:*</code> evidence. Temporal payloads and Inngest events are not governed yet.</p>
 </li>
 <li>
+<p><strong>A unique index over part of a declared unique key is reported, on framework tables too.</strong> <code>forze schema diff</code> refuses it with its drop commented and exits 11, and startup validation warns, naming the index and the key: it refuses rows the key allows.</p>
+</li>
+<li>
 <p><strong><code>FASTAPI_LOGGER_NAMES</code> lists every <code>fastapi.*</code> logger <code>forze_fastapi</code> logs under.</strong> Pass it to <code>bootstrap_logging(logger_names=...)</code> so those streams get forze's rendering and scrubbing without copying the names by hand.</p>
 </li>
 </ul>
@@ -12328,15 +12331,24 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>A provider registered in built <code>Deps</code> adds its startup steps and checks.</strong> <code>build_runtime(deps=...)</code> collects each registered provider that implements <code>LifecycleContributor</code>, as it collects deps modules, where built <code>Deps</code> used to add none. An object that is both a module and its own provider counts once.</p>
 </li>
+<li>
+<p><strong><code>PostgresClient.carry_local_settings</code> sets each value once per transaction:</strong> carrying a value it already set there sends no <code>set_config</code>. A value carried inside a savepoint is set again after the savepoint ends.</p>
+</li>
 </ul>
 <h3 id="deprecated">Deprecated<a class="headerlink" href="#deprecated" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>An <code>Aead</code> outside the suite catalogue is deprecated.</strong> A keyring or <code>EnvelopeCipher</code> built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code>.</li>
-<li><strong>A crypto policy whose <code>read</code> set leaves out a keyring's own suites is deprecated.</strong> A keyring or <code>EnvelopeCipher</code> still opens them and logs a warning naming them; a later release refuses it at wiring. List them in the policy's <code>read</code> suites.</li>
+<li>
+<p><strong>An <code>Aead</code> outside the suite catalogue is deprecated.</strong> A keyring or <code>EnvelopeCipher</code> built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code>.</p>
+</li>
+<li>
+<p><strong>A crypto policy whose <code>read</code> set leaves out a keyring's own suites is deprecated.</strong> A keyring or <code>EnvelopeCipher</code> still opens them and logs a warning naming them; a later release refuses it at wiring. List them in the policy's <code>read</code> suites.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Logs keep a crypto finding's target whole.</strong> Text in the lowercase shape <code>crypto:&lt;requirement&gt;:&lt;component&gt;[:&lt;route&gt;]</code> is no longer masked where a requirement, component or route follows a word such as <code>token</code> or <code>api_key</code>; the text around it is scrubbed as before.</li>
+<li>
+<p><strong>Logs keep a crypto finding's target whole.</strong> Text in the lowercase shape <code>crypto:&lt;requirement&gt;:&lt;component&gt;[:&lt;route&gt;]</code> is no longer masked where a requirement, component or route follows a word such as <code>token</code> or <code>api_key</code>; the text around it is scrubbed as before.</p>
+</li>
 <li>
 <p><strong>A keyring's remembered key lookups follow the directory.</strong> It reads the current key again before refusing an envelope's key id, and a slow lookup never replaces one that started later, so a cached or late answer does not undo a rotation or repoint.</p>
 </li>
@@ -12375,6 +12387,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>Analytics ingest of a row of another model is sealed under <code>reject_plaintext</code>,</strong> instead of refused as plaintext before it is sealed.</p>
+</li>
+<li>
+<p><strong>mypy accepts the string-collection fields of the <code>forze_fastapi</code> middlewares,</strong> through <code>app.add_middleware</code> or the constructor, on <code>InvocationMetadataMiddleware</code>, <code>SecurityContextMiddleware</code>, <code>EdgeGuardMiddleware</code>, <code>SecureHeaders</code> and <code>CookieCsrf</code>, where it refused every argument.</p>
 </li>
 <li>
 <p><strong>A failed tick of a <code>periodic_lifecycle_step</code> loop is logged at ERROR, not CRITICAL;</strong> the loop runs the next tick as before.</p>

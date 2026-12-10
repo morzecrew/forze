@@ -7224,7 +7224,10 @@ keys.</p>
 <li>a column made <code>NOT NULL</code> that forze writes <code>NULL</code> to;</li>
 <li>a primary key on other columns than the adapter's <code>ON CONFLICT</code> needs;</li>
 <li>an index with a retired shape's keys that might be your own, because it is unique,
-  backs a constraint, or has another predicate.</li>
+  backs a constraint, or has another predicate;</li>
+<li>a unique index over only some of a declared unique key's columns, such as one an
+  earlier, narrower key left behind: it refuses rows the key allows, and its drop is
+  commented.</li>
 </ul>
 <p>Columns and indexes forze does not declare are never touched.</p>
 </li>

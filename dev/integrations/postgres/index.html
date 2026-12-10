@@ -7465,7 +7465,8 @@ cannot serve its adapter:</p>
 <p>It warns about everything else: an optional column (and an index over it) or a recommended
 index missing, a column that refuses a value with an error rather than changing it (a
 length-limited text column such as <code>varchar(36)</code>, or a <code>numeric</code> with fewer integer digits),
-or an index forze has retired. A unique index
+an index forze has retired, or a unique index over only some of a declared unique key's
+columns, which refuses rows that key allows. A unique index
 matches in any column order, since <code>ON CONFLICT</code> reads only its set of columns. A relation on a per-tenant resolver is
 skipped with a warning. <code>owned_relations(pg_deps, specs=registry)</code> also binds the tables of
 framework-owned document specs, for <code>forze schema</code>; the step leaves those to document schema

@@ -7848,8 +7848,16 @@ periods and takes every other overlapping pair.</p>
    the in-memory store accepts writes the database refuses. An index counts as declared only
    when it is the one that keeps a guarantee, so a partial index beside an unfiltered
    declaration is still reported. A spec the framework owns, such as a <code>forze_identity</code> one,
-   is not reported at all, even for an index you added yourself, because the application
-   cannot declare anything on it.</p>
+   is otherwise not reported, even for an index you added yourself, because the application
+   cannot declare anything on it. One index is reported for every spec: a unique index over
+   only some of a declared unique key's columns. The key is a <code>UniqueTogether</code> or a unique
+   <code>required_indexes</code> entry, led by <code>tenant_id</code> on a tenant-aware route, or the route's
+   <code>conflict_target</code> exactly as configured, with no <code>tenant_id</code> added on any route. It
+   refuses rows that differ only in the other columns, which the key allows, so the
+   warning names the index and the key and says to drop it. It is not reported when its
+   predicate names a column it leaves out, which the predicate may hold to one value, nor when
+   another declared key's columns are all in it and that key refuses whatever it refuses: not a
+   filtered key, and not one that skips nulls beside an index that is <code>NULLS NOT DISTINCT</code>.</p>
 </li>
 <li><strong>Enforcement</strong>, at write time, by the store. A violating write raises <code>conflict</code>, from every
    backend and from the in-memory store alike — including across two concurrent transactions,
