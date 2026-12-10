@@ -17,12 +17,18 @@ import structlog.testing
 from forze.application.contracts.deps import frame_for
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentQueryDepKey
 from forze.application.contracts.inventory import (
+    SpecRegistry,
     SpecSource,
     inventory_route_guard,
     reconcile_specs,
 )
-from forze.application.execution import Deps, build_runtime
+from forze.application.execution import Deps, DepsRegistry, build_runtime
 from forze.base.exceptions import CoreException, ExceptionKind
+from forze_identity.authn.execution.deps.module import AuthnDepsModule
+from forze_identity.authn.services import TotpConfig
+from forze_identity.authn.services.webauthn import WebAuthnConfig
+from forze_identity.authz.application.specs import policy_principal_spec
+from forze_identity.authz.execution.deps.module import AuthzDepsModule
 from forze_identity.inventory import (
     AUTHN_SPECS,
     AUTHZ_DECISION_SPECS,
@@ -30,15 +36,20 @@ from forze_identity.inventory import (
     DELEGATION_SPECS,
     GRANT_RESOLUTION_SPECS,
     PASSWORD_LIFECYCLE_SPECS,
+    SECOND_FACTOR_SPECS,
     TENANCY_SPECS,
     TENANT_RESOLUTION_SPECS,
+    WEBAUTHN_SPECS,
     identity_document_names,
     spec_contributions,
 )
+from forze_identity.tenancy.execution.deps.module import TenancyDepsModule
 
 pytestmark = pytest.mark.unit
 
 _ALL_NAMES = {str(s.name) for s in (*AUTHN_SPECS, *AUTHZ_SPECS, *TENANCY_SPECS)}
+_TOTP = TotpConfig(issuer="F", acknowledge_no_lockout=True)
+_WEBAUTHN = WebAuthnConfig(rp_id="localhost", rp_name="Dev", origins={"http://localhost:8000"})
 
 
 def _names(specs: tuple[Any, ...]) -> set[str]:
@@ -429,3 +440,99 @@ class TestReconciliationWithAPartialPlane:
             guard(DocumentQueryDepKey.name, "authz_policy_principals")
 
         assert ei.value.kind is ExceptionKind.CONFIGURATION
+
+
+# ....................... #
+# What each deps module names for startup validation
+
+
+def _catalogued(module: Any) -> set[str]:
+    return {entry.name for entry in module.framework_specs().freeze().entries}
+
+
+class TestTheModulesNameWhatTheirFactoriesResolve:
+    """Each deps module names the documents its factories resolve, so a backend validates
+    their tables with no application registry. Pinned by running the factories, as the
+    groups above are."""
+
+    def test_authz(self) -> None:
+        from forze.application.contracts.authz import AuthzSpec
+        from forze_identity.authz.execution.deps import deps
+
+        ctx = _RecordingCtx()
+        shared = MagicMock()
+        spec = AuthzSpec(name="z")
+
+        for factory in (
+            deps.ConfigurablePrincipalRegistry(),
+            deps.ConfigurableRoleAssignment(shared=shared),
+            deps.ConfigurableGrantQuery(shared=shared),
+            deps.ConfigurableDelegationQuery(),
+            deps.ConfigurableDelegationGrant(),
+            deps.ConfigurableAuthzDecision(shared=shared),
+            deps.ConfigurableAuthzScope(shared=shared),
+        ):
+            factory(ctx, spec)  # type: ignore[arg-type]
+
+        assert ctx.resolved <= _catalogued(AuthzDepsModule())
+        assert _catalogued(AuthzDepsModule()) == _names(AUTHZ_SPECS)
+
+    def test_tenancy(self) -> None:
+        from forze_identity.tenancy.execution.deps.deps import (
+            ConfigurableTenantManagement,
+            ConfigurableTenantResolver,
+        )
+
+        ctx = _RecordingCtx()
+        ConfigurableTenantResolver(verify_tenant_active=True)(ctx)  # type: ignore[arg-type]
+        ConfigurableTenantManagement()(ctx)  # type: ignore[arg-type]
+
+        assert ctx.resolved <= _catalogued(TenancyDepsModule())
+        assert _catalogued(TenancyDepsModule()) == _names(TENANCY_SPECS)
+
+    def test_authn_names_what_password_lifecycle_and_its_gate_resolve(self) -> None:
+        # The factories' reads are pinned to the group by test_password_lifecycle_group.
+        assert _names(PASSWORD_LIFECYCLE_SPECS) <= _catalogued(AuthnDepsModule())
+        assert _catalogued(AuthnDepsModule()) == _names(AUTHN_SPECS) | {"authz_policy_principals"}
+
+    def test_authn_leaves_the_policy_principal_out_when_its_gate_admits_everyone(self) -> None:
+        assert _catalogued(AuthnDepsModule(eligibility="allow_all")) == _names(AUTHN_SPECS)
+
+    @pytest.mark.parametrize(
+        ("wiring", "adds"),
+        [
+            ({"recovery_codes": {"r"}}, SECOND_FACTOR_SPECS),
+            (
+                {"totp": {"r"}, "totp_config": _TOTP},
+                SECOND_FACTOR_SPECS,
+            ),
+            ({"webauthn": {"r"}, "webauthn_config": _WEBAUTHN}, WEBAUTHN_SPECS),
+            (
+                {"authn": {"r": frozenset({"webauthn"})}, "webauthn_config": _WEBAUTHN},
+                WEBAUTHN_SPECS,
+            ),
+            (
+                {"principal_deactivation": {"r"}, "authz_route": "z"},
+                # A deactivation writes the policy principal, even under allow-all.
+                (*SECOND_FACTOR_SPECS, *WEBAUTHN_SPECS, policy_principal_spec),
+            ),
+        ],
+        ids=["recovery-codes", "totp", "passkeys", "passkey-login", "deactivation"],
+    )
+    def test_authn_names_the_groups_its_routes_wire(
+        self, wiring: dict[str, Any], adds: tuple[Any, ...]
+    ) -> None:
+        assert _catalogued(AuthnDepsModule(eligibility="allow_all", **wiring)) == _names(
+            (*AUTHN_SPECS, *adds)
+        )
+
+    def test_their_names_fold_with_each_other_and_with_the_helper(self) -> None:
+        modules = (AuthnDepsModule(), AuthzDepsModule(), TenancyDepsModule())
+        frozen = DepsRegistry.from_modules(*modules).freeze()
+        # As an application that also merges the helper would catalogue them.
+        merged = SpecRegistry().merge(
+            spec_contributions(), *(module.framework_specs() for module in modules)
+        )
+
+        assert {entry.name for entry in frozen.framework_specs.entries} == _ALL_NAMES
+        assert merged.freeze().entries == spec_contributions().freeze().entries

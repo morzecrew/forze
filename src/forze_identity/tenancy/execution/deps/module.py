@@ -6,6 +6,7 @@ from typing import final
 import attrs
 
 from forze.application.contracts.deps import Deps, DepsModule
+from forze.application.contracts.inventory import SpecRegistry
 from forze.application.contracts.tenancy import (
     TenantManagementDepKey,
     TenantProvisionerPort,
@@ -100,6 +101,17 @@ class TenancyDepsModule(DepsModule):
                 "to keep them.",
                 code="tenancy_detach_roles_unset",
             )
+
+    # ....................... #
+
+    def framework_specs(self) -> SpecRegistry:
+        """The tenancy plane's documents, catalogued as
+        :func:`~forze_identity.spec_contributions` catalogues them, for startup validation."""
+
+        # The inventory imports every plane package, and each imports this module.
+        from forze_identity.inventory import spec_contributions
+
+        return spec_contributions(planes=["tenancy"])
 
     # ....................... #
 

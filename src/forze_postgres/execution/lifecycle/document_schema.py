@@ -1,7 +1,7 @@
 """Lifecycle wiring for Postgres document schema validation."""
 
 from collections.abc import Iterable, Sequence
-from typing import Final, final
+from typing import Final, NoReturn, final
 
 import attrs
 
@@ -10,6 +10,7 @@ from forze.application.contracts.document import DocumentSpec
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane, SpecSource
 from forze.application.execution.context import ExecutionContext
+from forze.application.execution.lifecycle import FrozenLifecyclePlan
 from forze.base.exceptions import exc
 
 from ...kernel.catalog.owned.documents import framework_columns_since
@@ -136,15 +137,72 @@ def postgres_document_schema_specs(
             )
 
     if uncatalogued:
-        raise exc.configuration(
-            f"Postgres binds document route(s) {uncatalogued} that the spec registry does not "
-            "catalogue, so their schema cannot be validated. Register their DocumentSpec, or "
-            "pass the routes in exclude= to leave them unvalidated.",
-            code="postgres_schema_spec_uncatalogued",
-            details={"routes": uncatalogued},
+        _refuse_uncatalogued(
+            uncatalogued,
+            "Register their DocumentSpec, or pass the routes in exclude= to leave them "
+            "unvalidated.",
         )
 
     return tuple(specs)
+
+
+def _refuse_uncatalogued(routes: list[str], remedy: str) -> NoReturn:
+    raise exc.configuration(
+        f"Postgres binds document route(s) {routes} that the spec registry does not "
+        f"catalogue, so their schema cannot be validated. {remedy}",
+        code="postgres_schema_spec_uncatalogued",
+        details={"routes": routes},
+    )
+
+
+def _bound_routes(deps: PostgresDepsModule) -> frozenset[str]:
+    return frozenset(
+        str(name) for mapping in (deps.ro_documents, deps.rw_documents) for name in mapping or {}
+    )
+
+
+def uncatalogued_document_routes(
+    registry: FrozenSpecRegistry, deps: PostgresDepsModule
+) -> tuple[str, ...]:
+    """The document routes *deps* binds that *registry* has no document spec for, sorted."""
+
+    missing: list[str] = []
+
+    for route in _bound_routes(deps):
+        entry = registry.find(SpecPlane.DOCUMENT, route)
+
+        if entry is None or not isinstance(entry.spec, DocumentSpec):
+            missing.append(route)
+
+    return tuple(sorted(missing))
+
+
+def refuse_uncatalogued_application_routes(
+    registry: FrozenSpecRegistry, deps: PostgresDepsModule, plan: FrozenLifecyclePlan
+) -> None:
+    """Refuse each route *deps* binds that a :class:`PostgresDocumentSchemaValidationHook` in
+    *plan* records as uncatalogued and *registry* does not catalogue as ``FRAMEWORK``.
+
+    The lifecycle module records the routes its registry omits instead of refusing them, since
+    it cannot see the framework catalogue; the default framework step covers the
+    framework-owned ones, and any other is the application's to catalogue.
+
+    :raises CoreException: ``configuration``, code ``postgres_schema_spec_uncatalogued``.
+    """
+
+    recorded = {
+        route
+        for step in plan.graph.steps.values()
+        if isinstance(step.startup, PostgresDocumentSchemaValidationHook)
+        for route in step.startup.uncatalogued
+    }
+
+    if routes := sorted(
+        (recorded & _bound_routes(deps)) - framework_document_routes(registry, deps)
+    ):
+        _refuse_uncatalogued(
+            routes, "Register their DocumentSpec in the registry PostgresLifecycleModule is given."
+        )
 
 
 def framework_document_routes(
@@ -179,10 +237,7 @@ def framework_document_schema_step(
     if not framework:
         return None
 
-    bound = {
-        str(name) for mapping in (deps.ro_documents, deps.rw_documents) for name in mapping or {}
-    }
-    specs = postgres_document_schema_specs(registry, deps, exclude=bound - framework)
+    specs = postgres_document_schema_specs(registry, deps, exclude=_bound_routes(deps) - framework)
 
     if not specs:
         return None
@@ -201,6 +256,11 @@ class PostgresDocumentSchemaValidationHook(LifecycleHook):
     """Startup hook that validates document relations against Pydantic models."""
 
     specs: Sequence[PostgresDocumentSchemaSpec]
+
+    uncatalogued: tuple[str, ...] = ()
+    """Bound routes the registry this hook was built from omits, left out of :attr:`specs`. A
+    record, read by :class:`~forze_postgres.PostgresDepsModule`: it covers the framework-owned
+    ones with its default step and refuses any other when the runtime is built."""
 
     # ....................... #
 
@@ -247,6 +307,7 @@ def postgres_document_schema_validation_lifecycle_step(
     name: str = "postgres_document_schema_validate",
     *,
     specs: Sequence[PostgresDocumentSchemaSpec],
+    uncatalogued: Iterable[str] = (),
 ) -> LifecycleStep:
     """Build a lifecycle step that validates document read/write/history columns.
 
@@ -263,12 +324,16 @@ def postgres_document_schema_validation_lifecycle_step(
     :param specs: One spec per document to validate — every bound document from
         :func:`postgres_document_schema_specs`, or hand-built with
         :func:`postgres_document_schema_spec_for_binding`.
+    :param uncatalogued: Bound routes left out of *specs* because the registry omits them,
+        recorded on the hook (see :attr:`PostgresDocumentSchemaValidationHook.uncatalogued`).
     :returns: Lifecycle step with startup hook only.
     """
 
     return LifecycleStep(
         id=name,
-        startup=PostgresDocumentSchemaValidationHook(specs=tuple(specs)),
+        startup=PostgresDocumentSchemaValidationHook(
+            specs=tuple(specs), uncatalogued=tuple(sorted(uncatalogued))
+        ),
         requires=(POSTGRES_CLIENT_CAPABILITY,),
         after=(POSTGRES_MIGRATIONS_CAPABILITY,),
         covers=frozenset(postgres_document_target(spec.name) for spec in specs),

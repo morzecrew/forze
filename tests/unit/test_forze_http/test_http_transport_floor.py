@@ -633,7 +633,7 @@ class TestStaticServices:
     def test_a_module_without_a_static_service_adds_no_step(self) -> None:
         module = HttpDepsModule(client=HttpClient())
 
-        assert module.lifecycle_steps(None, MagicMock()) == ()
+        assert module.lifecycle_steps(None, MagicMock(), MagicMock()) == ()
 
 
 class TestRoutedTenants:

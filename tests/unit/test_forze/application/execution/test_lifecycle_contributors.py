@@ -16,7 +16,8 @@ from pydantic import BaseModel
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleStep
-from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
+from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry, SpecSource
+from forze.application.contracts.storage import StorageSpec
 from forze.application.execution import (
     POSTURE_REFUSED,
     Deps,
@@ -54,20 +55,29 @@ class _Contributor:
     steps: tuple[LifecycleStep, ...] = ()
     seen: list[FrozenSpecRegistry | None] = attrs.field(factory=list, eq=False)
     plans: list[FrozenLifecyclePlan] = attrs.field(factory=list, eq=False)
+    catalogues: list[FrozenSpecRegistry] = attrs.field(factory=list, eq=False)
 
     def __call__(self) -> Deps:
         return Deps()
 
     def lifecycle_steps(
-        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: FrozenLifecyclePlan,
+        framework: FrozenSpecRegistry,
     ) -> Iterable[LifecycleStep]:
         self.seen.append(specs)
         self.plans.append(plan)
+        self.catalogues.append(framework)
         return self.steps
 
     def startup_expectations(
-        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: FrozenLifecyclePlan,
+        framework: FrozenSpecRegistry,
     ) -> Iterable[WiringFinding]:
+        self.catalogues.append(framework)
         covered = {target for step in plan.graph.steps.values() for target in step.covers}
 
         return tuple(
@@ -86,6 +96,16 @@ class _RegistersItself(_Contributor):
 
 
 _CHECKS = DepKey[object]("test.checks")
+
+
+class _NamesForzeSpecs:
+    """A deps module naming one framework spec, registering nothing."""
+
+    def __call__(self) -> Deps:
+        return Deps()
+
+    def framework_specs(self) -> SpecRegistry:
+        return SpecRegistry().register(StorageSpec(name="trail"), source=SpecSource.FRAMEWORK)
 
 
 def _step(step_id: str, **kwargs: Any) -> LifecycleStep:
@@ -136,6 +156,20 @@ class TestContributedSteps:
         assert contributor.seen == [registry]
         # Given the plan as passed, which the contributed step then joins.
         assert [list(plan.graph.steps) for plan in contributor.plans] == [["pool"]]
+
+    @pytest.mark.parametrize("specs", [None, SpecRegistry().freeze()], ids=["none", "registry"])
+    def test_each_contributor_receives_the_framework_specs_beside_the_registry(
+        self, specs: FrozenSpecRegistry | None
+    ) -> None:
+        first, second = _Contributor(), _Contributor()
+
+        runtime = build_runtime((first, second, _NamesForzeSpecs()), specs=specs)
+
+        catalogue = runtime.deps.framework_specs
+        assert [entry.name for entry in catalogue.entries] == ["trail"]
+        assert first.seen == second.seen == [specs]
+        # Each method, once per contributor.
+        assert first.catalogues == second.catalogues == [catalogue, catalogue]
 
     async def test_startup_runs_the_contributed_step(self) -> None:
         ran: list[str] = []

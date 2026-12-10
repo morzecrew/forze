@@ -18,21 +18,28 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from pydantic import BaseModel
 
-from forze.application.execution import Deps
+from forze.application.contracts.execution import LifecycleStep
+from forze.application.execution import Deps, ExecutionRuntime, ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
 from forze_identity import spec_contributions
 from forze_identity.authn.application.constants import AuthnResourceName
 from forze_identity.authn.application.specs import password_account_spec
+from forze_identity.authn.execution.deps.module import AuthnDepsModule
 from forze_identity.authz.application.constants import AuthzResourceName
+from forze_identity.authz.execution.deps.module import AuthzDepsModule
+from forze_identity.inventory import AUTHN_SPECS, AUTHZ_SPECS
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import PostgresDocumentConfig
 from forze_postgres.execution.deps.keys import PostgresIntrospectorDepKey
 from forze_postgres.execution.lifecycle import (
+    POSTGRES_CLIENT_CAPABILITY,
     PostgresDocumentSchemaValidationHook,
     postgres_document_schema_spec_for_binding,
     postgres_document_schema_specs,
 )
+from forze_postgres.execution.lifecycle.document_schema import FRAMEWORK_DOCUMENT_SCHEMA_STEP
 from forze_postgres.kernel.catalog.introspect import PostgresIntrospector
 from forze_postgres.kernel.client.client import PostgresClient
 from tests.support.execution_context import context_from_deps
@@ -61,6 +68,14 @@ _ROUTES = {
     "authz_policy_principals": AuthzResourceName.POLICY_PRINCIPALS,
     "authz_principal_role_bindings": AuthzResourceName.PRINCIPAL_ROLE_BINDINGS,
 }
+
+
+class _Settings(BaseModel):
+    env: str = "prod"
+
+
+# Production, so an unchecked route would refuse the boot rather than warn.
+_PRODUCTION = ProductionPosture(settings=_Settings(), environment="env")
 
 
 def _config(schema: str, table: str) -> PostgresDocumentConfig:
@@ -122,6 +137,65 @@ async def test_the_documented_identity_ddl_validates_without_warnings(
     log.warning.assert_called_once()
     assert "UniqueTogether(fields=('username',))" in (
         log.warning.call_args.args[0] % log.warning.call_args.args[1:]
+    )
+
+
+async def test_a_boot_checks_the_identity_tables_without_an_application_registry(
+    pg_client: PostgresClient,
+) -> None:
+    ddl = "\n".join(
+        block
+        for block in _SQL.findall(_RECIPE.read_text(encoding="utf-8"))
+        if "CREATE TABLE" in block
+    )
+    schema = f"identity_boot_{uuid4().hex[:12]}"
+    await pg_client.execute(f"CREATE SCHEMA {schema};")
+
+    for statement in _TABLE.sub(rf"{schema}.\1", ddl).split(";"):
+        if statement.strip():
+            await pg_client.execute(statement)
+
+    # The tables the two modules name with no routes wired: authn's plane and authz's.
+    bound = {
+        table: route
+        for table, route in _ROUTES.items()
+        if route in {str(spec.name) for spec in (*AUTHN_SPECS, *AUTHZ_SPECS)}
+    }
+    pool = LifecycleStep(id="pool", provides=(POSTGRES_CLIENT_CAPABILITY,))
+
+    def boot() -> ExecutionRuntime:
+        deps = PostgresDepsModule(
+            client=pg_client,
+            rw_documents={route: _config(schema, table) for table, route in bound.items()},
+        )
+
+        return build_runtime(
+            (deps, AuthnDepsModule(), AuthzDepsModule()),
+            lifecycle_steps=pool,
+            posture=_PRODUCTION,
+        )
+
+    runtime = boot()
+
+    assert runtime.spec_registry is None
+    assert runtime.lifecycle.graph.steps[FRAMEWORK_DOCUMENT_SCHEMA_STEP].covers == {
+        f"postgres_document:{route}" for route in bound.values()
+    }
+
+    async with runtime.scope():
+        pass
+
+    await pg_client.execute(
+        f"ALTER TABLE {schema}.authz_principal_role_bindings DROP COLUMN scope_tenant_id;"
+    )
+
+    with pytest.raises(CoreException) as caught:
+        async with boot().scope():
+            pass
+
+    assert (
+        f"({schema}.authz_principal_role_bindings): missing columns ['scope_tenant_id']. "
+        "scope_tenant_id was added in forze 0.25.0" in caught.value.summary
     )
 
 
