@@ -66,15 +66,12 @@ def _catalogued_suite(aead: Aead, *, chunked: bool) -> SuiteId | None:
 
 def _read_table(
     dispatch: "SuiteDispatch",
-) -> tuple[Mapping[str, Aead], Mapping[str, Aead]] | None:
+) -> tuple[Mapping[str, Aead], Mapping[str, Aead]]:
     """The AEAD that opens each suite *dispatch* may read, keyed by the v1 label that names the
-    suite, for whole values and for chunked streams; ``None`` for an AEAD outside the catalogue.
+    suite, for whole values and for chunked streams.
 
     Keyed by what a header carries, so a read finds its AEAD in one lookup; every key is a row of
     the closed v1 table, so a label outside it finds nothing."""
-
-    if _catalogued_suite(dispatch.aead, chunked=False) is None:
-        return None
 
     own = dispatch.aead.algorithm
     policy = dispatch.policy
@@ -113,9 +110,8 @@ class SuiteDispatch:
     out the AEAD's own suites is warned about when the reader is built, since a later release
     refuses it at wiring.
 
-    An AEAD whose label the table does not know keeps the single-AEAD path it always had: it
-    opens values that carry its own label and nothing else, reports no suite, and is warned about
-    when the reader is built, since a later release refuses it at wiring.
+    :raises CoreException: ``configuration`` ``core.crypto.aead_uncatalogued`` for an AEAD whose
+        label the table does not know, since no suite names its construction.
     """
 
     aead: Aead
@@ -125,22 +121,18 @@ class SuiteDispatch:
     """The policy whose read set decides which other framework suites open beside the AEAD's
     own; ``None`` reads the AEAD's own only."""
 
-    _table: tuple[Mapping[str, Aead], Mapping[str, Aead]] | None = attrs.field(
+    _table: tuple[Mapping[str, Aead], Mapping[str, Aead]] = attrs.field(
         init=False,
         repr=False,
         eq=False,
         default=attrs.Factory(_read_table, takes_self=True),
     )
-    """Each readable suite's AEAD, whole-value then chunked, compiled once; ``None`` for an AEAD
-    outside the catalogue."""
+    """Each readable suite's AEAD, whole-value then chunked, compiled once."""
 
     whole_labels: frozenset[str] = attrs.field(
         init=False,
         eq=False,
-        default=attrs.Factory(
-            lambda self: frozenset(self._table[0] if self._table else (self.aead.algorithm,)),
-            takes_self=True,
-        ),
+        default=attrs.Factory(lambda self: frozenset(self._table[0]), takes_self=True),
     )
     """The header labels of the whole-value suites this reader opens: a label outside it makes
     :meth:`aead_for` raise, so a hot path may test membership and call it only then."""
@@ -148,14 +140,13 @@ class SuiteDispatch:
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
-        if self._table is None:
-            logger.warning(
-                "AEAD %s is outside the suite catalogue, so it keeps a single-AEAD read path and "
-                "reports no suite; a later release refuses it at wiring. Wire AesGcmAead or "
-                "ChaCha20Poly1305Aead, or propose the construction upstream",
-                type(self.aead).__qualname__,
+        if _catalogued_suite(self.aead, chunked=False) is None:
+            raise exc.configuration(
+                f"AEAD {type(self.aead).__qualname__} is outside the suite catalogue, so no "
+                "suite names its construction. Wire AesGcmAead or ChaCha20Poly1305Aead, or "
+                "propose the construction upstream",
+                code="core.crypto.aead_uncatalogued",
             )
-            return
 
         if self.policy is None:
             return
@@ -183,19 +174,10 @@ class SuiteDispatch:
         :raises CoreException: ``validation``: ``core.crypto.unknown_suite`` for a label
             outside the v1 table; ``core.crypto.policy_denied`` for a suite the policy does not
             let the reader read; ``core.crypto.algorithm_mismatch`` for another AEAD's suite
-            when there is no policy, and for any label but its own under an AEAD outside the
-            catalogue.
+            when there is no policy.
         """
 
-        table = self._table
-
-        if table is None:
-            if alg != self.aead.algorithm:
-                raise _algorithm_mismatch(alg, self.aead.algorithm)
-
-            return self.aead
-
-        opener = table[chunked].get(alg)
+        opener = self._table[chunked].get(alg)
 
         if opener is not None:
             return opener

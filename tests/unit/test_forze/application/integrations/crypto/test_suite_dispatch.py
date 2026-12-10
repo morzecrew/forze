@@ -34,7 +34,7 @@ from forze.application.execution import CryptoDepsModule, DepsRegistry
 from forze.application.integrations.crypto import EncryptingModelCodec, Keyring
 from forze.application.integrations.search import SearchResultSnapshot
 from forze.base.crypto import Aead, pack_envelope, unpack_envelope
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.serialization import default_model_codec
 from forze.testing.context import context_from_modules
 from forze_mock import MockKeyManagement
@@ -532,31 +532,26 @@ class TestTheCodecAndTheSnapshot:
 
 
 class TestAnUncataloguedAead:
-    async def test_keeps_its_single_aead_path(self, warnings: MagicMock) -> None:
-        kms = MockKeyManagement()
-        ring = _ring(_UncataloguedAead(), kms, policy=_READS_BOTH)
-        sealed = await ring.encrypt(b"v", tenant=None)
-
-        assert await ring.decrypt(sealed) == b"v"
-
-        other = await _ring(AesGcmAead(), kms).encrypt(b"aes", tenant=None)
-
+    @pytest.mark.parametrize("reader", ["keyring", "envelope_cipher"])
+    @pytest.mark.parametrize("policy", [None, _READS_BOTH], ids=["no_policy", "policy"])
+    def test_is_refused_when_a_reader_is_built_naming_the_class_and_the_fix(
+        self, reader: str, policy: CryptoPolicy | None
+    ) -> None:
         with pytest.raises(CoreException) as refused:
-            await ring.decrypt(other)  # a policy widens no read for it
+            if reader == "keyring":
+                _ring(_UncataloguedAead(), policy=policy)
+            else:
+                EnvelopeCipher(kms=MockKeyManagement(), aead=_UncataloguedAead(), policy=policy)
 
-        assert _code(refused) == "core.crypto.algorithm_mismatch"
+        assert refused.value.kind is ExceptionKind.CONFIGURATION
+        assert _code(refused) == "core.crypto.aead_uncatalogued"
+        assert "_UncataloguedAead" in str(refused.value)
+        assert "Wire AesGcmAead or ChaCha20Poly1305Aead" in str(refused.value)
+        assert "propose the construction upstream" in str(refused.value)
 
-    def test_is_warned_about_once_per_reader_built(self, warnings: MagicMock) -> None:
-        _ring(_UncataloguedAead())
-        EnvelopeCipher(kms=MockKeyManagement(), aead=_UncataloguedAead())
-
-        assert [c.args[1] for c in warnings.warning.call_args_list] == [
-            "_UncataloguedAead",
-            "_UncataloguedAead",
-        ]
-        assert "later release refuses it" in warnings.warning.call_args_list[0].args[0]
-
-    def test_a_framework_aead_is_not_warned_about(self, warnings: MagicMock) -> None:
+    def test_a_framework_aead_or_one_carrying_a_framework_label_is_not_refused(
+        self, warnings: MagicMock
+    ) -> None:
         _ring(AesGcmAead())
         _ring(_OpenLog(ChaCha20Poly1305Aead(), []))
         EnvelopeCipher(kms=MockKeyManagement(), aead=ChaCha20Poly1305Aead())
@@ -612,9 +607,7 @@ class TestTheCryptoModule:
         assert bare.deps.provide(KeyringDepKey).policy is None
 
     @pytest.mark.parametrize("shape", ["modules", "deps", "modules_then_deps", "deps_then_modules"])
-    def test_an_uncatalogued_aead_reads_and_warns_the_same_however_it_is_wired(
-        self, shape: str, warnings: MagicMock
-    ) -> None:
+    def test_refuses_an_uncatalogued_aead_however_it_is_wired(self, shape: str) -> None:
         kms = MockKeyManagement()
         module = CryptoDepsModule(
             kms=kms,
@@ -628,22 +621,18 @@ class TestTheCryptoModule:
                 {DepKey[object]("app.cipher"): EnvelopeCipher(kms=kms, aead=AesGcmAead())}
             )
 
-        registry = {
-            "modules": lambda: DepsRegistry.from_modules(module, extra),
-            "deps": lambda: DepsRegistry.from_deps(module(), extra()),
-            "modules_then_deps": lambda: DepsRegistry.from_modules(module).with_deps(extra()),
-            "deps_then_modules": lambda: DepsRegistry.from_deps(module()).with_modules(extra),
-        }[shape]()
-        assessment = registry.freeze().crypto_assessment
+        wire = {
+            "modules": lambda: DepsRegistry.from_modules(module, extra).freeze(),
+            "deps": lambda: DepsRegistry.from_deps(module(), extra()).freeze(),
+            "modules_then_deps": lambda: (
+                DepsRegistry.from_modules(module).with_deps(extra()).freeze()
+            ),
+            "deps_then_modules": lambda: (
+                DepsRegistry.from_deps(module()).with_modules(extra).freeze()
+            ),
+        }[shape]
 
-        assert assessment is not None
-        assert sorted(
-            (r.component, r.configured_suite, tuple(sorted(r.limitations)))
-            for r in assessment.evidence
-            if r.component.startswith(("crypto.keyring", "crypto.envelope"))
-        ) == [
-            ("crypto.envelope/fzev1", "fzev1/aes-256-gcm", ()),
-            ("crypto.keyring/fzec1", None, ("unobservable",)),
-            ("crypto.keyring/fzev1", None, ("unobservable",)),
-        ]
-        assert [c.args[1] for c in warnings.warning.call_args_list] == ["_UncataloguedAead"]
+        with pytest.raises(CoreException) as refused:
+            wire()
+
+        assert _code(refused) == "core.crypto.aead_uncatalogued"

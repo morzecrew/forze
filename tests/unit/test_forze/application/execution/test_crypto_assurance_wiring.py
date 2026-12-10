@@ -107,18 +107,6 @@ class _DataKeySizes(_SilentBackend):
         )
 
 
-class _UncataloguedAead:
-    """An application's own AEAD, whose label the catalogue does not know."""
-
-    algorithm = "AES-256-GCM-SIV"
-
-    def seal(self, *, key: bytes, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
-        raise AssertionError("not called")
-
-    def open(self, *, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
-        raise AssertionError("not called")
-
-
 class _Refusing:
     def __getattr__(self, name: str) -> Any:
         raise AssertionError(f"evidence must not call the client ({name})")
@@ -286,17 +274,23 @@ class TestTheFreezeCollectsEvidence:
         keyring = Keyring(
             kms=kms, aead=AesGcmAead(), directory=StaticKeyDirectory(KeyRef(key_id=KEY_ID))
         )
-        storage = CryptoRequirement(id="storage", purpose=CryptoPurpose.AEAD_STORAGE)
+        storage = CryptoRequirement(
+            id="storage",
+            purpose=CryptoPurpose.AEAD_STORAGE,
+            permitted_suites=frozenset(
+                {SuiteId("fzev1/aes-256-gcm"), SuiteId("fzec1/aes-256-gcm")}
+            ),
+        )
         deps = Deps.plain(
             {
                 KeyringDepKey: keyring,
-                DepKey[object]("app.cipher"): EnvelopeCipher(kms=kms, aead=_UncataloguedAead()),
+                DepKey[object]("app.cipher"): EnvelopeCipher(kms=kms, aead=ChaCha20Poly1305Aead()),
                 CryptoPolicyDepKey: _enforcing(storage),
             }
         )
 
         assert [f.render() for f in DepsRegistry.from_deps(deps).freeze().posture_findings] == [
-            "crypto:storage:crypto.envelope/fzev1: unknown: unobservable under crypto policy app/1"
+            "crypto:storage:crypto.envelope/fzev1: fail: suite_not_permitted under crypto policy app/1"
         ]
 
     @pytest.mark.parametrize("holder", ["keyring", "envelope_cipher"])
