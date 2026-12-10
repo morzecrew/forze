@@ -23077,7 +23077,7 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 
 **Drift count: 2.** Three entries, D-1600 (`discovery`), D-1601 and D-1602 (`drift`).
 
-# Unit 94 · RFC 0109 P3 — token signatures report evidence, and the policy's suites gate the access token (#PR)
+# Unit 94 · RFC 0109 P3 — token signatures report evidence, and the policy's suites gate the access token (#1164)
 
 Branch `feature/rfc0109-p3`, from `main` at `8a4ba0b2c`. This is §12's P3, one PR, built
 against RFC 0100 P1 and P2 and RFC 0108 P1 as shipped:
