@@ -13,12 +13,14 @@ from forze.application.contracts.tenancy import require_tenant_id
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD, TransportLeg
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.validators import require_bool_flags
 
-from .client import INSECURE_EMULATOR_FINDING, BigQueryClient
+from .. import transport
+from .client import INSECURE_EMULATOR_FINDING, BigQueryClient, emulator_root
 from .port import BigQueryClientPort
 from .routing_credentials import (
     BigQueryRoutingCredentials,
@@ -79,6 +81,16 @@ class RoutedBigQueryClient(
     def credential_fingerprint(self, creds: BaseModel) -> str:
         return routing_fingerprint(cast(BigQueryRoutingCredentials, creds))
 
+    def transport_leg(self, creds: BaseModel) -> TransportLeg:
+        # The tenant's client logs the insecure emulator when it is built.
+        api_root, _ = emulator_root(allow_insecure=self.allow_insecure_emulator, warn=False)
+
+        return transport.leg(
+            api_root,
+            target=self.leg_target,
+            policy=(self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy,
+        )
+
     async def initialize_client(
         self,
         tenant_id: UUID,
@@ -97,6 +109,8 @@ class RoutedBigQueryClient(
                 service_file=credential_path.path,
                 service_file_owned=credential_path.owned,
                 config=self.client_config,
+                transport_guard=self.transport_guard,
+                transport_target=self.leg_target,
             )
 
         except BaseException:

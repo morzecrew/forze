@@ -3,6 +3,7 @@ from .bootstrap import (
     ExporterChoice,
     bootstrap_telemetry,
     millisecond_histogram_views,
+    otlp_endpoints,
 )
 from .constants import (
     FORZE_METER_NAME,
@@ -17,6 +18,7 @@ __all__ = [
     "TelemetryHandle",
     "bootstrap_telemetry",
     "millisecond_histogram_views",
+    "otlp_endpoints",
     "ExporterChoice",
     "FORZE_METER_NAME",
     "FORZE_VERSION_ATTRIBUTE",

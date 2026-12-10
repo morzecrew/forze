@@ -12,6 +12,7 @@ instruments that should have used it.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from typing import TYPE_CHECKING, Literal
@@ -41,6 +42,13 @@ ExporterChoice = Literal["otlp", "console", "none"]
 
 FORZE_VERSION_ATTRIBUTE = "forze.version"
 """Resource attribute carrying the framework's own version, always populated."""
+
+_OTLP_DEFAULT_ENDPOINT = "http://localhost:4318"
+"""Where the OTLP http/protobuf exporter sends when no variable names an endpoint."""
+
+_OTLP_EXPORTS: dict[str, tuple[object, str]] = {}
+"""Per signal, the provider a bootstrap published with an OTLP exporter on it, and the endpoint
+that exporter read when it was built."""
 
 _OBSERVABILITY_EXTRA_HINT = (
     "install the 'observability' extra (pip install 'forze[observability]') or pass "
@@ -210,6 +218,11 @@ def bootstrap_telemetry(
     if meter_provider is not None:
         _publish_meter_provider(meter_provider)
 
+    if exporter == "otlp":
+        for signal, provider in (("traces", tracer_provider), ("metrics", meter_provider)):
+            if provider is not None:
+                _OTLP_EXPORTS[signal] = (provider, _otlp_endpoint(signal))
+
     return TelemetryHandle(
         tracer_provider=tracer_provider,
         meter_provider=meter_provider,
@@ -362,6 +375,43 @@ def _publish_meter_provider(provider: MeterProvider) -> None:
     from opentelemetry import metrics
 
     metrics.set_meter_provider(provider)
+
+
+# ....................... #
+
+
+def otlp_endpoints() -> dict[str, str]:
+    """Where each OTLP exporter :func:`bootstrap_telemetry` installed sends, by signal.
+
+    A signal is present while the provider the bootstrap published for it is still the
+    process's. Its endpoint is what the exporter read when it was built:
+    ``OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT``, else ``OTEL_EXPORTER_OTLP_ENDPOINT``, else
+    ``http://localhost:4318``. Only its scheme, host and port say where the exports go.
+
+    :returns: ``traces`` and ``metrics`` mapped to their endpoints.
+    """
+
+    if not _OTLP_EXPORTS:
+        return {}
+
+    from opentelemetry import metrics, trace
+
+    installed = {"traces": trace.get_tracer_provider(), "metrics": metrics.get_meter_provider()}
+
+    return {
+        signal: endpoint
+        for signal, (provider, endpoint) in _OTLP_EXPORTS.items()
+        if installed[signal] is provider
+    }
+
+
+def _otlp_endpoint(signal: str) -> str:
+    # As the http/protobuf exporter resolves it; the path it appends is not read.
+    return (
+        os.environ.get(f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT")
+        or os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+        or _OTLP_DEFAULT_ENDPOINT
+    )
 
 
 # ....................... #

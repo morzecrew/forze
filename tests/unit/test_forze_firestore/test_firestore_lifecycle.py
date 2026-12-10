@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps, LifecyclePlan
 from forze.application.execution.lifecycle.builtin import routed_client_lifecycle_step
 from forze_firestore.execution.deps import FirestoreClientDepKey
@@ -29,6 +30,8 @@ async def test_firestore_startup_hook_initializes_client() -> None:
         project_id="my-project",
         database="(default)",
         lazy_transaction=True,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_firestore:firestore_lifecycle",
     )
 
 

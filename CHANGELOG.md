@@ -65,6 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **GCS and the Socket.IO Redis backplane meet the transport floor.** A GCS client runs on an HTTP session built on the policy's context where the policy asks for one. The backplane is judged each time it connects; the realtime gateway step binds the runtime's guard, so a refused backplane stops the boot.
 
+- **Meilisearch, ClickHouse, Neo4j, BigQuery and Firestore legs meet the transport floor.** Clients and tenant clients are judged before they connect. A policy `ca_file` or TLS 1.3 floor builds the context Meilisearch, a verifying Neo4j URI and BigQuery run on; ClickHouse takes only the `ca_file`, Firestore neither.
+
+- **DuckDB legs meet the transport floor.** Clients judge their extension repository, object stores and `http(s)` sources; tenant clients their catalog, IdP, vended store and DuckLake metadata. `duckdb_lifecycle_step(install_extensions=False)` skips the plaintext default repository; routed clients gain `transport_legs`.
+
+- **Temporal, Inngest and sandbox container legs meet the transport floor.** Temporal clients are judged from `tls`; Inngest's two APIs at startup (`InngestClient.initialize`) or before a first send; each container run's daemon from `docker_host`. None takes a policy context, so a TLS 1.3 floor is a finding.
+
+- **OTLP exporters meet the transport floor.** The runtime judges each exporter `bootstrap_telemetry` installed, from `OTEL_EXPORTER_OTLP_*`, when it is built, under `forze:OTLPSpanExporter` and `forze:OTLPMetricExporter`; `otlp_endpoints()` reports where they send.
+
 - **Each transport leg reports its key-exchange group, in report mode.** With a posture and `CryptoDepsModule(required_crypto=...)`, the runtime records one `transport` record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new `HttpClient` connection reports its group. Other legs read `unknown`. Nothing is refused.
 
 - **`TransportPolicy.client_context(groups=...)` holds a context to hybrid groups** from a closed table (`HYBRID_GROUPS`), with a TLS 1.3 floor; it raises `configuration` on a runtime that cannot (`kex_capable()`). `InMemoryCryptoEvidenceLedger.crypto_evidence()` returns its live records, which the inventory exports.

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps, LifecyclePlan
 from forze.application.execution.lifecycle.builtin import routed_client_lifecycle_step
 from forze_meilisearch.execution.deps.keys import MeilisearchClientDepKey
@@ -35,6 +36,8 @@ async def test_meilisearch_startup_hook_initializes_client() -> None:
         "http://localhost:7700",
         SecretStr("masterKey"),
         config=config,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_meilisearch:meilisearch_lifecycle",
     )
 
 
@@ -74,7 +77,9 @@ class _MockRoutedMeilisearch:
 async def test_routed_client_lifecycle_step_invokes_client() -> None:
     client = _MockRoutedMeilisearch()
     ctx = context_from_deps(Deps.plain({MeilisearchClientDepKey: client}))
-    plan = LifecyclePlan.from_steps(routed_client_lifecycle_step("routed_meilisearch_lifecycle", client=client))
+    plan = LifecyclePlan.from_steps(
+        routed_client_lifecycle_step("routed_meilisearch_lifecycle", client=client)
+    )
     frozen = plan.freeze()
 
     await frozen.startup(ctx)

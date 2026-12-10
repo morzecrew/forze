@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps, LifecyclePlan
 from forze.application.execution.lifecycle.builtin import routed_client_lifecycle_step
 from forze_clickhouse.execution.deps import ClickHouseClientDepKey
@@ -26,7 +27,11 @@ async def test_clickhouse_startup_hook_initializes_client() -> None:
 
     await hook(ctx)
 
-    client.initialize.assert_awaited_once_with(connection)
+    client.initialize.assert_awaited_once_with(
+        connection,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_clickhouse:clickhouse_lifecycle",
+    )
 
 
 @pytest.mark.asyncio
@@ -66,7 +71,9 @@ class _MockRoutedClickHouse:
 async def test_routed_client_lifecycle_step_invokes_client() -> None:
     client = _MockRoutedClickHouse()
     ctx = context_from_deps(Deps.plain({ClickHouseClientDepKey: client}))
-    plan = LifecyclePlan.from_steps(routed_client_lifecycle_step("routed_clickhouse_lifecycle", client=client))
+    plan = LifecyclePlan.from_steps(
+        routed_client_lifecycle_step("routed_clickhouse_lifecycle", client=client)
+    )
     frozen = plan.freeze()
 
     await frozen.startup(ctx)

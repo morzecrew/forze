@@ -28,10 +28,16 @@ from clickhouse_connect.driver.query import (  # type: ignore[import-untyped]
 )
 from pydantic import BaseModel
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.application.execution.resilience.read_retry import retry_read
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import ClickHouseClientPort
@@ -62,6 +68,8 @@ class ClickHouseClient(ClickHouseClientPort):
     __client: AsyncClient | None = attrs.field(default=None, init=False)
     __config: ClickHouseConfig | None = attrs.field(default=None, init=False)
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
     # ....................... #
 
     def query_timeout_limit(self) -> timedelta | None:
@@ -69,12 +77,39 @@ class ClickHouseClient(ClickHouseClientPort):
 
     # ....................... #
 
-    async def initialize(self, config: ClickHouseConfig) -> None:
-        """Open an async client from *config*."""
+    async def initialize(
+        self,
+        config: ClickHouseConfig,
+        *,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_clickhouse:ClickHouseClient",
+    ) -> None:
+        """Open an async client from *config*, once; later calls open nothing.
+
+        The leg is admitted before anything connects. Where the policy names a CA file, a
+        ``secure`` client trusts it beside the system's anchors.
+
+        :param config: Connection settings.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
+        """
 
         async with self.__init_lock:
             if self.__client is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+
                 return
+
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            leg = transport.leg(config, target=transport_target)
+            guard.admit(leg)
+            self.__leg = leg
 
             self.__config = config
             timeout_sec = int(config.timeout.total_seconds())
@@ -86,6 +121,7 @@ class ClickHouseClient(ClickHouseClientPort):
                 password=config.password.get_secret_value(),
                 database=config.database,
                 secure=config.secure,
+                ca_cert=transport.ca_cert(config, guard.policy),
                 connect_timeout=timeout_sec,
                 send_receive_timeout=read_timeout_sec,
                 connector_limit=config.connector_limit,

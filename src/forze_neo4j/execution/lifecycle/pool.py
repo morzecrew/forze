@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution.context import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -33,11 +34,20 @@ class Neo4jStartupHook(LifecycleHook):
     config: Neo4jConfig = attrs.field(factory=Neo4jConfig, repr=False)
     """Driver pool/timeout configuration."""
 
+    step_id: str = "neo4j_lifecycle"
+    """The step's id; the leg is judged under ``forze_neo4j:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         client = cast(Neo4jClient, ctx.deps.provide(Neo4jClientDepKey))
-        await client.initialize(self.uri, auth=self.auth, config=self.config)
+        await client.initialize(
+            self.uri,
+            auth=self.auth,
+            config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_neo4j:{self.step_id}",
+        )
 
 
 # ....................... #
@@ -65,6 +75,6 @@ def neo4j_lifecycle_step(
 
     return LifecycleStep(
         id=name,
-        startup=Neo4jStartupHook(uri=uri, auth=auth, config=config),
+        startup=Neo4jStartupHook(uri=uri, auth=auth, config=config, step_id=name),
         shutdown=Neo4jShutdownHook(),
     )

@@ -13,10 +13,12 @@ from forze.application.contracts.secrets import (
     SecretsPort,
     resolve_structured,
 )
+from forze.application.contracts.transport import TransportLeg, transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import ClientShutdownHook
 from forze.base.exceptions import exc
 
+from ...kernel import transport
 from ...kernel.client import DuckDbClient, DuckDbConfig
 from ...kernel.credentials import ObjectStoreCredentials
 from ...kernel.sources import DuckDbSource, compile_source, source_extensions
@@ -44,17 +46,17 @@ def _merge_extensions(*groups: Sequence[str]) -> tuple[str, ...]:
 # ....................... #
 
 
-async def _resolve_secret_statements(
+async def _resolve_payloads(
     ctx: ExecutionContext,
     object_stores: Sequence[ObjectStoreCredentials],
-) -> tuple[str, ...]:
-    """Compile each object-store credential to a ``CREATE SECRET`` statement.
+) -> tuple[BaseModel, ...]:
+    """Resolve each object-store credential's payload.
 
     Credentials carrying a ``secret_ref`` are resolved through the wired
     :class:`SecretsPort`; the port is only required when at least one credential needs it.
     """
 
-    statements: list[str] = []
+    payloads: list[BaseModel] = []
     secrets_port: SecretsPort | None = None
 
     for store in object_stores:
@@ -79,9 +81,9 @@ async def _resolve_secret_statements(
 
             payload = inline
 
-        statements.append(store.render(payload))
+        payloads.append(payload)
 
-    return tuple(statements)
+    return tuple(payloads)
 
 
 # ....................... #
@@ -107,6 +109,10 @@ class DuckDbStartupHook(LifecycleHook):
     extensions: Sequence[str] = _DEFAULT_EXTENSIONS
     """Extensions to ``INSTALL`` + ``LOAD`` (merged with those required by sources/credentials)."""
 
+    install_extensions: bool = True
+    """``False`` loads the extensions without installing them, for an image that ships them:
+    no download, so no extension repository leg."""
+
     secrets: Sequence[str] = attrs.field(factory=tuple, repr=False)
     """Raw ``CREATE SECRET ...`` statements (escape hatch alongside ``object_stores``)."""
 
@@ -123,10 +129,18 @@ class DuckDbStartupHook(LifecycleHook):
     bootstrap_sql: Sequence[str] = attrs.field(factory=tuple)
     """Additional raw statements run after extensions, secrets, and sources."""
 
+    step_id: str = "duckdb_lifecycle"
+    """The step's id; the legs are judged under ``forze_duckdb:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         client = cast(DuckDbClient, ctx.deps.provide(DuckDbClientDepKey))
+
+        target = f"forze_duckdb:{self.step_id}"
+        raw_sources = [s for s in (self.sources or {}).values() if isinstance(s, str)]
+        settings = transport.httpfs(None, (*self.secrets, *raw_sources, *self.bootstrap_sql))
+        legs: list[TransportLeg] = []
 
         derived_exts: list[str] = []
         compiled_sources: dict[str, str] | None = None
@@ -138,12 +152,17 @@ class DuckDbStartupHook(LifecycleHook):
                 compiled_sources[name] = compile_source(source)
                 derived_exts.extend(source_extensions(source))
 
+                if leg := transport.source_leg(source, target=target, settings=settings):
+                    legs.append(leg)
+
         secret_statements = list(self.secrets)
 
         if self.object_stores:
-            secret_statements.extend(await _resolve_secret_statements(ctx, self.object_stores))
+            payloads = await _resolve_payloads(ctx, self.object_stores)
 
-            for store in self.object_stores:
+            for store, payload in zip(self.object_stores, payloads, strict=True):
+                secret_statements.append(store.render(payload))
+                legs.append(transport.store_leg(payload, target=target, settings=settings))
                 derived_exts.extend(store.required_extensions())
 
         extensions = _merge_extensions(self.extensions, derived_exts)
@@ -152,9 +171,13 @@ class DuckDbStartupHook(LifecycleHook):
             self.database,
             config=self.config,
             extensions=extensions,
+            install_extensions=self.install_extensions,
             secrets=tuple(secret_statements),
             sources=compiled_sources,
             bootstrap_sql=self.bootstrap_sql,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=target,
+            transport_legs=tuple(legs),
         )
 
 
@@ -178,6 +201,7 @@ def duckdb_lifecycle_step(
     database: str = ":memory:",
     config: DuckDbConfig | None = None,
     extensions: Sequence[str] = _DEFAULT_EXTENSIONS,
+    install_extensions: bool = True,
     secrets: Sequence[str] = (),
     object_stores: Sequence[ObjectStoreCredentials] = (),
     sources: Mapping[str, str | DuckDbSource] | None = None,
@@ -191,10 +215,12 @@ def duckdb_lifecycle_step(
             database=database,
             config=config,
             extensions=extensions,
+            install_extensions=install_extensions,
             secrets=secrets,
             object_stores=object_stores,
             sources=sources,
             bootstrap_sql=bootstrap_sql,
+            step_id=name,
         ),
         shutdown=DuckDbShutdownHook(),
     )

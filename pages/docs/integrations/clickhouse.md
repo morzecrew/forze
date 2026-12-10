@@ -72,6 +72,7 @@ lifecycle = LifecyclePlan.from_steps(
   `{field:Type}` params bound from the params model. Read SQL isn't rewritten.
 - The lifecycle step takes `connection=ClickHouseConfig(...)` (host, port,
   credentials, database).
+- **Transport floor.** Each client and tenant client is judged from `secure` before it connects; [ClickHouse](../running-in-prod/transport-security.md#clickhouse) lists what passes.
 - For stable deep pagination, set `cursor_column` on the query config (keyset)
   instead of offset cursors.
 - Each query is bounded by its `timeout` (60 s unless set), sent as
