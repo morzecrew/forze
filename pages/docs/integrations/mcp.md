@@ -188,6 +188,27 @@ The FastAPI lifespan holds the scope, so do not also give the server
 `forze_mcp.runtime_lifespan`. The order of startup, shutdown and the `SIGTERM` drain is in
 [FastAPI → Run a mounted app's lifespan](fastapi.md#run-a-mounted-apps-lifespan).
 
+## Refuse plaintext requests
+
+Wrap the server's HTTP app in FastAPI's `InboundTransportGuard` (the `fastapi` extra) to refuse
+a request that did not arrive over TLS, in production under an enforcing transport floor, and to
+cap the bearer it carries:
+
+```python
+from forze_fastapi.middlewares import Gateway, InboundTransportGuard, TrustedProxies
+
+app = InboundTransportGuard(
+    server.http_app(path="/"),
+    termination=Gateway(trusted=TrustedProxies.parse(["10.0.0.0/8"])),
+    ctx_dep=runtime.get_context,
+)
+```
+
+It behaves as on a FastAPI app; [FastAPI → Refuse requests that did not arrive over
+TLS](fastapi.md#refuse-requests-that-did-not-arrive-over-tls) has the rules. The server's
+lifespan passes through the guard. Mounted on a FastAPI app that already has the guard, the MCP
+app is covered: mount it unwrapped.
+
 ## What it provides
 
 | Surface | What it does |

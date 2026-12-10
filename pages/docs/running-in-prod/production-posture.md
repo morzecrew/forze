@@ -247,6 +247,11 @@ own leg upstream, and forze cannot see it. Name the upstream arrangement in the 
 `attested_by`; a remote proxy is judged as a normal leg to the proxy. The guard also reads each
 leg's configuration, not the wire: a clean log means every leg is configured to encrypt and verify.
 
+**Inbound requests.** The same floor decides whether `InboundTransportGuard` refuses a request
+that did not arrive over TLS, under the target `forze_fastapi:InboundTransportGuard`; see
+[FastAPI → Refuse requests that did not arrive over
+TLS](../integrations/fastapi.md#refuse-requests-that-did-not-arrive-over-tls).
+
 [Transport security](transport-security.md) lists what each driver's leg reads and how it passes.
 
 ## Crypto assurance

@@ -396,6 +396,16 @@ class TestTheDecision:
             policy=TransportPolicy(enforce=True), production=True, exempt=frozenset({target})
         ).admit_unjudged(target)
 
+    def test_report_logs_each_rule_once_and_never_refuses(self, spy: MagicMock) -> None:
+        target = _target()
+        guard = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
+
+        guard.report(target, (PLAINTEXT, CHAIN_OFF))
+        guard.report(target, (PLAINTEXT,))
+
+        assert [call.kwargs["rule"] for call in spy.warning.call_args_list] == [PLAINTEXT, CHAIN_OFF]
+        assert spy.warning.call_args.kwargs["target"] == target
+
     def test_no_value_reaches_the_refusal_or_the_log(self, spy: MagicMock) -> None:
         leg = _leg(verifies_chain=False)
 

@@ -23076,3 +23076,250 @@ Branch `fix/authn-source-limit-per-module`, from `main` at `301ecd273`. Settles 
 - **Action:** decided (corrects D-1600's build; D-1600's proposed row stands).
 
 **Drift count: 2.** Three entries, D-1600 (`discovery`), D-1601 and D-1602 (`drift`).
+
+---
+
+# Unit 97 · RFC 0111 P4 — `InboundTransportGuard`: where TLS ends for inbound requests (#PR)
+
+Branch `feature/rfc0111-p4`, from `main` at `8a4ba0b2c`. This is §12's P4, one PR: §5.7's
+`InboundTransportGuard`, with `Direct` and `Gateway`, in `forze_fastapi/middlewares/transport.py`,
+and rows 18 and 19 settled. P3 (analytics, search and workflow legs, the OTLP exporter, the sandbox
+report), row 8 (the enforce default) and row 15's demand-gated policy digest are not built.
+
+- **TLS.** A request that did not arrive over TLS by its declared termination is judged by the
+  runtime's transport floor, read through the app's context factory (row 18, D-1900). It is refused
+  with `403 inbound_plaintext_refused` under `enforce=True` in production unless
+  `forze_fastapi:InboundTransportGuard` is exempt. Otherwise it is logged once per process under
+  `transport.leg.below_floor`, as an outbound finding is.
+- **Credential headers.** `Authorization`, `Cookie` and `Sec-WebSocket-Protocol` are each capped,
+  by default at 12,288 bytes (row 19, D-1901). Over the cap answers `431
+  inbound_credential_too_large` in every environment (D-1903).
+- **HSTS** only under `Direct(hsts_max_age=...)`, and only on a response to a TLS request.
+- **Apps.** One middleware for the FastAPI app (`add_middleware`, inside the edge guard, D-1902),
+  the Socket.IO ASGI app and MCP's streamable HTTP app (wrapped); a test drives each.
+
+Nothing is breaking: the middleware is new and opt-in, and an app that does not add it serves as
+before. Core gains one public method, `TransportGuard.report`, split out of the guard's private
+decision with no change to what it logs or refuses (D-1905).
+
+**Per request.** The middleware is a new hot path, not a change to one, so there is no `main` to
+measure against. It was timed against the bare app it wraps, calling the ASGI callable directly with five
+headers, a 900-byte bearer among them, 200,000 calls, median of five runs: the bare app 67 ns, a
+TLS request through the guard 1,463 ns, a plaintext request reported 1,771 ns. The TLS path reads
+the scope's scheme and scans the headers once; the runtime's guard is read only for a request
+that did not arrive over TLS.
+
+27 deliberate breaks ran against the branch, one at a time, under the inbound, guard and binding
+suites. 26 failed a test at once. The one that survived trusted a peer that is not an address as
+a Unix peer; the test then used a `TrustedProxies` without `"unix"`, so both readings answered
+no. The test now trusts `"unix"` too, and the break fails it.
+
+**Drift count: 0.** Six entries, D-1900 to D-1905: one `discovery` and five `spec-gap`.
+
+## D-1900 — Row 18: the inbound guard reads the runtime's guard through the app's context factory
+
+- **Touches:** row 18 (`OPEN`): "from the runtime's posture through the app's lifespan, or from an
+  explicit flag … whichever the FastAPI and MCP lifespans can reach without a second source of
+  truth"; row 21 (`ASSUMED`): the floor lives on `ProductionPosture.transport`; row 26
+  (`ASSUMED`): the runtime alone binds `TransportGuardDepKey`; rows 7 and 27 (`ASSUMED`): report
+  mode, a finding logged once per target and rule; row 5 (`ASSUMED`): "It never runs per request".
+- **Built:**
+  - `InboundTransportGuard(ctx_dep=...)` takes the execution-context factory both lifespans
+    already hand out: `RuntimeLifespan.get_context` or `runtime.get_context` on FastAPI, and the
+    `runtime.get_context` given to `build_mcp_server` beside `forze_mcp.runtime_lifespan`. It is
+    the factory `SecurityContextMiddleware` and `InvocationMetadataMiddleware` already take.
+  - On a request that did not arrive over TLS it reads `transport_guard_of(ctx.deps)`, the guard
+    the runtime bound from its posture. Where `refuses(target)` holds (enforce, production, target
+    not exempt) the request is refused. Otherwise the guard reports `plaintext transport` under the
+    target, once per process (D-1905).
+  - No `production` flag. A flag is a second answer to a question the posture already answers, and
+    it could disagree with the posture the outbound legs are judged under.
+  - The guard is read only for a plaintext arrival, so a TLS request never resolves the context.
+    Without a posture nothing is bound, and the default guard reports and never refuses, as for an
+    outbound client used outside a runtime (§5.2).
+  - Row 5 (`ASSUMED`) says the guard "never runs per request". That row and §4's non-goal are about
+    outbound legs, judged once per client. §5.7 designs the inbound check per request, and what
+    runs per plaintext request is `refuses` and `report`, a set lookup each; no leg is judged.
+- **Evidence:** `src/forze_fastapi/middlewares/transport.py::InboundTransportGuard._plaintext_refused`;
+  `test_inbound_transport_guard.py::TestTheRuntimesPosture` (a posture built through
+  `runtime_lifespan(build=...)`: production under an enforcing floor refuses, `dev` passes, an
+  `Exempt` on the posture passes, the default floor reports);
+  `::TestTheFloorDecides::test_only_enforce_in_production_without_an_exemption_refuses` (eight
+  cases); `::TestDirect::test_a_tls_request_passes_and_never_reads_the_context`.
+- **Class:** `spec-gap` (an `OPEN` row decided for P4).
+- **Action:** decided.
+- **Proposed row:** settles row 18, `ASSUMED` — "The inbound guard takes the app's execution-context
+  factory (`ctx_dep`, which the FastAPI and MCP lifespans already hand out) and, for a request that
+  did not arrive over TLS, reads the runtime's `TransportGuard` through it: refused where
+  `refuses(target)` holds, reported once per target and rule otherwise. There is no `production`
+  flag."
+
+## D-1901 — Row 19: the default cap is 12,288 bytes per credential header
+
+- **Touches:** row 19 (`OPEN`): "It must admit RFC 0109's `max_token_bytes` (8,192) plus
+  `"Bearer "`, at least 8,199 bytes … and stay under the ASGI server's own header limit"; RFC 0109
+  row 5 (`ASSUMED`, `max_token_bytes` 8,192) and §8 ("RFC 0111's credential-header cap bounds every
+  inbound token, an IdP's included").
+- **Found:** the server's own header limit is weaker than row 19 assumes. Measured with uvicorn
+  0.51.0 on loopback, one `Authorization` header per request, sent in one write:
+
+  | Header | `--http h11` | `--http httptools` |
+  |---|---|---|
+  | 12 KiB | 200 | 200 |
+  | 16 KiB | 200 | 200 |
+  | 64 KiB | 200 | 200 |
+  | 1 MiB | 400 | 200 |
+
+  h11's 16 KiB (`DEFAULT_MAX_INCOMPLETE_EVENT_SIZE`, h11 0.16.0) bounds only a head still
+  incomplete after a read. httptools, which uvicorn's `auto` picks when it is installed, sets no
+  limit. With uvicorn the cap is therefore the only bound the app has.
+- **Built:**
+  - `DEFAULT_MAX_CREDENTIAL_BYTES = 12 * 1024`. Each of `Authorization`, `Cookie` and
+    `Sec-WebSocket-Protocol` is counted alone, and every instance of one name together, so a
+    `Cookie` split across headers counts whole.
+  - 12,288 admits 8,199 with room for an IdP's larger token, and for a `Cookie` header carrying the
+    access cookie (4,096 at most, RFC 0109 row 15) beside others. It stays under h11's 16 KiB.
+  - The cap is a positive int, not derived from `max_token_bytes`: `forze_fastapi` may not import
+    `forze_identity`.
+- **Evidence:** `src/forze_fastapi/middlewares/transport.py::DEFAULT_MAX_CREDENTIAL_BYTES`;
+  `test_inbound_transport_guard.py::TestCredentialCap::test_the_default_admits_a_capped_access_token_under_the_servers_head_limit`,
+  `::test_every_instance_of_a_header_counts_together`.
+- **Class:** `discovery`: the uvicorn measurement could not be known without running it. The
+  number itself is the `OPEN` row's decision.
+- **Action:** decided.
+- **Proposed row:** settles row 19, `ASSUMED` — "`max_credential_bytes` defaults to 12,288 bytes,
+  applied to each of `Authorization`, `Cookie` and `Sec-WebSocket-Protocol`, every instance of one
+  header counted together. It admits `max_token_bytes` (8,192) plus `Bearer ` with room for an
+  IdP's token, and stays under h11's 16 KiB; uvicorn's httptools parser sets no header limit, so
+  behind it the cap is the app's only bound. A proxy keeps its own, often lower, limit."
+
+## D-1902 — The inbound guard runs inside the edge guard
+
+- **Touches:** row 17 (`ASSUMED`): a separate middleware, applied by the app, "keeps the edge guard
+  scoped to browser-facing apps"; §5.7 "Where it runs"; RFC 0096 row 2 (`ASSUMED`): CORS
+  outermost, the edge guard next, every other forze middleware inside, which `check_edge_guard`
+  enforces.
+- **Built:**
+  - On a FastAPI app the guard is added with `add_middleware`, after every forze middleware that
+    reads a credential and before `EdgeGuardMiddleware`. It thus runs inside the edge guard, and
+    before `SecurityContextMiddleware` or the cookie middlewares read `Authorization` or a cookie.
+  - Inside the edge guard Starlette has set `scope["app"]`, so a refusal renders in the app's
+    `ErrorRendering` and carries the edge guard's security headers.
+  - `check_edge_guard` is unchanged. It already refuses a forze middleware outside the edge guard,
+    and so refuses this one there. Exempting it was rejected: its refusals would lose the edge
+    guard's and the CORS headers, and the edge guard reads no credential before it runs.
+  - A Socket.IO or MCP app served on its own is wrapped, as §5.7 says. Mounted on a FastAPI app
+    that has the guard, it is covered there.
+  - Not built: a startup check of the guard's own place (inside the edge guard, outside every forze
+    middleware that reads a credential). §5.7 asks for none; the docs state the order.
+- **Evidence:** `test_inbound_transport_guard.py::TestWhereItSits::test_inside_the_edge_guard_passes_its_check`,
+  `::test_outside_the_edge_guard_is_refused`,
+  `::TestCredentialCap::test_a_refusal_renders_in_the_apps_shape`;
+  `pages/docs/integrations/fastapi.md` ("Order").
+- **Class:** `spec-gap`: §5.7 says the middleware wraps an ASGI app, not where it sits beside the
+  edge guard.
+- **Action:** decided.
+- **Proposed row:** "On a FastAPI app `InboundTransportGuard` is added inside the edge guard and
+  outside every forze middleware that reads a credential; `check_edge_guard` refuses it outside the
+  edge guard, as it refuses any forze middleware there. A Socket.IO or MCP app served on its own is
+  wrapped. No startup check places it further."
+
+## D-1903 — Only a plaintext arrival follows report and enforce; the cap refuses everywhere
+
+- **Touches:** §5.7 "Refusal" and "Production"; row 17 (`ASSUMED`); rows 7 and 27 (`ASSUMED`).
+- **Built:**
+  - A plaintext arrival follows the floor's mode (D-1900): reported unless the runtime's guard
+    refuses the target.
+  - A credential header over the cap answers 431 in every mode and environment. §5.7 and §6 state
+    it unconditionally, and an oversized header is not a transport finding. Report mode exists so
+    that upgrading forze refuses nothing that boots today, and no app runs this middleware before
+    it ships.
+  - Plaintext is decided before the cap, so a refused plaintext request never reaches the size
+    check.
+- **Evidence:** `test_inbound_transport_guard.py::TestCredentialCap::test_it_refuses_in_report_mode_and_outside_production`;
+  `::TestTheFloorDecides`.
+- **Class:** `spec-gap`: §5.7 says production matters (row 18) without saying which refusal it
+  governs.
+- **Action:** decided.
+- **Proposed row:** "Only a request that did not arrive over TLS follows the transport floor's mode;
+  a credential header over the cap answers 431 in every mode and environment."
+
+## D-1904 — Under `Gateway`, a TLS connection from the proxy counts too
+
+- **Touches:** row 17 (`ASSUMED`): "The scheme comes from the ASGI scope, or from the proto header
+  set by a trusted hop only"; §5.7 "Scheme".
+- **Built:**
+  - Under `Gateway`, a request arrived over TLS when the scope's scheme is `https` or `wss`, or
+    when the immediate peer is trusted and the rightmost `proto_header` value is `https` or `wss`.
+    A proxy that re-encrypts to the app need not set the header, and only the server sets a scope
+    scheme of `https`: from TLS it terminated, or from its own trusted proxy handling.
+  - uvicorn's `--proxy-headers` is on by default for a peer at `127.0.0.1` (`forwarded_allow_ips`
+    in `uvicorn/config.py`), and rewrites the scheme and the client before the guard runs. The docs
+    say to trust the proxy in one place, as the client-address docs do.
+  - The proto header from any other peer is ignored, and so is every other forwarded header,
+    `Forwarded: proto=https` included. A peer that is not an address is not trusted; a Unix peer is
+    trusted only under `"unix"`.
+  - `Gateway` must name a proxy. An empty `TrustedProxies` would refuse every plaintext request in
+    production, and is refused at construction.
+- **Evidence:** `test_inbound_transport_guard.py::TestGateway` (a trusted hop counts, an untrusted
+  peer's header is ignored, the rightmost value counts, `Forwarded` is ignored, a Unix peer with a
+  named header, a TLS connection from the gateway, a peer that is not an address);
+  `::TestSettings::test_a_gateway_names_its_proxy`.
+- **Class:** `spec-gap`: §5.7 says when the header is read, not whether the scope's scheme still
+  counts under `Gateway`.
+- **Action:** decided.
+- **Proposed row:** "Under `Gateway`, a request arrived over TLS when its scope's scheme is `https`
+  or `wss`, or when its immediate peer is a trusted hop whose rightmost proto value is `https` or
+  `wss`. `Gateway` must name at least one proxy."
+
+## D-1905 — Names, codes and statuses the RFC leaves open
+
+- **Touches:** row 9 (`ASSUMED`): refusals carry `core.transport.refused`; rows 11 and 28
+  (`ASSUMED`): targets; row 4 (`ASSUMED`): the core value objects; RFC 0096 row 13 (`ASSUMED`):
+  flat, package-styled codes that never echo a header value.
+- **Built:**
+  - **Target.** A plaintext arrival is judged under `forze_fastapi:InboundTransportGuard`, row 28's
+    `<package>:<ClassName>`, so one `Exempt` lets plaintext requests through in production.
+  - **Codes.** `403 inbound_plaintext_refused` (kind `precondition`) and `431
+    inbound_credential_too_large` (kind `validation`, `details={"max_bytes": cap}`). Not
+    `core.transport.refused`: that code marks a boot or a tenant refused for its configuration,
+    and a client's plaintext request is neither. The detail is `max_bytes`, not
+    `max_credential_bytes`: error egress masks a key that names a credential, and the first build's
+    431 rendered its cap as `**********`.
+  - **WebSocket.** A refused upgrade is closed with 1008 before `accept`, the code as its reason,
+    as the edge guard closes one (RFC 0096 row 8).
+  - **Logging.** A refusal is logged at `info` on `fastapi.transport` with code, method and path,
+    never a header. `FASTAPI_LOGGER_NAMES` lists the new logger.
+  - **Core.** `TransportGuard.report(target, rules)` is the logging half of the guard's private
+    decision, made public so the inbound guard reports through P1's once-per-target-and-rule set
+    instead of a logger of its own. `_decide` now calls it; what it logs and refuses is unchanged.
+  - **Address.** `TrustedProxies.trusts_peer(scope)` reads the immediate peer as `client_address`
+    does, so `Gateway` trusts the same hops the client-address walk trusts.
+- **Evidence:** `src/forze_fastapi/middlewares/transport.py`;
+  `src/forze/application/contracts/transport/guard.py::TransportGuard.report`;
+  `src/forze_fastapi/middlewares/address.py::TrustedProxies.trusts_peer`;
+  `test_transport_guard.py::TestTheDecision::test_report_logs_each_rule_once_and_never_refuses`;
+  `test_inbound_transport_guard.py::TestCredentialCap::test_a_refusal_never_echoes_the_credential`,
+  `::TestDirect::test_a_plaintext_upgrade_is_closed_before_accept`.
+- **Class:** `spec-gap`.
+- **Action:** decided.
+- **Proposed row:** none; rows 17 and 28 cover the shape.
+
+## Close-out: `LOCKED` rows
+
+- **Row 1, honored.** No outbound leg changed. The only core change is `TransportGuard.report`,
+  split out of `_decide`, which still refuses and logs as before:
+  `test_transport_guard.py::TestTheDecision` and `test_transport_binding.py` pass unchanged.
+- **Row 2, honored.** `RequireHttps` and every adapter are untouched. The inbound guard reads a
+  scheme because §5.7 designs it so, from the ASGI scope or a trusted hop under a declared
+  termination; it is not a posture rule, and it judges no outbound leg.
+
+**Rows followed as written:** row 17 (the middleware, its home in `forze_fastapi.middlewares`,
+`Direct` and `Gateway`, HSTS only under `Direct`, 431 over the cap, and `forze_socketio` and
+`forze_mcp` importing nothing new); row 21 (the posture is the floor's one source); row 26 (the
+runtime binds the guard the middleware reads); row 27 (a finding logged once per target and rule,
+exempt ones included). Row 8 stays `OPEN`; P4 does not answer it.
+
+## Close-out: drift total
+
+**Drift count: 0.** Six entries, D-1900 to D-1905: one `discovery` (D-1901) and five `spec-gap`.

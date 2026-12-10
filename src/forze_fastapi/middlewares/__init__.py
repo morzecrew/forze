@@ -8,11 +8,23 @@ from .invocation import IDEMPOTENCY_KEY_HEADER, InvocationMetadataMiddleware
 from .logging import LoggingMiddleware
 from .raw_websocket import check_websocket_allowlist
 from .security import SecurityContextMiddleware
+from .transport import (
+    DEFAULT_MAX_CREDENTIAL_BYTES,
+    INBOUND_TARGET,
+    Direct,
+    Gateway,
+    InboundTransportGuard,
+)
 
 # ----------------------- #
 
 __all__ = [
     "AllowlistCORSMiddleware",
+    "DEFAULT_MAX_CREDENTIAL_BYTES",
+    "Direct",
+    "Gateway",
+    "INBOUND_TARGET",
+    "InboundTransportGuard",
     "EXPOSED_RESPONSE_HEADERS",
     "FORWARDED_FOR_HEADER",
     "IDEMPOTENCY_KEY_HEADER",
