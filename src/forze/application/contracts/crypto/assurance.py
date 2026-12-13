@@ -167,6 +167,7 @@ FindingReason = Literal[
 """Why a finding has its status."""
 
 _MODES: Final = ("report", "enforce")
+_OPERATIONS: Final = get_args(CryptoOperation)
 
 _POLICY_DECLARATION_CODE: Final = "core.crypto.policy_declaration"
 _POLICY_DENIED_CODE: Final = "core.crypto.policy_denied"
@@ -547,14 +548,15 @@ class CryptoPolicy:
     # ....................... #
 
     def permits(self, operation: CryptoOperation, suite: str) -> bool:
-        """Whether *operation* may use *suite*. An uncatalogued suite is never permitted.
+        """Whether *operation* may use *suite*. An uncatalogued suite, or an operation outside
+        the four, is never permitted.
 
         :param operation: ``issue``, ``read``, ``verify`` or ``recovery``.
         :param suite: The suite id.
         :returns: ``True`` when the policy lets the operation use the suite.
         """
 
-        if suite not in SUITE_CATALOGUE:
+        if suite not in SUITE_CATALOGUE or operation not in _OPERATIONS:
             return False
 
         if self.suites is None:
