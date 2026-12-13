@@ -170,9 +170,11 @@ def _contributors(
     does, for wiring passed as built ``Deps``, which no module carries to the freeze. An object
     that is both, or is registered more than once, counts once."""
 
-    found: list[LifecycleContributor] = [
-        module for module in modules if isinstance(module, LifecycleContributor)
-    ]
+    found: list[LifecycleContributor] = []
+
+    for module in modules:
+        if isinstance(module, LifecycleContributor) and all(module is not held for held in found):
+            found.append(module)
 
     for _, _, provider in store.providers():
         if _declares(provider, LifecycleContributor, "startup_expectations") and all(
