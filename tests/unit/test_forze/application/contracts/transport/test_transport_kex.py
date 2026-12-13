@@ -43,6 +43,8 @@ from forze.application.contracts.transport import kex as kex_module
 from forze.application.contracts.transport.evidence import MAX_ORIGINS, probe_handshake
 from forze.application.contracts.transport.kex import (
     handshake_observation,
+    held_groups,
+    hold,
     openssl_groups,
     runtime_version,
 )
@@ -181,6 +183,17 @@ class TestTheGroupTable:
             TransportPolicy().client_context(groups=("x25519mlkem768",))
 
         assert caught.value.kind is ExceptionKind.CONFIGURATION
+
+    def test_a_runtime_that_cannot_restrict_groups_holds_no_context(self) -> None:
+        if kex_capable():
+            pytest.skip("this runtime restricts groups")
+
+        context = ssl.create_default_context()
+
+        with pytest.raises(CoreException):
+            hold(context, ("x25519mlkem768",))
+
+        assert held_groups(context) is None
 
     def test_a_runtime_that_reads_the_group_but_cannot_set_it_is_not_capable(
         self, monkeypatch: pytest.MonkeyPatch

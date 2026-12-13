@@ -53,7 +53,9 @@ def hold(context: ssl.SSLContext, suites: Iterable[str]) -> None:
     """
 
     suites = tuple(suites)
-    context.set_groups(openssl_groups(suites))  # type: ignore[attr-defined, unused-ignore]
+    # Named first: a runtime without `set_groups` then raises the configuration error.
+    groups = openssl_groups(suites)
+    context.set_groups(groups)  # type: ignore[attr-defined, unused-ignore]
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     # A client resumes only a session handed to it; it asks for no ticket either.
     context.options |= ssl.OP_NO_TICKET
