@@ -137,13 +137,15 @@ def http_leg(url: str, *, target: str, kind: str, settings: Httpfs) -> Transport
 def extension_leg(
     connect_config: Mapping[str, Any] | None, *, target: str, settings: Httpfs
 ) -> TransportLeg | None:
-    """The leg ``INSTALL`` opens to the extension repository, ``None`` for a local directory."""
+    """The leg ``INSTALL`` opens to the extension repository, ``None`` for a local directory,
+    named by a path or a ``file:`` URI."""
 
     repository = str(
         _settings(connect_config).get("custom_extension_repository") or DEFAULT_EXTENSION_REPOSITORY
     )
 
-    if "://" not in repository:
+    # DuckDB reads a file: URI from the local filesystem, whatever host it names.
+    if "://" not in repository or repository.lower().startswith("file:"):
         return None
 
     return http_leg(repository, target=target, kind="extensions", settings=settings)

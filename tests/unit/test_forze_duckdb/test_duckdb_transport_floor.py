@@ -187,10 +187,26 @@ class TestTheLeg:
         assert leg.host == "mirror.example"
         assert _PRODUCTION.findings(leg) == ()
 
-    def test_a_local_repository_opens_no_leg(self) -> None:
-        config = {"custom_extension_repository": "/opt/duckdb/extensions"}
+    # DuckDB reads a file: URI, whatever its host, from the local filesystem.
+    @pytest.mark.parametrize(
+        "repository",
+        [
+            "/opt/duckdb/extensions",
+            "file:///opt/duckdb/extensions",
+            "file://localhost/opt/duckdb/extensions",
+        ],
+    )
+    def test_a_local_repository_opens_no_leg(self, repository: str) -> None:
+        config = {"custom_extension_repository": repository}
 
         assert transport.extension_leg(config, target=_TARGET, settings=_HTTPFS) is None
+
+    def test_a_repository_on_another_scheme_is_undetermined(self) -> None:
+        config = {"custom_extension_repository": "s3://mirror/duckdb"}
+        leg = transport.extension_leg(config, target=_TARGET, settings=_HTTPFS)
+
+        assert leg is not None
+        assert _PRODUCTION.findings(leg) == (UNDETERMINED,)
 
     @pytest.mark.parametrize(
         ("payload", "facts", "rules"),

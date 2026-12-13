@@ -271,7 +271,8 @@ runs in. Either one refusing halts the run.
 - **Read from:** what the client compiles: the extension repository `INSTALL` downloads from,
   each typed object store, and each typed source whose path is an `http(s)` URL.
   - The repository is `custom_extension_repository`, else `http://extensions.duckdb.org`, which
-    serves `httpfs` over plain HTTP. A client that installs nothing opens no repository leg.
+    serves `httpfs` over plain HTTP. A client that installs nothing, or installs from a local
+    directory named by a path or a `file:` URI, opens no repository leg.
   - `S3Credentials` reach their `endpoint` (`s3.amazonaws.com` by default) over HTTPS unless
     `use_ssl` is off. `GcsCredentials` reach `storage.googleapis.com`.
 - **Verification off:** `httpfs_client_implementation='httplib'` without
