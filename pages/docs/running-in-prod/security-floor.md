@@ -105,10 +105,13 @@ forze crypto epoch raise --app myapp.ops:app --to 4 --reason "policy 4 everywher
 forze crypto epoch show  --app myapp.ops:app
 ```
 
-`init` writes the record at the declared floor, and is refused when one exists. `raise --to`
-refuses a target at or below the current floor (`core.crypto.floor_regression`) and one above
-the running policy's epoch (`core.crypto.floor_ahead_of_policy`): a floor above the policy would
-refuse the process that wrote it. When an audit sink is bound, the raise is audited
+`init` writes the record at the declared floor, which must be `0`: above `0`, startup refuses a
+missing record before `init` can write one. A deployment that already declares a floor runs
+`init` and its first `raise --to` from an `OpsApp` declaring `0`, then turns `floor_record` on
+for its processes. `raise --to` refuses a target at or below the current floor
+(`core.crypto.floor_regression`) and one above the running policy's epoch
+(`core.crypto.floor_ahead_of_policy`): a floor above the policy would refuse the process that
+wrote it. When an audit sink is bound, the raise is audited
 (`crypto.security_floor.raise`) before it is written. Each command prints the record as JSON,
 and names the value to set as `security_floor` on stderr. Set it, so the declared witness keeps
 up with the persisted one.
