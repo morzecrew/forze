@@ -265,6 +265,17 @@ class TestARefusal:
 
         _refused(caught, "test_pkg:db")
 
+    def test_an_origin_past_the_target_s_cap_is_refused_and_says_so(self) -> None:
+        guard, ledger = _strict()
+        target = "test_pkg:many"
+
+        for port in range(1, MAX_ORIGINS + 2):
+            with pytest.raises(CoreException):
+                guard.admit(_leg(port, target=target))
+
+        _, record = _status(guard, ledger, target)
+        assert record.limitations == {"not_enforced", "not_verified"}
+
     def test_an_exempt_target_is_admitted(self) -> None:
         guard, _ = _strict(exempt=frozenset({"test_pkg:db"}))
 
