@@ -69,7 +69,10 @@ and [store](../reference/store-schema.md) schema pages.
 
 Run the diff with `--specs` before you deploy a new release. Startup refuses a document table
 of forze's that lacks a column the release needs, naming the column and the release, so a
-missed migration stops the boot.
+missed migration stops the boot. A table on a per-tenant relation resolver, or behind a
+partitioned introspector, is one startup cannot read: it logs a warning instead, and a
+production posture refuses the boot until an `Exempt` accepts the route. See
+[Schema checks at startup](../integrations/postgres.md#schema-checks-at-startup).
 
 1. Bump forze in your lock file.
 2. Run the diff against a database migrated to your current head, such as staging, and
