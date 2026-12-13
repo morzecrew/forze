@@ -114,6 +114,19 @@ class TrustedProxies:
 
         return any(hop in network for network in self.networks)
 
+    def trusts_peer(self, scope: Scope) -> bool:
+        """Whether the request's immediate peer, ``scope["client"]``, is a trusted proxy. A peer
+        that is not an IP address (Starlette's ``TestClient`` reports ``"testclient"``) is not."""
+
+        peer = scope.get("client")
+
+        if peer is None:
+            return self.trusts(None)
+
+        hop = _address(str(peer[0]))
+
+        return hop is not None and self.trusts(hop)
+
 
 # ....................... #
 

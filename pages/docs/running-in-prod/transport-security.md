@@ -26,6 +26,7 @@ leg is read from, the settings it treats as verification off, and how to make it
 | `forze_s3` | clients, tenant clients, a storage's own client, each client a `DeferredS3Client` builds for a credential set | `forze_s3:S3Client`, `forze_s3:DeferredS3Client` |
 | `forze_gcs` | clients, tenant clients | `forze_gcs:GCSClient` |
 | `forze_socketio` | the Redis backplane, each time it connects | `forze_socketio:FanoutRedisManager` |
+| `forze_fastapi` | each inbound request that did not arrive over TLS, through `InboundTransportGuard` ([FastAPI](../integrations/fastapi.md#refuse-requests-that-did-not-arrive-over-tls)) | `forze_fastapi:InboundTransportGuard` |
 
 A tenant-routed client in any other package reports `transport not judged`. A static client in
 another package is not judged yet, so `enforce` covers the packages above only.

@@ -484,6 +484,67 @@ carries the cookie, and it stays the defence for an app without the guard. Give 
 `Content-Security-Policy`, naming the CDN it loads from and the hash of its inline script. A
 strict `content_security_policy` on the guard leaves it working.
 
+## Refuse requests that did not arrive over TLS
+
+A credential sent over plain HTTP can be read by anyone on the path. Where TLS ends is a
+deployment fact: the server itself, or a proxy in front. `InboundTransportGuard` takes that
+fact as a declaration, refuses a request that did not arrive over TLS by it, and caps the size
+of the headers that carry credentials:
+
+```python
+from forze_fastapi.middlewares import Direct, Gateway, InboundTransportGuard, TrustedProxies
+
+app.add_middleware(SecurityContextMiddleware, ctx_dep=runtime.get_context, authn=authn)
+app.add_middleware(LoggingMiddleware)
+app.add_middleware(
+    InboundTransportGuard,
+    termination=Gateway(trusted=TrustedProxies.parse(["10.0.0.0/8"])),
+    ctx_dep=runtime.get_context,
+)
+app.add_middleware(EdgeGuardMiddleware, origins={"https://app.example"})
+```
+
+- **Where TLS ends.** `Direct()` says the ASGI server terminates TLS: a request arrived over TLS
+  when its scheme is `https` or `wss`. `Gateway(trusted=...)` says a proxy does: a request
+  arrived over TLS when the proxy connected over TLS, or when the peer is one of `trusted` and
+  the rightmost `X-Forwarded-Proto` value is `https` (`proto_header` names another header).
+  `trusted` holds the same kind of networks as the client address's `trusted_proxies`. Every
+  other forwarded header is ignored, and so is the proto header from any other peer. uvicorn's
+  own proxy-header handling (`--proxy-headers`, on by default for a peer at `127.0.0.1`) sets
+  the scheme before the guard reads it, so the peers it trusts count too. Trust the proxy in one
+  place: `trusted`, or the server's `--forwarded-allow-ips`.
+- **Report, then enforce.** A plaintext request is judged by the runtime's
+  [transport floor](../running-in-prod/production-posture.md#transport-floor), read through
+  `ctx_dep`, under the target `forze_fastapi:InboundTransportGuard` and the rule
+  `plaintext transport`. By default it is logged once per process, as
+  `transport.leg.below_floor`, and served. With `TransportPolicy(enforce=True)` in production it
+  answers `403 inbound_plaintext_refused` before the app runs. Outside production it is only
+  logged, and an `Exempt` naming the target serves it in production too.
+- **Credential headers.** `Authorization`, `Cookie` and `Sec-WebSocket-Protocol` are each capped
+  at `max_credential_bytes`, every instance of one header counted together. A request over the
+  cap answers `431 inbound_credential_too_large`, with the cap in its `context` as `max_bytes`,
+  in every environment. The default, 12,288 bytes, admits an access token at its largest
+  (8,192 bytes, with `Bearer `). uvicorn's httptools parser puts no limit on a header, so the
+  cap is the bound the app keeps; a proxy in front keeps its own, which may be lower (nginx
+  refuses a header line over 8 KiB by default).
+- **HSTS.** `Direct(hsts_max_age=31536000)` sends `Strict-Transport-Security` on every response
+  to a TLS request, unless the response already carries one. Under `Gateway` the gateway sends
+  it, since that is where TLS ends.
+
+A refused WebSocket upgrade is closed with 1008 before it is accepted. Refusals render in the
+app's [`ErrorRendering`](#problem-documents-and-statuses-per-code), carry
+`Cache-Control: no-store`, and are logged at `info` on the `fastapi.transport` logger without
+the header that was refused. The runtime's guard is read only for a request that did not arrive
+over TLS.
+
+**Order.** Add it after every forze middleware that reads a credential and before
+`EdgeGuardMiddleware`, so it runs inside the edge guard and before anything reads
+`Authorization` or a cookie. `check_edge_guard` refuses it outside the edge guard, as it refuses
+any forze middleware there. Without the edge guard, add it after every other forze middleware
+but `AllowlistCORSMiddleware`. A Socket.IO or MCP app served
+on its own is wrapped instead; see [Socket.IO](socketio.md#refuse-plaintext-connections) and
+[MCP](mcp.md#refuse-plaintext-requests).
+
 ## Map errors to HTTP
 
 `register_exception_handlers` turns a `CoreException` into a response — the kind
@@ -1136,6 +1197,7 @@ runs them. The surface, at a glance:
 | `drain_ahead_of_uvicorn` | the `SIGTERM` drain `runtime_lifespan` installs, for a lifespan that does not use `runtime_lifespan` |
 | `InvocationMetadataMiddleware` / `SecurityContextMiddleware` | bind per-request context, identity, and tenant |
 | `EdgeGuardMiddleware` / `SecureHeaders` | refuse a request for a host the app does not serve, an unsafe one from an origin it does not accept, and a body over its route's cap; security headers on every response |
+| `InboundTransportGuard` / `Direct` / `Gateway` | refuse a request that did not arrive over TLS under the transport floor, and a credential header over its cap; HSTS where the app terminates TLS |
 | `CustomHeadersMiddleware` / `LoggingMiddleware` | inject response headers; sampled, probe-excluded access logs |
 | `FASTAPI_LOGGER_NAMES` | the package's `fastapi.*` logger names, for [`bootstrap_logging`](../running-in-prod/observability.md#configure-logging-in-one-call) |
 | `register_exception_handlers` / `ErrorRendering` | map a `CoreException` to an HTTP response by kind; optionally as RFC 9457 problem documents, with a status per error code |
