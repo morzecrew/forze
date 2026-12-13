@@ -75,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Re-encryption sweeps resume, list what does not open, and read back.** `reencrypt_documents` and `reencrypt_objects` take `after` (`after_key`), `on_batch`, `isolate`, `max_conflict_retries` and `read_back`. `ReencryptReport` adds `contended`, `unreadable_items`, `superseded`, `unchanged` (a document update that wrote nothing) and `last`; a read-back that differs raises `core.crypto.readback_mismatch`.
 
-- **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
+- **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read, and lists each item that does not open or holds plaintext by id and code. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
 
 - **`CryptoDepsModule(security_floor=N)` refuses a rollback to an older crypto policy.** Building the module raises `configuration` (`core.crypto.policy_below_floor`) when `required_crypto`'s `epoch` is below the floor, no policy counting as `0`, in every environment; no `Exempt` lifts it. Set the floor from configuration a rollback does not revert. The default `0` refuses nothing.
 
@@ -190,15 +190,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`VersionedWiring.bind` runs a correction in one transaction,** as `AggregateKit` does. It takes `tx_route` (default `"default"`), so wiring it directly needs a transaction manager on that route.
 
-- **`ProductionPosture` refuses an empty, blank or padded name in `non_production`** with `configuration` (`production_posture_declaration`), so an empty environment is always production.
-
-- **An unknown suite id is refused without echoing it,** by `VerificationKey` and by a local key file asked to create or add a key.
+- **`ProductionPosture` refuses an empty, blank, padded or non-string name in `non_production`** with `configuration` (`production_posture_declaration`), so an empty environment is always production.
 
 - **A document `hold` on a Postgres route with row-level security runs its locks under the route's settings,** refusing a missing value before any statement; a document delete resolves the values before its first statement too.
 
 - **`forze schema` quotes the partition and trigger names it prints in a bookkeeping table's comments.**
-
-- **A crypto verify lists each plaintext value it finds,** by id and `core.crypto.plaintext_rejected`, in `VerifyReport.plaintext_items`, as it lists unreadable items; `plaintext` still counts every value.
 
 ### Security
 
