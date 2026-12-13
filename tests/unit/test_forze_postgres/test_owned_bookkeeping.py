@@ -351,6 +351,15 @@ class TestTheDiff:
         assert warning.finding == "bookkeeping_partition_unbumped"
         assert "orders_p1" in " ".join(warning.comments)
 
+    def test_partition_and_trigger_names_are_quoted_in_the_comments(self) -> None:
+        own = _trigger("Orders Rev", 1 | 2 | 16, "rev_bump", columns=True)
+        leaves = (_leaf("Orders P1", bumped=False),)
+
+        (delta,) = _diff(ORDERS, (own,), partitions={("app", "orders"): leaves})
+        text = " ".join(comment for block in delta.warnings for comment in block.comments)
+
+        assert ('"Orders P1"' in text, '"Orders Rev"' in text) == (True, True)
+
     def test_partitions_bumping_on_their_own_get_no_bump_from_the_parent(self) -> None:
         # Postgres would clone a parent trigger onto each leaf, beside the leaf's own bump.
         leaves = (

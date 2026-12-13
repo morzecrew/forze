@@ -1,0 +1,114 @@
+# telltale: the graded decision rows of spec 0078. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 78
+decisions:
+- id: 1
+  text: |-
+    This RFC owns RFC 0016 W2 prerequisite 2 (the routed client) and executes prerequisite 4. Prerequisite 1 is consumed from RFC 0018 P3. Prerequisite 3 stays a deployment property with its own battery case (item 7). On landing, RFC 0016's decision table gets a row pointing here, and its prose is not edited (INDEX policy)
+  state: proposed
+- id: 2
+  text: |-
+    The tier is **`dedicated`**: a per-tenant in-memory instance holding one tenant-scoped catalog principal. `namespace` on a shared instance is rejected because DuckDB has no in-engine identity, so the shared principal reaches every tenant and a naming defect returns rows
+  state: proposed
+- id: 3
+  text: |-
+    Reuse `StructuredSecretRoutedTenantClientBase` and the shipped `DuckDbClient`. No new pool and no new client class beyond the routed wrapper
+  state: proposed
+- id: 4
+  text: |-
+    Guarded eviction is mandatory. A process-wide statement semaphore sits over the per-tenant executors, and memory is sized by concurrency, not by cache size
+  state: proposed
+- id: 5
+  text: |-
+    The cache-partition key is the instance (tenant id). Only unnamed `:memory:`, no persistent secrets, and the global HTTP metadata cache off
+  state: proposed
+- id: 6
+  text: |-
+    The routed client has no static-credential surface (`object_stores`, `secrets`, `sources`, `bootstrap_sql`). Vended credentials only, `remote-signing-enabled: false`, client credentials and never a static `TOKEN`
+  state: proposed
+- id: 7
+  text: |-
+    Session hardening is the exact §3.4 sequence, ending in `lock_configuration` and an attestation read-back. A session that fails attestation never serves
+  state: proposed
+- id: 8
+  text: |-
+    Every DuckDB setting is labelled a *promise* and paired with an external control. The battery removes the setting and asserts the external control still refuses
+  state: proposed
+- id: 9
+  text: |-
+    Read-only belongs to the catalog grant and the store. Engine-parser classification (single `SELECT`, executing the extracted `Statement`) is a belt that also produces the taxonomy. It does not amend RFC 0015 decision 3, because the parser is DuckDB's
+  state: proposed
+- id: 10
+  text: |-
+    Timeout is client-side and cooperative, and is stated as such in the capability row. `http_timeout` ≤ the route ceiling
+  state: proposed
+- id: 11
+  text: |-
+    Trusted provenance only. Untrusted reopens only with a named consumer and an out-of-process engine
+  state: proposed
+- id: 12
+  text: |-
+    Plans on this path are tenant-neutral (`DefaultNaming`, `USE lake`), and `PrefixNaming` is a writer-side choice. The tenant predicate lives in the container, and `RowPolicy` is never a tenancy boundary
+  state: proposed
+- id: 13
+  text: |-
+    Same port, spec, caps and taxonomy as Postgres. The swap is wiring plus dialect
+  state: proposed
+- id: 14
+  text: |-
+    `sts-token-validity-seconds` ≥ 10 × (timeout + `http_timeout`), and `MAX_TABLE_STALENESS` is never set. Mid-statement refresh is not relied on until duckdb-iceberg#1352 closes
+  state: proposed
+- id: 15
+  text: |-
+    The evict-after-namespace-creation rule (D-026) holds for Iceberg catalogs only. A DuckLake instance reads a schema or table at the next statement after it is created (D-170)
+  state: assumed
+- id: 16
+  text: |-
+    A route's namespace the tenant's warehouse does not make available, absent or withheld alike, is `dynamic_read_namespace_missing` (`precondition`) once the `USE` fails; a catalog refusal there is `dynamic_read_permission_denied`. This overrides §4.5's "existing codes" for that row, and §4.5 stays as written (D-171)
+  state: assumed
+- id: 17
+  text: |-
+    A relation the statement names that does not resolve stays `dynamic_read_statement_invalid` on every engine. "Not built yet" is the application's to check before it reads (D-172)
+  state: assumed
+- id: 18
+  text: |-
+    A dynamic read's error detail carries the engine's message without its name guesses, which can reach outside the tenant's lake (D-173)
+  state: assumed
+- id: 19
+  text: |-
+    A missing namespace is `dynamic_read_namespace_missing` on DuckDB and `dynamic_read_statement_invalid` on Postgres. Decision 13's "same taxonomy" holds for every other refusal (D-174)
+  state: assumed
+- id: 20
+  text: |-
+    The mock does not model namespaces; a handler scripts `dynamic_read_namespace_missing` by raising its factory, as for every engine-specific refusal (D-175)
+  state: assumed
+- id: 21
+  text: |-
+    A DuckLake session keeps persistent secrets off; the unnamed `postgres` secret, created before `ATTACH`, is what makes that possible (D-098)
+  state: assumed
+- id: 22
+  text: |-
+    The metadata password lives only in the unnamed `postgres` secret, and the attestation reads the attach string back as bare `postgres:` (D-099)
+  state: assumed
+- id: 23
+  text: |-
+    The DuckLake allowlist attests the four paths `ATTACH` adds; a read-only working directory is the deployment's control over them (D-100)
+  state: assumed
+- id: 24
+  text: |-
+    On DuckDB 1.5 the engine does not bound Postgres egress from a DuckLake session; the dynamic-read classification and the deployment's egress policy do (D-101)
+  state: assumed
+- id: 25
+  text: |-
+    The metadata role's grants bound the metadata database, and the attestation reads them back (D-102)
+  state: assumed
+- id: 26
+  text: |-
+    On a DuckLake, read-only rests on the store key or the mount; the `READ_ONLY` attach and the classification are belts (D-103)
+  state: assumed
+- id: 27
+  text: |-
+    A local DuckLake attests the engine's refusal of a dot-segment; on `s3://` the store key's scope confines reads to the prefix (D-104)
+  state: assumed

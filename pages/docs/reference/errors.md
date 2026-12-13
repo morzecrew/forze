@@ -142,6 +142,7 @@ primitives:
 | Code | Kind | Raised by |
 |------|------|-----------|
 | `core.crypto.unknown_suite` | `validation` | `suite()`, `suite_by_code()`, `v1_suite()` and `CryptoPolicy.require`, for a suite id, wire code or label outside the catalogue |
+| `core.crypto.aead_uncatalogued` | `configuration` | building a `Keyring` or an `EnvelopeCipher`, or calling a `CryptoDepsModule`, over an AEAD whose name no catalogued suite carries; the message names the class and says to wire `AesGcmAead` or `ChaCha20Poly1305Aead` ([Reading more than one AEAD](../identity-tenancy-enc/encryption.md#reading-more-than-one-aead)) |
 | `core.crypto.policy_denied` | `validation` | `CryptoPolicy.require`, when the policy does not let the operation use the suite; `ensure_evidence()` in enforce mode, when the component's current evidence fails a requirement |
 | `core.crypto.key_purpose_mismatch` | `validation` | `CryptoPolicy.require(..., key=...)`, when the key's purpose, or its algorithm where known, does not match the suite |
 | `core.crypto.evidence_unknown` | `unavailable` | `ensure_evidence()` in enforce mode, when the component's current evidence is absent, expired or `unknown` under a requirement |

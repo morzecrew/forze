@@ -1,0 +1,38 @@
+# telltale: the graded decision rows of spec 0024. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 24
+decisions:
+- id: 1
+  text: |-
+    Closes the acquisition front door the rotating credential store punted; outbound direction, distinct from `forze_identity`/RFC 0009 inbound login — never conflated
+  state: locked
+- id: 2
+  text: |-
+    One `OAuth2TokenClient` serves both grant types; its `refresh` **is** the `CredentialExchangerPort` the rotating store and its sweeper drive — a single provider config closes the whole outbound lifecycle. This unification is why it is a kit, not two recipes
+  state: locked
+- id: 3
+  text: |-
+    Layered: pure `build_authorize_url` in `forze_identity/oauth` (HTTP-free, shared with inbound login); I/O client + handoff in `forze_kits/integrations/secrets` (co-located with rotator/sweeper)
+  state: locked
+- id: 4
+  text: |-
+    Acquisition = persist-before-observe + re-consent on failure (benign window); it does **not** inherit the rotating store's serialize-and-burn refresh discipline — the honest calibration is recorded so it is not over-copied
+  state: locked
+- id: 5
+  text: |-
+    Callback hardening is a fixed checklist (state-first constant-time, session-side PKCE, exact redirect_uri, provider-error handling, single-use code, secret-from-secrets, scope-downgrade visibility, open-redirect guard)
+  state: locked
+- id: 6
+  text: |-
+    Provider catalog, connect UI/routes, `SecretRef` scheme, and non-OAuth source auth stay app-level; the kit ships the callback *logic* as a helper, not a generated route
+  state: locked
+- id: 7
+  text: |-
+    token-endpoint route marked `egress_sensitive` (RFC 0022 gate) — the token and code cross the trust boundary
+  state: locked
+- id: 8
+  text: |-
+    Demand-gated on a first consumer (Linecust Ingestion); provider presets are a P3 follow-up against named sources, mirroring `builtin/idp`
+  state: recorded

@@ -10,7 +10,7 @@ from uuid import UUID
 
 import attrs
 
-from forze.application.contracts.crypto import KeyRef
+from forze.application.contracts.crypto import PLAINTEXT_REJECTED_CODE, KeyRef
 from forze.application.contracts.document import (
     DocumentCommandPort,
     DocumentQueryPort,
@@ -53,14 +53,15 @@ the smallest cap of any backend."""
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class UnreadableItem:
-    """One stored item a pass could not open, and why."""
+    """One stored item a pass failed on, and why: it did not open, or it held plaintext."""
 
     id: str | None
     """The document id or object key; ``None`` when the surface cannot name the item (a sealed
     SQLite spec lists no id without opening every row)."""
 
     code: str
-    """The error code its read raised, such as ``core.crypto.aead_auth_failed``."""
+    """The error code its read raised, such as ``core.crypto.aead_auth_failed``; for an item
+    holding plaintext, ``core.crypto.plaintext_rejected``, which a decoder refusing it raises."""
 
 
 # ....................... #
@@ -169,6 +170,10 @@ class VerifyReport:
 
     plaintext: int = 0
     """Values in an encrypted slot that were not envelopes."""
+
+    plaintext_items: tuple[UnreadableItem, ...] = ()
+    """Every item holding such a value, by id, with ``core.crypto.plaintext_rejected``. Listed
+    once each, while :attr:`plaintext` counts every value."""
 
     hooked: bool = False
     """Whether the surface's read path reported to the census. Judged only once an item is
@@ -618,7 +623,7 @@ async def _rewrite_object_in_place(
 
 
 async def _list_keys(query: StorageQueryPort, prefix: str | None, page_size: int) -> list[str]:
-    """Every key under *prefix*, sorted, so a checkpoint names a position in a fixed order."""
+    """Every key under *prefix* once, sorted, so a checkpoint names a position in a fixed order."""
 
     # Enumerate first, rewrite second. Paging and mutation must not interleave: the
     # storage contract makes no promise about *how* ``list`` orders its results, so a
@@ -628,7 +633,9 @@ async def _list_keys(query: StorageQueryPort, prefix: str | None, page_size: int
     # held (the payloads are still streamed one chunk at a time below). The listing is
     # stable only while no other writer deletes under the prefix: the port pages by
     # offset, so a delete on an earlier page moves later keys back one place, and the
-    # next page can start past a live key. Paging after a key needs a port change.
+    # next page can start past a live key. Paging after a key needs a port change. An
+    # insert on an earlier page moves later keys forward instead, so a key can come back on
+    # the next page: the set keeps each once.
     keys: list[str] = []
     offset = 0
 
@@ -641,7 +648,7 @@ async def _list_keys(query: StorageQueryPort, prefix: str | None, page_size: int
         keys.extend(item.key for item in page.objects)
         offset += len(page.objects)
 
-    return sorted(keys)
+    return sorted(set(keys))
 
 
 # ....................... #
@@ -1069,6 +1076,10 @@ async def verify_documents(
         unreadable_items=tuple(walk.unreadable),
         envelopes=census.envelopes,
         plaintext=census.plaintext.total(),
+        plaintext_items=tuple(
+            UnreadableItem(id=pk, code=PLAINTEXT_REJECTED_CODE)
+            for pk in sorted({str(_uuid(pk)) for _, pk in census.plaintext_ids})
+        ),
         hooked=bool(census.surfaces),
         synthetic=census.synthetic,
     )
@@ -1117,6 +1128,7 @@ async def verify_objects(
 
     census = EnvelopeCensus()
     unreadable: list[UnreadableItem] = []
+    plaintext: list[UnreadableItem] = []
     unread: list[str] = []
     read = gone = unobserved = 0
 
@@ -1152,6 +1164,9 @@ async def verify_objects(
         unobserved += seen.observed == 0
         census.merge(seen)
 
+        if seen.plaintext.total():
+            plaintext.append(UnreadableItem(id=name, code=PLAINTEXT_REJECTED_CODE))
+
     return VerifyReport(
         suites=frozenset(suites),
         key=key,
@@ -1162,6 +1177,7 @@ async def verify_objects(
         unreadable_items=tuple(unreadable),
         envelopes=census.envelopes,
         plaintext=census.plaintext.total(),
+        plaintext_items=tuple(plaintext),
         hooked=bool(census.surfaces),
         synthetic=census.synthetic,
     )

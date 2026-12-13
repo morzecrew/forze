@@ -1,0 +1,46 @@
+# telltale: the graded decision rows of spec 0043. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 43
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    The gate lives in `forze.base` (new `gating` module), not in `forze_kits` — it is a base primitive any framework package may apply, and kits must stay importable-optional. Changing this later means moving a public symbol.
+- id: 2
+  grade: LOCKED
+  text: |-
+    The guard runs in `model_validator(mode="before")` so every pydantic construction path shares one gate; `model_copy(update=...)` is refused separately. A guard on `__init__` alone is rejected as a guard on none.
+- id: 3
+  grade: LOCKED
+  text: |-
+    `model_construct` stays open and is documented as the ceiling, with a test asserting the bypass works. Fighting it (patching, metaclass tricks) is rejected: it would claim a security property Python cannot deliver, and §9's misreading risk becomes a lie.
+- id: 4
+  grade: LOCKED
+  text: |-
+    Neither mechanism is built until an in-tree consumer names itself (§10 Q1). This RFC is the design note item 07 called for, not a build order.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    The mint window is a per-gate `ContextVar` token, not a token-as-field (product's shape) — cleaner payloads, survives `model_validate_json`. If execution finds a pydantic path the ContextVar cannot cover, the token-as-field fallback is the recorded alternative.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The pinned-read scope lives in `forze_kits/scopes/pinned.py` mirroring `DistributedLockScope`'s ergonomics; a `resolve`/`build` pair is enough surface.
+- id: 7
+  grade: OPEN
+  text: |-
+    Facade shape: Protocol implemented per application vs. generated wrapper over a query port. The first consumer decides and logs the choice with its rationale.
+- id: 8
+  grade: OPEN
+  text: |-
+    Post-exit lifetime, both halves: whether a facade refuses use after its scope exits (a closed-over "stale" flag vs a plain closure), and whether `resolve` may own a resource needing a close hook on exit. Decide against the first consumer's failure mode: if a leaked facade can read a torn-down pin, add the flag; if the pin holds a backend resource, add the hook.
+- id: 9
+  grade: OPEN
+  text: |-
+    Second-scope policy per unit of work: refuse nesting with a ContextVar guard, or permit deliberate multi-pin reads. The structural guarantee is scope-wide (§5.2); this row is what would extend it request-wide. The first consumer decides and logs the choice.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Gated models do not deserialize through generic codecs: `model_validate` outside a mint window refuses, and re-entry from bytes goes through the owning package's mint or a signature (§8). If the first consumer's value must ride a codec path routinely, the recorded fallback is a codec-level mint hook — a departure to log, not to improvise.

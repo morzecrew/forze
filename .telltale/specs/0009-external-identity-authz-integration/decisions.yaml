@@ -1,0 +1,66 @@
+# telltale: the graded decision rows of spec 0009. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 9
+decisions:
+- id: 12
+  grade: ASSUMED
+  text: |-
+    **Introspection client credentials are inline, for now.** `SecretStr` or `str`, like the other identity presets. `SecretRef` support is a follow-up that needs a context-bound secrets seam on the verifier factory, and only widens the field's type.
+  origin: D-150
+- id: 13
+  grade: ASSUMED
+  text: |-
+    **A rejected external credential is an authentication failure; anything else is infrastructure.** One code per verifier family (`invalid_oidc_token`, `invalid_session_token`); an outage or a misconfigured client says nothing about the credential. Both fail closed.
+  origin: D-153
+- id: 14
+  grade: ASSUMED
+  text: |-
+    **Introspection requires the issuer.** It is recorded on every assertion, and a different `iss` in the response is refused.
+  origin: D-151
+- id: 15
+  grade: ASSUMED
+  text: |-
+    **Introspection requires an audience by default.** `require_audience=False` is the explicit waiver.
+  origin: D-152
+- id: 16
+  grade: ASSUMED
+  text: |-
+    **Verdict caches keep active verdicts only.** They count the TTL from the start of the call, and refuse a TTL above five minutes.
+  origin: D-154
+- id: 17
+  grade: ASSUMED
+  text: |-
+    **`ClaimsPath(..., item_key=)` reads lists of objects.** The Casdoor preset (P4) uses `item_key="name"` for roles.
+  origin: D-155
+- id: 18
+  grade: ASSUMED
+  text: |-
+    **Claim paths fill `{name}` placeholders after splitting on dots.** `email_claim` is a dotted path.
+  origin: D-156
+- id: 19
+  grade: ASSUMED
+  text: |-
+    **Org-derived tenant hints belong to `ClaimsTenantResolver`** (§8.3, P4), not to the roles extractor.
+  origin: D-157
+- id: 20
+  grade: ASSUMED
+  text: |-
+    **`_forze` in `VerifiedAssertion.claims` is written by the mapper alone.** An issuer-supplied one is dropped.
+  origin: D-158
+- id: 21
+  grade: ASSUMED
+  text: |-
+    **The whoami verifier is Kratos-shaped.** A second session endpoint generalizes it when one exists.
+  origin: D-159
+- id: 22
+  grade: ASSUMED
+  text: |-
+    **Discovery and remote-verifier endpoints are https**, or http on loopback only. Algorithms are never read from the discovery document.
+  origin: D-160
+- id: 23
+  grade: ASSUMED
+  text: |-
+    **The `private_key_jwt` audience is explicit configuration**, conventionally the issuer.
+  origin: D-161

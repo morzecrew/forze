@@ -218,6 +218,20 @@ class TestTheFieldCodec:
         assert census.plaintext == {"people": 1}
         assert census.synthetic
 
+    @pytest.mark.parametrize("kms", [_AsyncOnlyKms, MockKeyManagement])
+    async def test_a_plaintext_value_is_kept_with_its_row_id(self, kms: Any) -> None:
+        """Per batch or per row, the pre-pass names each row holding plaintext."""
+
+        codec = _codec(kms())
+        rows = [{"id": str(n), **row} for n, row in enumerate(await _rows(codec))]
+
+        with observe_envelopes() as census:
+            await codec.prepare_decrypt(rows)
+            codec.decode_mapping_many(rows)
+
+        assert census.plaintext == {"people": 1}
+        assert census.plaintext_ids == {("people", "2")}
+
     async def test_a_sync_pre_pass_codec_decodes_inline_while_bound(self) -> None:
         codec = _codec(MockKeyManagement())
         rows = await _rows(codec)
@@ -248,10 +262,10 @@ class TestTheFieldCodec:
         )
         await codec.prepare_encrypt()
         rows = [
-            codec.encrypt_mapping({"email": "a@x"}),
-            {"email": "legacy plaintext"},  # not base64
-            {"email": "abcd"},  # base64, shorter than any ciphertext
-            {"email": None},
+            {"id": "0", **codec.encrypt_mapping({"email": "a@x"})},
+            {"id": "1", "email": "legacy plaintext"},  # not base64
+            {"id": "2", "email": "abcd"},  # base64, shorter than any ciphertext
+            {"id": "3", "email": None},
         ]
 
         with observe_envelopes() as census:
@@ -261,6 +275,7 @@ class TestTheFieldCodec:
         assert [row.email for row in decoded] == ["a@x", "legacy plaintext", "abcd", None]
         assert not census.envelopes
         assert census.plaintext == {"people": 2}
+        assert census.plaintext_ids == {("people", "1"), ("people", "2")}
         assert census.surfaces == {"people"}
 
     @pytest.mark.parametrize("fields", [frozenset(), frozenset({"note"})])

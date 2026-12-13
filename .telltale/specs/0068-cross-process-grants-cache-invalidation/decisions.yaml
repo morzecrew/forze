@@ -1,0 +1,74 @@
+# telltale: the graded decision rows of spec 0068. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 68
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Grants stay in process memory; only invalidations travel, and the TTL remains the backstop for anything a broadcast does not reach. Changing this means a shared cache and a per-decision round trip.
+- id: 2
+  grade: LOCKED
+  text: |-
+    An invalidation is broadcast only after the change commits, at the same point the local forget runs. Broadcasting before commit would let other processes re-cache state the commit is about to replace.
+- id: 3
+  grade: LOCKED
+  text: |-
+    A process that may have missed broadcasts flushes its whole grants cache, on every `CacheInvalidation(key=None)`. Serving grants across an unacknowledged gap is the failure this RFC exists to prevent.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    The transport is the cache contract's `SupportsInvalidationPush` (Redis `CLIENT TRACKING` today), carried by marker keys under a dedicated static namespace and written through `set_versioned`, the path the push tracks — not the pub/sub ports, which cannot signal a gap.
+- id: 5
+  grade: LOCKED
+  text: |-
+    Configuring a broadcast that cannot run — no grants cache, a port without push, a `None` subscription — fails at startup. A silent fall-back to TTL-only would leave the app believing revocation is prompt.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    A failed publish after commit is logged and counted, never raised to the caller: the write has committed and cannot be undone, and the TTL bounds the effect.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    How app code reaches `invalidate_grants`, accepted by the maintainer on 2026-11-04 (D-105): it calls `invalidate_grants(ctx, kernel, principal_id=None)` with the kernel it registered. There is no port and no dependency key; the resolver's own `forget` serves role assignment.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    What the marker value carries, accepted by the maintainer on 2026-11-04 (D-106): its version token and nothing else. Anything a subscriber could act on has to travel in the key.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    A received invalidation advances the cache epoch exactly as a local one does, so a read in flight is not stored after it.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Self-echo is not suppressed: the publishing process receives its own marker and forgets again, which is idempotent.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    While a configured broadcast has no live subscription in the process, decisions read the bindings instead of the cache, and each one outside a transaction is counted. A missing step costs the cache's speed, never the revocation's reach. Row 5 covers a step that runs and cannot subscribe; this row covers one that never runs. (D-107)
+- id: 12
+  grade: ASSUMED
+  text: |-
+    The subscription needs a process that keeps running; a serverless runtime refuses the step rather than trust a listener it freezes. (D-108)
+- id: 13
+  grade: ASSUMED
+  text: |-
+    The mock push is opt-in per route, delivers inside the write and models no expiry; latency and the expiry flush are outside the simulation. (D-109)
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Startup refuses a tenant-aware marker route; a marker names a principal, and the forget it causes spans tenants. (D-111)
+- id: 15
+  grade: ASSUMED
+  text: |-
+    Startup waits, up to ten seconds, for the push stream to be live, through an additive keyword on the push contract; a port that answers "subscribed" but never connects fails startup like one that declines. (D-112)
+- id: 16
+  grade: ASSUMED
+  text: |-
+    The end of a push stream is an event; a subscriber that relies on push stops trusting its cache on it. (D-113)
+- id: 17
+  grade: ASSUMED
+  text: |-
+    A keepalive `PING` unanswered within five seconds is a gap in the stream, and row 3's flush applies. (D-114)

@@ -1,0 +1,39 @@
+# telltale: the graded decision rows of spec 0033. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 33
+decisions:
+- id: 1
+  text: |-
+    Per-backend triage with a **published, queryable, test-asserted** capability matrix (the 0016 shape); adapters never emulate a capability the backend lacks
+  state: locked
+- id: 2
+  text: |-
+    Airbyte `accepts_parameters=False` ⇒ per-tenant definitions mandatory ⇒ **`tagged` refused at freeze**, not merely discouraged
+  state: |-
+    **locked** (upgrade of the source specification; promoted 2026-08-03 with RFC 0031 decision 2, same principle — a precondition that only lives in prose is one deployment from being violated)
+- id: 3
+  text: |-
+    No connection-mutating method ships on the Airbyte adapter or its client port — the `PATCH`-then-`POST` race is prevented structurally, by absence
+  state: locked
+- id: 4
+  text: |-
+    Dagster declares `supports_idempotency_key=False` rather than emulating via tags; honest refusal beats an unsafe `True`
+  state: locked
+- id: 5
+  text: |-
+    Dagster partitions are not mapped into the run port; if ever needed, a separate optional protocol
+  state: locked
+- id: 6
+  text: |-
+    Managed Airflow variants are client configuration, not adapters, until a real API divergence appears; support is claimed only where a battery has run
+  state: locked
+- id: 7
+  text: |-
+    §5 is a merge gate with per-item consequences, not a checklist; item 4 (Dagster `runId`) is re-checked at every pickup because it would delete a mitigation in RFC 0032
+  state: locked
+- id: 8
+  text: |-
+    Every fact here is drafting-time (2026-08) and carries a version; the matrix is maintained, not written once
+  state: recorded

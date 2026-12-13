@@ -1,0 +1,25 @@
+# telltale: the graded decision rows of spec 0020. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 20
+decisions:
+- id: 1
+  text: |-
+    Reverse the `sources.py` "REST/Glue ATTACH out of scope" note — it predates extension support; catalog attach becomes the main road, metadata-path the fallback
+  state: locked
+- id: 2
+  text: |-
+    DuckDB floor bump to `>=1.4.2` accepted and priced (regression run + pinned extension version)
+  state: proposed
+- id: 3
+  text: |-
+    Engine-side lake writes are procedures-shaped registered statements if ever built; the dynamic-read plane stays read-only permanently
+  state: locked
+- id: 4
+  text: |-
+    Stream sink exactly-once = offset range in snapshot summary properties (table as its own offset store), 0018 `commit_ref` generalized
+  state: locked
+- id: 5
+  text: "W2–W4 demand-gated with named triggers; W1 ships with 0018 adoption"
+  state: locked

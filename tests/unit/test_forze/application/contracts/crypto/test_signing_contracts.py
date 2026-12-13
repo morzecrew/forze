@@ -117,6 +117,15 @@ class TestVerificationKey:
     def test_a_suite_that_is_not_a_catalogued_signature_suite_is_refused(self, suite: str) -> None:
         _declaration(lambda: VerificationKey(key=_identity(), suite=suite, public_key=bytes(32)))
 
+    def test_an_unknown_suite_is_refused_without_echoing_it(self) -> None:
+        planted = "fzsig1/planted-canary"
+        refused = _declaration(
+            lambda: VerificationKey(key=_identity(), suite=planted, public_key=bytes(32))
+        )
+
+        assert refused.details is None
+        assert planted not in str(refused) and planted not in repr(refused)
+
     @pytest.mark.parametrize(
         "identity",
         [

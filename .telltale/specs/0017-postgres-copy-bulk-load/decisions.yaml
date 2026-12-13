@@ -1,0 +1,38 @@
+# telltale: the graded decision rows of spec 0017. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 17
+decisions:
+- id: 1
+  text: |-
+    Two tiers, no third plane: kernel `copy_rows` for the raw zone, `COPY` behind the unchanged `AnalyticsIngestPort` for the governed zone; `BulkLoadPort` foreclosed
+  state: locked
+- id: 2
+  text: |-
+    `target`/`columns` composed via `psycopg.sql` — string-formatted identifiers never appear in the surface or its callers
+  state: locked
+- id: 3
+  text: |-
+    Text format default; binary opt-in with explicit `column_types`; mismatches fail loud. **Amended 2026-08-13:** "fail loud" needed enforcing, not just declaring — binary silently stored JSON *text* as a quoted string, so a `str` for a declared json column is refused
+  state: locked
+- id: 4
+  text: |-
+    All-or-nothing preserved; no skip-bad-rows mode ever; data errors must surface `COPY` line context
+  state: locked
+- id: 5
+  text: |-
+    `max_append_rows` re-rationalized as a latency/memory guard (Postgres default raised 10k → 100k), not removed — a governed route still refuses surprise mega-calls. BigQuery's 10k is untouched: there it *is* a wire limit (`insertAll`), not a guard
+  state: locked 2026-08-13
+- id: 6
+  text: |-
+    `append_stream` contract addition demand-gated (no current consumer); `COPY TO` export not built (portability uses JSONL by design)
+  state: locked
+- id: 7
+  text: |-
+    W2 ships only if the interleaved A/B evidence confirms the win — perf claims are measured, never assumed. **Satisfied 2026-08-13: 20–79× across the grid** (status block)
+  state: locked
+- id: 8
+  text: |-
+    **W4 promoted 2026-08-03** — the BigQuery-load-job trigger fired (DWH consumer, RFC 0028–0030). Load jobs get their own capability-gated, visibly-asynchronous surface; never hidden behind `append`; staged via the storage plane; paired with 0030 P2 as its stage step. Storage Write API recorded, no trigger
+  state: proposed

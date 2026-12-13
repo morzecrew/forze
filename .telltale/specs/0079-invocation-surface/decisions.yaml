@@ -1,0 +1,94 @@
+# telltale: the graded decision rows of spec 0079. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 79
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Only boundary code sets the surface, from a constant in its source. No framework code reads it from a header, query parameter, frame field, payload key, broker header, Temporal header or event-envelope key. Attribution a caller can choose is worse than none, and reopening this would change what every row already written can be trusted for. Application code can still construct metadata with any valid token, since the constructors are public; against that, the mitigation is documentation only.
+- id: 2
+  grade: LOCKED
+  text: |-
+    The surface is attribution, never authority. No framework hook, policy, guard or exposure check reads it, and the docs tell applications not to. An application's own boundary can set any valid token, so a check on it proves nothing; per-surface access is exposure (RFC 0077 §5.2).
+- id: 3
+  grade: ASSUMED
+  text: |-
+    The field is an open `str`, validated against `^[a-z][a-z0-9_]{0,31}$` at construction (`configuration`, `invocation_surface_invalid`), with the framework's values in an `InvocationSurface` StrEnum. A closed enum would refuse an application's own boundary.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    One well-known value per framework boundary implementation, because each resolves identity by its own rule: `http`, `websocket`, `socketio`, `mcp`, `cli`, `inbox`, `temporal`, `inngest`, `durable` (the self-hosted runner), and the default `unknown`. There is no value for nested calls, for the scheduler, or for "internal".
+- id: 5
+  grade: ASSUMED
+  text: |-
+    `InvocationMetadata.surface` and `mint_invocation_metadata(surface=)` are keywords that default to `unknown`, so no constructor breaks. A test asserts that every framework call site passes its own value.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Each hop's boundary names itself, and no envelope carries the surface. There is no `origin_surface`; the origin is reached through `correlation_id`. Adding one later is additive, but it would read from forgeable envelopes (§5.4).
+- id: 7
+  grade: ASSUMED
+  text: |-
+    A nested call keeps the enclosing invocation's surface: agent tools, an operation that calls another, a saga step inside a run. An agent is attributed by `actor_ids`, not by the surface.
+- id: 8
+  grade: LOCKED
+  text: |-
+    The name is `surface` on the object and the audit column, accepted by the maintainer on 2026-11-23 (§10 Q2) over `ingress`. The log key is `invocation_surface` and the span attribute is `forze.invocation_surface`. Both are emitted on every operation: from the metadata, or as `unknown` when none is bound (a top-level operation's entry binds the log key; `_span_attributes` falls back). Bare `surface` is the port-call log key, and structlog lets the event's key win over a bound one.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    P1 binds metadata in the two framework cases that still run operations without it: the self-hosted durable runner, and inbox messages without a correlation header. WS command frames and Socket.IO events (#686) and Inngest calls (#683) already mint metadata, so P1 only adds their constant. Which ids a durable attempt binds is §10 Q4.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    The token is validated when `InvocationMetadata` is constructed, by a set lookup for the well-known values and the pattern otherwise. P1 measures it with the perf suite (CONTRIBUTING → Performance regression gate). If it regresses the gate, validation moves to `mint_invocation_metadata` and the framework's own call sites, and direct construction goes unchecked.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    `AuditEntry` gains an optional `surface` string, `None` by default. The audit hook fills it from the bound metadata, never from the arguments, and records `unknown` when no metadata is bound. `None` is left for legacy rows and for writers that do not set it. This extends RFC 0060 decision 2's rule.
+- id: 12
+  grade: LOCKED
+  text: |-
+    `AuditEntry` also gains `execution_id` and `correlation_id` in the same change and the same migration, accepted by the maintainer on 2026-11-23 (§10 Q1). The audit records them as tracing context, not evidence: the execution id is minted by the server at every framework boundary, but the correlation and causation ids come from the caller or the hop: the client over HTTP, the event envelope or the run id on Inngest.
+- id: 13
+  grade: LOCKED
+  text: |-
+    The audit collection stores the new fields as nullable, queryable fields that cannot be sealed. The change is additive, but a Postgres trail refuses to start until a required migration runs (`ALTER TABLE … ADD COLUMN`, no backfill, an optional index on `surface`); MongoDB and the mock need none. P2 ships with a **Required migration** marker and the SQL, with no opt-in flag, accepted by the maintainer on 2026-11-23 (§10 Q3).
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Integration events and the outbox do not carry the surface. The consumer records `inbox`, and the publisher's surface is reached through the event's correlation id.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    RFC 0060's prose stays. When P2 lands, its decision table gets one appended row that cites this RFC (§5.6).
+- id: 16
+  grade: ASSUMED
+  text: |-
+    No metric label, no surface on versioned corrections, no correlation across the self-hosted durable hop, and no configurable HTTP value in this RFC. Each waits for a named consumer (§8).
+- id: 17
+  grade: ASSUMED
+  text: |-
+    Every self-hosted durable attempt binds a fresh execution id and the run id as its correlation id, settling §10 Q4 at its lean. A claim must begin and end within one attempt: one begun before a recovery and committed after it is refused with `conflict`. (D-200)
+- id: 18
+  grade: ASSUMED
+  text: |-
+    The correlation id is the run id when it is a UUID, otherwise a UUIDv5 derived from it under a fixed namespace. (D-201)
+- id: 19
+  grade: ASSUMED
+  text: |-
+    A durable attempt records the execution id of the invocation it runs inside, if any, as its causation. Nothing is persisted for it, so a recovered attempt keeps no link to the caller that started the run: it records the invocation `recover` runs inside, if any, and none otherwise. (D-202)
+- id: 20
+  grade: ASSUMED
+  text: |-
+    The durable runner rebinds metadata for every attempt, including a `run_now` inside another invocation. The caller is linked through the causation id only. (D-203)
+- id: 21
+  grade: ASSUMED
+  text: |-
+    Every inbox delivery binds a fresh execution id, even under metadata bound around the call, so it owns its own claims. The correlation id comes from the header, else the bound metadata, else it is fresh. The causation id comes from the event-id header, else the bound execution id. (D-204)
+- id: 22
+  grade: ASSUMED
+  text: |-
+    The `unknown` surface is bound per top-level operation with no metadata, through structlog's public API, at about 1 µs a dispatch. Validation stays at construction (decision 10 held). The maintainer chose this bind over a processor in `configure_logging`, which would cost nothing at dispatch but reach only apps that use `configure_logging`. (D-205)

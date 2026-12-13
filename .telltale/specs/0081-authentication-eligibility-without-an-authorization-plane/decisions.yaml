@@ -1,0 +1,82 @@
+# telltale: the graded decision rows of spec 0081. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 81
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    The default stays `eligibility="policy_principal"`. erp-backend, eis-backend and hh-backend-v2 depend on it for deactivation. A default that varies by wiring, or a permissive one, would remove deactivation silently from any application that forgot to choose, against RFC 0061's rule that the dangerous default is the safe one. The same rule binds the presets (row 6).
+- id: 2
+  grade: LOCKED
+  text: |-
+    `allow_all` keeps its meaning, every principal eligible, and only an application's explicit `eligibility="allow_all"` selects it. No preset, default or fallback chooses it, and no new literal aliases it (`authn_only` rejected, §5.8 A2). Reopening this would undo the posture finding's premise (row 9).
+- id: 3
+  grade: LOCKED
+  text: |-
+    Only `ConfigurablePolicyPrincipalEligibility` takes the RFC 0069 skips: the token skip (`AdmittedTokenEligibilityAdapter`) and the API-key skip (`ApiKeyEligibilitySkip`). Both key on that class positively. The skip is sound because every deactivating write raises a policy-principal epoch and issue locks the Postgres row, and no other gate can vouch for either. The epoch raise's principal lock keeps its negative test (`_principals_to_lock`: every gate except `allow_all`). A custom gate that reads `authz_policy_principals` row-locked therefore still orders its issue against the raise.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    `AuthnDepsModule.eligibility` widens to `Literal["policy_principal", "allow_all"] \| PrincipalEligibilityDepPort`. It is one field, not a second one. A factory is registered routed exactly where the literals' factories are. A string other than the two literals, and a non-callable, are refused at construction (`authn_eligibility_invalid`).
+- id: 5
+  grade: ASSUMED
+  text: |-
+    Authn gains no principal registry of its own: no table, no spec. The gate reads whatever registry the deployment has: the authz plane, the application's table, or a preset's config (§5.8 A4).
+- id: 6
+  grade: ASSUMED
+  text: |-
+    `local_identity_deps` defaults to `ConfigurableLocalPrincipalEligibility`, which decides when the gate is built. If `FrozenDepsRegistry.resolvable(DocumentQueryDepKey, route="authz_policy_principals")` holds (routed, or a plain fallback such as the mock's), it builds today's policy-principal gate. Otherwise it admits exactly the principals `config.api_keys` names and refuses any other with `authentication` "Principal not found". The config gate therefore engages only where today's preset cannot authenticate at all, and no working deployment loses deactivation (§5.8 A9). An explicit `eligibility=` skips detection. Trust statement for the config gate: the config is the registry, and removing a principal's last key and restarting deactivates it.
+- id: 7
+  grade: LOCKED
+  text: |-
+    The boot-time requirement check, accepted by the maintainer on 2026-11-04 (§10 Q1) and shipped in P3, after P1 and P2: a provider may declare `Requirement(key, route, remedy)` frames through `DeclaresRequirements`. A new read-only `ProviderStore.providers()` walks the public `plain_deps` and `routed_deps` mappings. `DepsRegistry.freeze()` refuses (`configuration`, `dependency_requirement_unbound`) a declared frame that has neither its route nor a plain fallback registered. The check is per provider, not per module, so wiring passed as built `Deps` is covered. Errors name keys and routes, never values.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    If row 7 lands, `ConfigurablePolicyPrincipalEligibility` declares `(DocumentQueryDepKey, "authz_policy_principals")`, with a remedy naming the three ways out: wire the authz document, pass a gate, or declare `allow_all`. The same refusal reaches `oidc_bootstrap_identity_deps` without authz, and that preset's gate is otherwise unchanged. The local preset's factory declares nothing (§5.3).
+- id: 9
+  grade: LOCKED
+  text: |-
+    The `allow_all` posture finding refuses under a production posture, accepted by the maintainer on 2026-11-04 (§10 Q2) over warning-only. As designed, `AuthnDepsModule` is `PostureAware` and reports `authn_eligibility:<route>` (P2). Provider-level collection, with one `ConfigurableAllowAllEligibility` per route, covers built `Deps` (P3). There is one construction warning without a posture. Under a production posture, including an unset environment, the boot is refused unless `Exempt` covers it. That is breaking for bi-backend.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    The mock-server examples keep their policy-principal seed (`app.py:191-198`, `served.py:37-46`), and the mock-server docs warning stays. On the mock the plain fallback resolves the document, so the preset keeps today's gate there.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    `principal_deactivation` still requires `authz_route` (`module.py:312-316`). An application with its own registry deactivates there and revokes tokens itself (§8).
+- id: 12
+  grade: ASSUMED
+  text: |-
+    `Requirement` (keyword-only `key`, `route` and `remedy: str`) and `DeclaresRequirements` live in `forze.application.contracts.deps.requirements` and are exported from `forze.application.contracts.deps`. The remedy is a string on the record. Accepted by the maintainer on 2026-11-23. (D-289)
+- id: 13
+  grade: ASSUMED
+  text: |-
+    `ConfigurablePrincipalDeactivation` declares `(PrincipalRegistryDepKey, authz_route)` and `(TokenLifecycleDepKey, <its route>)`, so deactivation without either is refused at freeze, in the same **Breaking** entry. Accepted by the maintainer on 2026-11-23. (D-290, D-295)
+- id: 14
+  grade: ASSUMED
+  text: |-
+    No built-in credential-backed gate in this RFC. It is demand-gated on a consumer that needs a deactivation switch without an authz plane and accepts the registration carve-out (§5.8 A3).
+- id: 15
+  grade: ASSUMED
+  text: |-
+    W4 ships ahead of W3, at module level, in its own phase (P2), with no core change. Built-`Deps` `allow_all` wiring gets only the warning until P3's provider walk. No preset selects `allow_all`, and the one known consumer with a production posture passes the module.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    The P2 changelog entry shows the `Exempt` line, and the consumers it affects are named in the PR only. (D-288)
+- id: 17
+  grade: ASSUMED
+  text: |-
+    Only an instance declares requirements or posture findings. A class registered as a factory declares nothing. (D-291)
+- id: 18
+  grade: ASSUMED
+  text: |-
+    One refusal names every unbound requirement, sorted, and each distinct remedy once. (D-292)
+- id: 19
+  grade: ASSUMED
+  text: |-
+    `DepsRegistry.freeze()` collects posture findings from modules and then from registered providers, keeping one per `(target, rule)`. (D-293)

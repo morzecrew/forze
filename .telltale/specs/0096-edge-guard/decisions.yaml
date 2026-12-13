@@ -1,0 +1,90 @@
+# telltale: the graded decision rows of spec 0096. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 96
+decisions:
+- id: 1
+  grade: ASSUMED
+  text: |-
+    One `EdgeGuardMiddleware` runs every check in a fixed order: the header wrapper around everything, then `Host`, `Origin`, `Content-Length`, and the counting `receive`. Each check is a pure function that stays importable. Four small middlewares were rejected for their ordering risk (§5.1).
+- id: 2
+  grade: ASSUMED
+  text: |-
+    The guard is added with `app.add_middleware`. `AllowlistCORSMiddleware` goes outermost, the guard next, every other forze middleware inside. `check_edge_guard`, run by `run_startup_checks`, refuses more than one guard per app and any forze middleware other than a `CORSMiddleware` subclass outside it; third-party middlewares are not judged. A guard wrapping the app from outside is unsupported and renders the default envelope. Order settled by the maintainer, 2026-12-03.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    `Host` must be exactly `host` or `host:port`, parsed strictly, and equal to the authority of an origin in `origins` (default port written or omitted) or to an `extra_hosts` entry. Missing, repeated or malformed is refused. It applies to HTTP and WebSocket scopes. No wildcards and no exempt paths in P1; probes set `Host` or use `extra_hosts`. 421, `edge_host_refused`, kind `precondition`.
+- id: 4
+  grade: LOCKED
+  text: |-
+    The `Origin` check covers every unsafe request, with or without a cookie. `null` and malformed origins never match and are never read as missing. A missing `Origin` is refused except on a path matching `no_origin_paths`, and the exemption admits only an absent header, never a foreign or `null` one. Loosening any clause changes the threat model the guard is documented against. 403, `edge_origin_refused`, kind `authorization`. The missing-`Origin` refusal was settled by the maintainer, 2026-12-03.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    An origin passes when it is exactly one of `origins` (scheme, host, port) or allowed by `OriginAllowlist.parse(cross_origins)`, never by comparison with `Host`. That avoids the default-port ambiguity of `Host` and breakage behind a proxy that rewrites it, and loses only a post between two origins of the same app.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Unsafe means outside `_SAFE_METHODS` (GET, HEAD, OPTIONS, TRACE), the set `CookieCsrf` uses. The request asked for GET and HEAD only; a browser cannot send OPTIONS cross-site without a preflight, nor TRACE at all.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    No `Referer` fallback and no `Sec-Fetch-Site`. Fetch sends `Origin` on every non-GET/HEAD request, so `Origin` alone decides, and a request without one is a non-browser client.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    A WebSocket upgrade gets the `Host` check, and the `Origin` check when an `Origin` is present; without one it passes, as the realtime route's check passes it. Refusal is a 1008 close before `accept`, with no rendered body in P1.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    `no_origin_paths` and `body_limits` keys are Starlette route templates, compiled with `compile_path` and matched against the full path or the path relative to `root_path`, as `path_is_listed` reads entries. No regexes and no bare prefixes. The startup check refuses a template that matches no served route.
+- id: 10
+  grade: LOCKED
+  text: |-
+    Body caps count bytes as they arrive and never buffer. A `Content-Length` over the cap is refused before the app is called, so before its first `receive`. A later phase must not buffer to measure; a buffering cap is the memory problem this RFC exists to remove.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    When the count passes the cap and no response has started, the guard sends the 413 itself. On HTTP/1.x it adds `Connection: close`. From then on the app's `receive` returns `http.disconnect` and its later sends are dropped. After a started response, the app only sees the disconnect. Raising from `receive` was rejected: FastAPI answers 400 for it and `LoggingMiddleware` 500.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    `max_body: int \| None = None`, where `None` means no default cap, as today. `body_limits` maps a template to its own cap, and when several match, the smallest wins. 413, `edge_body_too_large`, kind `validation`, `details={"max_body": cap}`. P2 is additive to P1's signature.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    `build_core_exception_response` gains `status=`, and the precedence is `status_by_code`, then `status=`, then the kind's status. No new kind. Codes are flat and prefixed `edge_*`, in the package's style. Messages are fixed and never echo a header value.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    `SecureHeaders` defaults: no CSP, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff`, no `no-store` prefixes. Each header is set only when the response lacks it, so a route wins and nothing clashes. `no-store` prefixes match on a segment boundary, and the guard's refusals always carry `no-store`. `headers=None` turns the wrapper off.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    `referrer_policy="no-referrer"` is refused at construction. It makes a browser send `Origin: null` on a form post from the app's own pages, which row 4 refuses.
+- id: 16
+  grade: OPEN
+  text: |-
+    How forze's Scalar docs page lives under an app's strict CSP: the docs route sets its own policy naming its CDN, or the docs restrict where they are served. Settled in P1 by a test serving the docs page through the guard.
+- id: 17
+  grade: OPEN
+  text: |-
+    `LoggingMiddleware` logs a `ClientDisconnect` during a body read as a client disconnect, not as a critical unhandled exception with a 500. That covers the guard's disconnect and a real one. Settled in P2.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    The guard logs each refusal once at `info` through `Logger("fastapi.edge")`: code, method, path, and the refused value repr'd and cut to 200 characters.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Starlette's `TrustedHostMiddleware` and `RequestBodyLimitMiddleware` are not reused or subclassed. Their refusals are plain text with no code, the body cap is missing from forze's floor, and FastAPI wires neither. forze owns `Host` parsing from here on.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    `CookieCsrf` and `CustomHeadersMiddleware` are unchanged by this RFC, and both gates run when an app installs the guard. `CookieCsrf`'s origin comparison is out of scope here.
+- id: 21
+  grade: ASSUMED
+  text: |-
+    The generated upload route's cap is out of scope here; the startup check does not compare it with the guard's caps.

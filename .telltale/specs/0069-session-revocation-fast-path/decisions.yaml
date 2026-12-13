@@ -1,0 +1,121 @@
+# telltale: the graded decision rows of spec 0069. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 69
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    ~~Redis holds admissions, never revocations: any missing or unreadable key means "ask Postgres". A deny-list design makes every lost key an admitted revoked session.~~ — **superseded by row 14**: every state Redis holds now expires, and Postgres answers every miss
+- id: 2
+  grade: LOCKED
+  text: |-
+    ~~Readers never write. A verification that misses takes the authoritative path and stores nothing, so no read can race an invalidation into a stale admission.~~ — **superseded by row 15**: a lookup writes, but never overwrites and never outlives its read
+- id: 3
+  grade: LOCKED
+  text: |-
+    ~~An invalidation is staged in the outbox inside the transaction that changes the rows, and is never best-effort; the route declares `require_transaction=True` so a non-transactional revocation fails loudly. Losing one admits a revoked session until the session expires.~~ — **superseded by row 16**: revocations write through after commit, and `ttl` bounds a lost write
+- id: 4
+  grade: LOCKED
+  text: |-
+    ~~An admission is written before the session row commits. Step 1 mints or reads the generation with Redis's time; step 2 writes the record only before a deadline set from that time. The issuer commits once step 2 answered or the deadline passed. Written after the commit, a delayed write could land after the session's own invalidation, or a principal-wide one, and admit a revoked session.~~ — **superseded by row 17**: nothing is written when a session is issued
+- id: 5
+  grade: ASSUMED
+  text: |-
+    ~~A generation is a random 128-bit value, not a counter, so a generation minted after a flush or a drop matches no surviving record. A principal-scoped invalidation drops it; the next session issued mints a fresh one.~~ — **superseded by row 18**: the epoch is a counter held in Postgres
+- id: 6
+  grade: ASSUMED
+  text: |-
+    ~~The revocation paths get their transaction from a transaction route the authn kit binds on its operations (`build_authn_registry(tx_route=...)`), and the adapters stage through an outbox port their deps factory builds per request. An adapter-level scope would thread a transaction manager through every adapter and nest awkwardly in an app's own transaction.~~ — **superseded in part by row 16**: the transaction route shipped in phase 1; the outbox staging half is gone
+- id: 7
+  grade: ASSUMED
+  text: |-
+    The admission keys are carried by a dedicated `SessionAdmissionPort` (Redis and mock adapters, one conformance battery), not the cache contract, whose L1 layer, early expiry and soft deletes allow stale reads and which has no `SET NX`.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    ~~Startup refuses the fast path when its outbox route has no `OutboxWake`, since the window would silently become the poll interval.~~ — **superseded by row 16**: there is no outbox route
+- id: 9
+  grade: LOCKED
+  text: |-
+    ~~The eligibility read stays until every session-issuing flow, login and refresh, serializes with deactivation (a locking read of the policy principal in the issuing transaction) and every write of `is_active=False` drops the generation. Then an eligibility decorator treats a present generation as eligible; the orchestrator and `VerifiedAssertion` do not change. Skipping it earlier admits a principal deactivated while it logged in.~~ — **superseded by row 25**: the same preconditions, with the epoch in place of the generation
+- id: 10
+  grade: ASSUMED
+  text: |-
+    The fast path is bounded by its own timeout (default 50 ms) behind a circuit breaker from the resilience executor, so a Redis outage costs a few timeouts rather than one per verification. Its errors and timeouts are counted, never raised.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    ~~The fast path never refuses; refusal and its error codes stay with the authoritative path.~~ — **superseded by row 22**: the fast path refuses from states that only move one way
+- id: 12
+  grade: LOCKED
+  text: |-
+    ~~The fast path admits only while a freshness fence exists, and only the relay refreshes it, after a pass that finds the admission route with no `failed` row and nothing pending or processing older than the tolerance. Processing age comes from an admin-port probe phase 2 adds, since `oldest_pending_age` misses a stranded claim. Delivery alone cannot bound the window, because the relay parks a row after its last attempt and nothing drains a parked row on its own.~~ — **superseded by row 16**: with an expiry on every state, `ttl` bounds the window without a fence
+- id: 13
+  grade: ASSUMED
+  text: |-
+    ~~The fence TTL defaults to 10 s and the tolerance to 5 s, and the admission route's relay polls inside the TTL. The defaults trade idle polling against the worst-case window.~~ — **superseded by row 16**: there is no fence
+- id: 14
+  grade: LOCKED
+  text: |-
+    Postgres is the only truth. Redis caches states a lookup read there, each with an expiry, and any missing or unreadable key means "read Postgres".
+- id: 15
+  grade: LOCKED
+  text: |-
+    A lookup writes what it read with `SET NX PXAT`, at Redis's time when its read script ran plus `ttl`, and writes nothing inside a transaction. A revocation's write overwrites it: `SET` for `revoked`, and for the epoch a max-set of the value it reads from Postgres at write time, expiring at Redis's time before that read plus `ttl`. It never writes the value it raised to, which a newer raise may already have made stale. Together these expire every stale state within `ttl` of the revocation's commit, in Redis's clock (§13.3).
+- id: 16
+  grade: LOCKED
+  text: |-
+    A revocation writes its states through after commit (`run_or_defer`), retried `write_attempts` times. If every attempt fails it logs at error level, and the operation still succeeds. A revoked credential can be admitted for at most `ttl` after its commit. That happens only when the write never lands (failed, the process died before the drain, or the process lacked the configuration), or when the revocation's key is lost while an earlier lookup is still writing (§13.5). No outbox route, wake or fence.
+- id: 17
+  grade: ASSUMED
+  text: "Nothing is written to Redis when a session is issued; lookups populate."
+- id: 18
+  grade: ASSUMED
+  text: |-
+    The principal epoch is an integer in Postgres, raised in the transaction of every revocation that ends all of a principal's sessions, and carried as the `pep` claim. A token whose `pep` is behind it is refused, and one ahead of a cached epoch is a miss. The epoch's row is never deleted while a token might carry it.
+- id: 19
+  grade: OPEN
+  text: |-
+    Where the epoch lives and how each backend raises it atomically. The lean is a forze-owned epochs relation, which leaves the principal model alone.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    Access tokens gain `fam` and `pep` only when the fast path is configured. A token without them takes the authoritative path until it lapses.
+- id: 21
+  grade: ASSUMED
+  text: |-
+    `session_binding` is `"session"` by default (a rotated session's tokens are refused, as today) or `"family"` (admitted while the family is live). On a Redis error, the verifier makes the same checks from Postgres through the same lookup routine. An outage therefore never admits what the fast path would refuse, and within the window it can refuse sooner.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    The fast path refuses with today's codes, because `revoked` and the epoch only move one way. States are keyed under the token's subject and carry the tenant, compared only when both sides name one.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    The verifier and every revoking adapter read one configuration value, so one process cannot run readers without writers. The fast path is refused when either registry's `tx_route` is `None`: the authn write-through would run inline and fail the operation, and a tenant switch would read the epoch without its lock.
+- id: 24
+  grade: ASSUMED
+  text: |-
+    `ttl` is required and has no default: it is the window, and the operator picks it.
+- id: 25
+  grade: LOCKED
+  text: |-
+    The eligibility read stays until every write of `is_active=False` raises the epoch, enforced at the policy principal's write path rather than by a census. Then a decorator skips a read only for a non-locking call about the admitted token's own subject, in the request that admitted it; locking calls (issue) and actor checks always read. Postgres only.
+- id: 26
+  grade: ASSUMED
+  text: |-
+    API-key states (phase 2c) are keyed by digest and carry a MAC under a server key, over the prefix, the digest, the principal, the actor, the key's expiry, the state and an absolute not-after. The not-after is the earlier of Redis's read time plus `ttl` and the key's expiry. The verifier refuses a state past its not-after by Redis's `TIME` from the same read script, so one clock sets and checks it. It also checks the key's expiry as today, and treats a state whose MAC fails as a miss. Keys keep the eligibility read.
+- id: 27
+  grade: LOCKED
+  text: |-
+    Every issue reads the epoch with `FOR SHARE` after upserting its row, and every raise is an atomic upsert (`INSERT … ON CONFLICT DO UPDATE`) as its first statement, which locks the row or claims its key. So a principal-wide revocation and an issue serialize on Postgres, even when no row existed, and a login, refresh or tenant switch cannot commit a session a concurrent logout misses.
+- id: 28
+  grade: ASSUMED
+  text: |-
+    A revocation of chosen sessions or a family writes the state of each session it stamped and of its family, whatever the binding, so a family revocation refuses session-bound tokens and a change of binding is safe. A revocation that ends every session of a principal raises the epoch instead.
+- id: 29
+  grade: LOCKED
+  text: |-
+    With `key_mac`, a principal's epoch and every live family or session state carry a not-after and a MAC under the API-key states' keys, over a label of their own, the states route, the principal, the state key, the value and the not-after; `revoked` carries none. The not-after is the store's read time plus `ttl`, checked as in row 26, and a state that fails either check is a miss. The eligibility skip requires it: the authz kernel refuses `revocation_states` without `key_mac`, and the skip never turns on with an unsigned configuration however its hook was registered. Unsigned, an older epoch restored in Redis admits a deactivated principal's tokens until their `exp`.

@@ -322,7 +322,7 @@ def _warning(finding: str, text: str) -> Block:
 
 
 def _names(items: Iterable[str]) -> str:
-    return ", ".join(sorted(items))
+    return ", ".join(quote_ident(item) for item in sorted(items))
 
 
 def _unbumped(partitions: Sequence[PartitionCoverage]) -> list[str]:
