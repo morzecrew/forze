@@ -184,6 +184,24 @@ class TestTheClientContext:
         # The driver's bundle holds two CAs; only the policy's one is loaded.
         assert len(context.get_ca_certs()) == 1
 
+    @pytest.mark.parametrize(
+        ("name", "text"),
+        [("missing.pem", None), ("ca.pem", "not-a-certificate-77"), ("ca\0.pem", None)],
+        ids=["missing", "not-pem", "nul-in-path"],
+    )
+    def test_a_ca_file_that_does_not_load_is_a_configuration_error(
+        self, tmp_path: Path, name: str, text: str | None
+    ) -> None:
+        if text is not None:
+            (tmp_path / name).write_text(text)
+
+        with pytest.raises(CoreException) as caught:
+            TransportPolicy(ca_file=str(tmp_path / name)).client_context()
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+        assert str(tmp_path) not in caught.value.summary
+        assert "not-a-certificate-77" not in str(caught.value.details)
+
     def test_without_a_policy_ca_the_driver_s_is_used(self, tmp_path: Path) -> None:
         pki = make_pki(tmp_path)
 

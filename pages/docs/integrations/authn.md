@@ -1646,6 +1646,14 @@ access-token signer has a `kid`. A record that reports otherwise fails with
 `crypto:mac:authn.refresh_token` for an unnamed refresh pepper. See
 [the strict presets](../running-in-prod/production-posture.md#crypto-assurance).
 
+**Moving to a strict preset** from secrets with no `kid` and unnamed peppers passes through two
+configurations it refuses. [Rotating the HS256 secret](#signing-keys) to one with a `kid` keeps
+the old secret as a verifier with none until its last token expires, and that verifier fails as
+`crypto:mac:authn.access_token.verify`. Naming a pepper on a fleet first adds the named pepper to
+`previous` on every process while the unnamed one stays active ([peppers](#peppers)), and that
+ring fails until the named pepper is active. Run the preset as `PQ_STANDARD.reporting()` through
+both, then enforce it.
+
 **Not reported:** pepper ids and secret values, and an asymmetric signer's signatures. Recovery
 codes are not bearer secrets here: each holds 50 bits and is typed by a person. They are
 single-use, the lockout and the per-source limits bound online guesses, and guessing offline
