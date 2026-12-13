@@ -19,7 +19,7 @@ from forze.application.contracts.transport import (
     TransportGuard,
     TransportPolicy,
 )
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_bigquery.execution.lifecycle import bigquery_lifecycle_step
 from forze_bigquery.kernel import transport
 from forze_bigquery.kernel.client import BigQueryClient, RoutedBigQueryClient
@@ -156,10 +156,12 @@ class TestWhereItIsAdmitted:
         guard = TransportGuard(policy=TransportPolicy(ca_file=str(tmp_path / "missing.pem")))
         client = BigQueryClient()
 
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(CoreException) as caught:
             await client.initialize(
                 "p", service_file=str(key_file), service_file_owned=True, transport_guard=guard
             )
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
 
         await client.close()
 
