@@ -58,6 +58,13 @@ _ENV = (
 def _reset_otel() -> None:
     import opentelemetry.metrics._internal as metrics_internal
 
+    # Shut down what a test installed, so its exporters' worker threads end with it.
+    for provider in (trace._TRACER_PROVIDER, metrics_internal._METER_PROVIDER):
+        shutdown = getattr(provider, "shutdown", None)
+
+        if shutdown is not None:
+            shutdown()
+
     trace._TRACER_PROVIDER = None
     trace._TRACER_PROVIDER_SET_ONCE = Once()
     trace._PROXY_TRACER_PROVIDER = trace.ProxyTracerProvider()
