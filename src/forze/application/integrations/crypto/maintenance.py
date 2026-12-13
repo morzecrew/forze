@@ -623,7 +623,7 @@ async def _rewrite_object_in_place(
 
 
 async def _list_keys(query: StorageQueryPort, prefix: str | None, page_size: int) -> list[str]:
-    """Every key under *prefix*, sorted, so a checkpoint names a position in a fixed order."""
+    """Every key under *prefix* once, sorted, so a checkpoint names a position in a fixed order."""
 
     # Enumerate first, rewrite second. Paging and mutation must not interleave: the
     # storage contract makes no promise about *how* ``list`` orders its results, so a
@@ -633,7 +633,9 @@ async def _list_keys(query: StorageQueryPort, prefix: str | None, page_size: int
     # held (the payloads are still streamed one chunk at a time below). The listing is
     # stable only while no other writer deletes under the prefix: the port pages by
     # offset, so a delete on an earlier page moves later keys back one place, and the
-    # next page can start past a live key. Paging after a key needs a port change.
+    # next page can start past a live key. Paging after a key needs a port change. An
+    # insert on an earlier page moves later keys forward instead, so a key can come back on
+    # the next page: the set keeps each once.
     keys: list[str] = []
     offset = 0
 
@@ -646,7 +648,7 @@ async def _list_keys(query: StorageQueryPort, prefix: str | None, page_size: int
         keys.extend(item.key for item in page.objects)
         offset += len(page.objects)
 
-    return sorted(keys)
+    return sorted(set(keys))
 
 
 # ....................... #
