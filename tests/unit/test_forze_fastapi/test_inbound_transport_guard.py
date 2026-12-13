@@ -533,3 +533,11 @@ class TestSettings:
     def test_a_gateway_names_its_proxy(self, options: dict[str, Any]) -> None:
         with pytest.raises(CoreException):
             Gateway(**options)
+
+    # Each would fail every request from the proxy, or never match a header, rather than boot.
+    @pytest.mark.parametrize("name", ["X-Forwarded-Прото", " X-Forwarded-Proto", "X Proto"])
+    def test_the_proto_header_is_a_header_name(self, name: str) -> None:
+        with pytest.raises(CoreException) as caught:
+            _gateway("10.0.0.0/8", proto_header=name)
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION

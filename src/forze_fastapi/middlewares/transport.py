@@ -8,6 +8,7 @@ require_fastapi()
 
 # ....................... #
 
+import re
 from collections.abc import Mapping
 from typing import Final, final
 
@@ -56,6 +57,7 @@ _CREDENTIAL_HEADERS: Final[frozenset[bytes]] = frozenset(
     {b"authorization", b"cookie", b"sec-websocket-protocol"}
 )
 _TLS_SCHEMES: Final[frozenset[str]] = frozenset({"https", "wss"})
+_HEADER_NAME: Final[re.Pattern[str]] = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
 def _scope_tls(scope: Scope) -> bool:
@@ -121,7 +123,8 @@ class Gateway:
                 "Gateway.trusted must be a TrustedProxies naming the proxy that terminates TLS"
             )
 
-        if not isinstance(self.proto_header, str) or not self.proto_header.strip():
+        # An HTTP token: anything else fails every request from the proxy, or matches no header.
+        if not isinstance(self.proto_header, str) or not _HEADER_NAME.fullmatch(self.proto_header):
             raise exc.configuration("Gateway.proto_header must be a header name")
 
     # ....................... #
