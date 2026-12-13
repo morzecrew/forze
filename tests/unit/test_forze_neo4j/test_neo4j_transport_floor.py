@@ -7,6 +7,7 @@ import ssl
 from datetime import timedelta
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -88,6 +89,12 @@ class TestTheLeg:
                 "bolt+routing://graph.example",
                 ("tcp", None, None, None, None, None, False),
                 (UNDETERMINED,),
+            ),
+            # A port out of range hides the host, never the scheme's plaintext.
+            (
+                "bolt://graph.example:99999",
+                ("tcp", False, None, None, None, None, False),
+                (PLAINTEXT,),
             ),
         ],
     )
@@ -210,6 +217,30 @@ class TestWhereItIsAdmitted:
         assert derived.min_tls is TlsFloor.TLS1_3
         plaintext = routed.transport_leg(Neo4jRoutingCredentials(uri=SecretStr(_PLAINTEXT)))
         assert TransportGuard().findings(plaintext) == (PLAINTEXT,)
+
+    async def test_a_tenant_s_client_opens_under_the_routed_guard_and_target(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        graph = MagicMock()
+        monkeypatch.setattr(client_module, "AsyncGraphDatabase", graph)
+        routed = RoutedNeo4jClient(
+            secrets=MagicMock(),
+            secret_ref_for_tenant={},
+            tenant_provider=lambda: None,
+            transport_guard=_ENFORCING,
+        )
+        creds = Neo4jRoutingCredentials(
+            uri=SecretStr(_PLAINTEXT), username="u", password=SecretStr("p")
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await routed.initialize_client(uuid4(), creds)
+
+        assert caught.value.details == {
+            "target": "forze_neo4j:RoutedNeo4jClient",
+            "rules": [PLAINTEXT],
+        }
+        graph.driver.assert_not_called()
 
 
 # ....................... #
