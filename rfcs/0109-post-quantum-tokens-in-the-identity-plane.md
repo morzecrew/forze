@@ -792,6 +792,7 @@ browser's drop is not), and remote JWKS consumers.
 | 25 | `ASSUMED` | **The ML-DSA path judges claims as `jwt.decode` does under the classical options, pinned by a parity test: a `null` required claim is missing, `sub` and `jti` are strings, `aud` is the audience or a list of strings holding it, and the payload is read only once the signature holds.** Amends §5.2 step 4. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1453 (Unit 88). |
 | 26 | `ASSUMED` | **The PyCryptodome interop leg is a module that skips unless PyCryptodome's ML-DSA imports, run weekly and on demand by the crypto-interop workflow with `pycryptodome>=4.7`; it is not a test-only dependency.** Amends §6 ML-DSA interop. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1454 (Unit 88). |
 | 27 | `ASSUMED` | **Issue once RFC 0110 P1 has shipped.** The ML-DSA signer always carries a `kid`, so a classical issuer without one stays the one kid-less verifier through the overlap and need not gain a `kid` first. Amends row 12 and §5.5 step 3. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1456 (Unit 88). |
+| 28 | `ASSUMED` | **Forze's issuer refuses to issue a token over `max_token_bytes`, as a `configuration` error, so a cap too small for the signature suite fails at the first login.** Verify still refuses such a token as `invalid_access_token`. Amends §9. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1457 (Unit 88). |
 
 ## 12. Phasing
 
