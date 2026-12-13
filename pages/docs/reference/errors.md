@@ -153,8 +153,10 @@ primitives:
 | `core.crypto.pq_argument_invalid` | `validation` | a context over 255 bytes is passed for signing or to `mu_hasher()`, or a mu that is not 64 bytes is passed for signing |
 
 A suite id, code or key can come from a header someone else wrote, and a `validation`
-error's details reach the caller. So `unknown_suite`, `policy_denied` and `key_purpose_mismatch`
-carry a fixed summary and no details, and never repeat the suite id, code or key they refused.
+error's details reach the caller. So, as `validation` errors, `unknown_suite`, `policy_denied`
+and `key_purpose_mismatch` carry a fixed summary and no details, and never repeat the suite id,
+code or key they refused. The `configuration` `policy_denied` raised at wiring reaches an
+operator instead, and names the suite when the catalogue holds it, never otherwise.
 
 The [typed ML-DSA keys](../identity-tenancy-enc/encryption.md#post-quantum-primitives) and the
 native self-test raise the last four. A length refusal names the expected size; no message carries
