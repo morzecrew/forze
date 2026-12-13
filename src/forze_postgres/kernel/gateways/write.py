@@ -706,18 +706,20 @@ class PostgresWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
         """
 
         require_hold_in_transaction(self.client.is_in_transaction())
-        keys = serialization_keys(
-            self.serialized_by,
-            owners,
-            domain=self.model_type,
-            scope=self.serialization_scope,
-            tenant=self.require_tenant_if_aware() if self.tenant_aware else None,
-            as_stored=partial(_as_stored, column_types=await self.column_types()),
-        )
-        stmt = sql.SQL("SELECT pg_advisory_xact_lock({})").format(sql.Placeholder())
 
-        for key in keys:
-            await self.client.execute(stmt, [key])
+        async with self._rls():
+            keys = serialization_keys(
+                self.serialized_by,
+                owners,
+                domain=self.model_type,
+                scope=self.serialization_scope,
+                tenant=self.require_tenant_if_aware() if self.tenant_aware else None,
+                as_stored=partial(_as_stored, column_types=await self.column_types()),
+            )
+            stmt = sql.SQL("SELECT pg_advisory_xact_lock({})").format(sql.Placeholder())
+
+            for key in keys:
+                await self.client.execute(stmt, [key])
 
     async def _serialize_rows(self, rows: Sequence[Any]) -> None:
         """:meth:`_serialize` for rows the write already has — the ones it inserts."""
@@ -2311,11 +2313,6 @@ class PostgresWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
         params: list[Any] = [pk]
         where_sql, params = self._add_tenant_where(where_sql, params)  # type: ignore[assignment]
 
-        stmt = sql.SQL("DELETE FROM {table} WHERE {where}").format(
-            table=(await self._qname()).ident(),
-            where=where_sql,
-        )
-
         # A plain delete is one statement; a serialized one has to hold its owner across the
         # read that names it, which takes a transaction, and one under row-level security
         # carries its settings in one.
@@ -2325,6 +2322,10 @@ class PostgresWriteGateway[D: Document, C: BaseDTO, U: BaseDTO](
             self._referenced_as_conflict(),
             self._write_tx() if needs_transaction else nullcontext(),
         ):
+            stmt = sql.SQL("DELETE FROM {table} WHERE {where}").format(
+                table=(await self._qname()).ident(),
+                where=where_sql,
+            )
 
             async def touched() -> Sequence[Any]:
                 return await self._fetch_domains_by_pks([pk], missing_ok=True)

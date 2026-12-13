@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -20,6 +20,7 @@ import pytest_asyncio
 
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.document import DocumentSpec, UpsertItem
+from forze.application.contracts.guarantees import SerializedBy
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import ExecutionContext
 from forze.base.exceptions import CoreException, ExceptionKind
@@ -59,6 +60,12 @@ _SPEC = DocumentSpec(
     name="notes",
     read=_NoteRead,
     write={"domain": _Note, "create_cmd": _CreateNote, "update_cmd": _UpdateNote},
+)
+_HELD = DocumentSpec(
+    name="notes",
+    read=_NoteRead,
+    write={"domain": _Note, "create_cmd": _CreateNote, "update_cmd": _UpdateNote},
+    guarantees=(SerializedBy(key=("title",)),),
 )
 
 
@@ -275,6 +282,17 @@ class TestStatementsCarryTheSettings:
             await ctx.document.command(_SPEC).kill(note.id)
 
         assert await _rows(pg_client, name) == 1
+
+    async def test_a_hold_carries_them_in_a_transaction_that_set_none(self, app_role: Any) -> None:
+        client, table = app_role
+        ctx, tenant = _ctx(client, await table()), uuid4()
+
+        with _as(ctx, tenant):
+            async with client.transaction():
+                await ctx.document.command(_HELD).hold({"title": "a"})
+                carried = await client.fetch_value("SELECT current_setting('app.tenant_id', true)")
+
+        assert carried == str(tenant)
 
     async def test_a_batched_read(self, app_role: Any) -> None:
         client, table = app_role
@@ -691,6 +709,29 @@ class TestRefusals:
 
         assert refused.value.code == "postgres_session_value_missing"
         assert await _rows(pg_client, name) == 1
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(lambda doc: doc.hold({"title": "a"}), id="hold"),
+            pytest.param(lambda doc: doc.kill(uuid4()), id="kill"),
+        ],
+    )
+    async def test_a_missing_value_is_refused_before_the_table_is_checked(
+        self, app_role: Any, call: Callable[[Any], Awaitable[None]]
+    ) -> None:
+        # The table has no RLS: had its check run before the values, it would refuse instead.
+        client, table = app_role
+        ctx = _ctx(client, await table(rls=False))
+
+        with (
+            ctx.inv_ctx.bind_identity(tenant=TenantIdentity(tenant_id=uuid4())),
+            pytest.raises(CoreException) as refused,
+        ):
+            async with client.transaction():
+                await call(ctx.document.command(_HELD))
+
+        assert refused.value.code == "postgres_session_value_missing"
 
     @pytest.mark.parametrize(
         ("shape", "rule"),
