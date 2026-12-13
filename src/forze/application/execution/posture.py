@@ -285,7 +285,19 @@ def _environments(value: Iterable[str]) -> frozenset[str]:
             code="production_posture_declaration",
         )
 
-    return frozenset(value)
+    names = frozenset(value)
+
+    for name in names:
+        if not name or name != name.strip():
+            raise exc.configuration(
+                f"ProductionPosture.non_production names {name!r}: a name must be non-blank and "
+                "unpadded. An unset or empty environment is always production, and an "
+                "environment is compared with its whitespace stripped, so a padded name would "
+                "never match.",
+                code="production_posture_declaration",
+            )
+
+    return names
 
 
 @final
@@ -305,8 +317,8 @@ class ProductionPosture:
     """Path to the field naming the environment; ``None`` means every deployment is production."""
 
     non_production: frozenset[str] = attrs.field(factory=frozenset, converter=_environments)
-    """Environment values under which the value rules are inert — the application's own names.
-    Any other value, including unset and empty, is production."""
+    """Environment values under which the value rules are inert — the application's own names,
+    each non-blank and unpadded. Any other value, including unset and empty, is production."""
 
     rules: tuple[PostureRule, ...] = DEFAULT_RULES
     """The rules checked in production."""

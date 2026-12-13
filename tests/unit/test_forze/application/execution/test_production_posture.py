@@ -289,6 +289,17 @@ class TestWhichEnvironmentIsProduction:
 
         assert (_refused(_Env.DEV), _refused(_Env.PROD)) == (False, True)
 
+    @pytest.mark.parametrize("name", ["", "   ", " dev "], ids=["empty", "blank", "padded"])
+    def test_a_blank_or_padded_non_production_name_is_refused(self, name: str) -> None:
+        # A blank name would make an empty environment non-production; a padded one never matches.
+        with pytest.raises(CoreException) as caught:
+            ProductionPosture(
+                settings=_good(env=""), environment="env", non_production={name, "test"}
+            )
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
+        assert caught.value.code == "production_posture_declaration"
+
     def test_no_environment_path_means_production(self) -> None:
         posture = ProductionPosture(
             settings=_good(env="dev", http=_Http(public_base_url="http://x.example")),
