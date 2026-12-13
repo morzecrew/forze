@@ -175,9 +175,13 @@ def _implementers(
 ) -> list[Any]:
     """The modules that implement *protocol*, then each registered provider that does, for
     wiring passed as built ``Deps``, which no module carries to the freeze. An object that is
-    both, or is registered more than once, counts once."""
+    both, or is passed or registered more than once, counts once."""
 
-    found: list[Any] = [module for module in modules if isinstance(module, protocol)]
+    found: list[Any] = []
+
+    for module in modules:
+        if isinstance(module, protocol) and all(module is not held for held in found):
+            found.append(module)
 
     for _, _, provider in store.providers():
         if _declares(provider, protocol, method) and all(provider is not held for held in found):
