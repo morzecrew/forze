@@ -347,6 +347,32 @@ class TestTheLeg:
                 ("meta.example", "loopback", *_CLEAR, 5432),
                 (LOCAL_UNDECLARED,),
             ),
+            # libpq tries each host in turn: a socket failing falls back to the network host.
+            (
+                {"PGSSLMODE": "verify-full"},
+                "/var/run/postgresql,meta.example",
+                ("/var/run/postgresql,meta.example", "tcp", *_CLEAR, 5432),
+                (PLAINTEXT,),
+            ),
+            (
+                {"PGSSLMODE": "verify-full", "PGHOSTADDR": "203.0.113.7,"},
+                "meta.example,/var/run/postgresql",
+                ("meta.example,/var/run/postgresql", "tcp", *_CLEAR, 5432),
+                (PLAINTEXT,),
+            ),
+            (
+                {"PGSSLMODE": "verify-full"},
+                "meta.example,replica.example",
+                ("meta.example,replica.example", "tcp", *_TLS, 5432),
+                (),
+            ),
+            # On Linux, libpq reads an @-prefixed host as an abstract Unix socket.
+            (
+                {"PGSSLMODE": "verify-full"},
+                "@pg-meta",
+                ("@pg-meta", "unix", *_CLEAR, None),
+                (LOCAL_UNDECLARED,),
+            ),
         ],
         ids=[
             "prefer",
@@ -356,6 +382,10 @@ class TestTheLeg:
             "socket",
             "remote-hostaddr",
             "loopback-hostaddr",
+            "socket-then-network",
+            "hostaddr-list",
+            "network-list",
+            "abstract-socket",
         ],
     )
     def test_a_ducklake_metadata_database(

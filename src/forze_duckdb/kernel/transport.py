@@ -6,6 +6,7 @@ and takes no context forze builds: no leg here runs on the policy's context.
 
 import os
 from collections.abc import Iterable, Mapping
+from itertools import zip_longest
 from typing import Any, Final
 from urllib.parse import urlsplit
 
@@ -13,6 +14,7 @@ import attrs
 from pydantic import BaseModel
 
 from forze.application.contracts.transport import (
+    Channel,
     TlsFloor,
     TransportLeg,
     channel_of,
@@ -202,15 +204,41 @@ def source_leg(source: str | DuckDbSource, *, target: str, settings: Httpfs) -> 
     return leg
 
 
+def _is_socket(name: str) -> bool:
+    """Whether libpq reaches host *name* over a Unix socket: empty, a path, or ``@name``."""
+
+    return not name or name.startswith(("/", "@"))
+
+
+def _pg_channel(hosts: str, addresses: str | None) -> tuple[Channel, bool]:
+    """``(channel, mixed)`` for the hosts libpq tries in turn, each with its own
+    ``hostaddr`` entry: a set address is a TCP connection to it, else an empty host, a path or
+    ``@name`` is a Unix socket, and a name a network host. ``mixed`` is a list holding a Unix
+    socket and a network host, which no single local-leg declaration covers."""
+
+    channels: set[Channel] = {
+        channel_of(address) if address else "unix" if _is_socket(name) else channel_of(name)
+        for address, name in zip_longest(
+            addresses.split(",") if addresses else [], hosts.split(","), fillvalue=""
+        )
+    }
+
+    if "unix" in channels and len(channels) > 1:
+        return "tcp", True
+
+    return channels.pop() if len(channels) == 1 else "tcp", False
+
+
 def metadata_leg(host: str, port: int, *, target: str) -> TransportLeg:
     """The leg the ``postgres`` extension's libpq opens to a DuckLake's metadata database.
 
     The extension sets no ``sslmode``: libpq reads ``PGSSLMODE``, else ``prefer``, and its floor
     from ``PGSSLMINPROTOCOLVERSION``, else TLS 1.2. It sets no ``hostaddr`` either, so libpq
-    connects to ``PGHOSTADDR`` where it is set, over TCP, whatever *host* names.
+    connects to ``PGHOSTADDR`` where it is set, over TCP, whatever *host* names. A *host* list
+    is tried in turn: one holding a Unix socket and a network host may connect in plaintext.
     """
 
-    channel = channel_of(os.environ.get("PGHOSTADDR") or host)
+    channel, mixed = _pg_channel(host, os.environ.get("PGHOSTADDR"))
     encrypted, chain, hostname = _PG_MODES.get(
         os.environ.get("PGSSLMODE") or "prefer", (None, None, None)
     )
@@ -218,8 +246,8 @@ def metadata_leg(host: str, port: int, *, target: str) -> TransportLeg:
     version = os.environ.get("PGSSLMINPROTOCOLVERSION")
     floor = TlsFloor.TLS1_2 if version is None else _PG_VERSIONS.get(version)
 
-    if channel == "unix":
-        # libpq never encrypts a Unix socket.
+    if channel == "unix" or mixed:
+        # libpq never encrypts a Unix socket, which a mixed list may connect over.
         encrypted, chain, hostname = False, None, None
 
     return TransportLeg(
