@@ -1,0 +1,57 @@
+# telltale: the graded decision rows of spec 0070. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 70
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Consume mode is a Postgres store setting (`storage="consume"`, default `"retain"`). The outbox ports keep their methods and meanings, and the relay's per-row loop does not change: the mode changes what each store method writes and which status its marks match.
+- id: 2
+  grade: LOCKED
+  text: |-
+    A pass runs in one transaction from claim to commit. The claim locks with `FOR UPDATE SKIP LOCKED` without updating, and refuses to run outside a transaction. Without a transaction spanning the publish there is no lock to stand in for `processing`.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    `OutboxQueryPort.pass_scope()` has a no-op default, and the relay treats a store without it as having the no-op. The relay core enters it once per pass, and the Postgres consume store returns its client's transaction, which nests as a savepoint in a caller's. A relay `tx_route` is the fallback if the scope's costs (§10) prove real.
+- id: 4
+  grade: LOCKED
+  text: |-
+    Per-row failure handling stays: retries keep their attempt count and backoff, and a row is parked at `max_attempts` or when it will not decode. Under consume each mark matches `pending`, since a claimed row is never `processing`. A published row is deleted at its mark, not at its claim. Deleting at claim and rolling back on failure would lose the attempt count and retry a poison row first on every pass, forever.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    A parked row stays in the table as `status = 'failed'`, so `requeue_failed` and the admin probes keep working.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    `UNIQUE (outbox_route, event_id)` stays, and its dedup now covers pending rows only. Documented as a narrowing.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    The delivery log is optional and insert-only, has no unique key on the event, and is written in the same statement as the delete, so a failure to log fails the pass. A row proves committed consumption, and a missing row does not prove the event was never delivered. forze never manages its partitions.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    A hand-driven relay fences by opening its own transaction around the pass, with the pass scope nested as a savepoint. The background step gets no fence.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    Consume mode never writes `processing_at` or `published_at`. Reclaim still reads `processing_at`, so rows left by retain mode drain without a migration step, and the column can go only once reclaim is turned off.
+- id: 10
+  grade: ASSUMED
+  text: Other backends keep retain mode only.
+- id: 11
+  grade: LOCKED
+  text: |-
+    Under consume, a pass that raises ends the background step's tick, and consecutive failed ticks back off. A wake does not cut a backoff short. A rolled-back pass makes its whole batch claimable at once, so today's "log and run the next pass" would republish it up to `max_batches_per_tick` times a tick, and its retry state would never persist.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    `OutboxRelay` gains an optional `publish_timeout`. A publish that exceeds it is a transient failure, retried with backoff.
+- id: 13
+  grade: LOCKED
+  text: |-
+    Under consume, a pass stops publishing at `pass_deadline` (default 5 s), bounds each publish by the budget left, and commits what it did; rows it did not reach are unchanged. When the pass owns its root transaction, the scope sets `statement_timeout` and `lock_timeout` to `pass_statement_timeout` (default 1 s) and `idle_in_transaction_session_timeout` to the deadline plus a margin, all with `SET LOCAL`. Inside a caller's transaction it sets nothing, because `SET LOCAL` would outlive the savepoint and override the caller's limits. Both durations must be positive. A per-publish timeout alone bounds nothing, because marks flush only every 32 publishes and retries at the pass's end.

@@ -1,0 +1,114 @@
+# telltale: the graded decision rows of spec 0101. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 101
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    forze implements and patches no primitive: no custom maths, no monkeypatching, no global registration, no algorithm chosen by a name in data. pyca is the one native provider in core (shared model invariant 3; RFC 0098 row 3). RFCs 0106, 0107 and 0109 build on it.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Capability is decided by running operations, never by an import or a version check. `unsupported` never reads as available. RFC 0109's and RFC 0107's construction-time refusals rest on it.
+- id: 3
+  grade: LOCKED
+  text: |-
+    Message signing, signing with a context and external-mu signing are separate typed operations; there is no boolean or prehash switch, and no HashML-DSA. RFC 0107's `ExternalMuSigningPort` rests on it.
+- id: 4
+  grade: LOCKED
+  text: |-
+    The core floor is `cryptography>=50`: 48 for working primitives in the wheels, 49 for `sign_mu`, 50 for `MLDSAMuHasher` and ML-DSA in the default X.509 verifier, with the fix for CVE-2026-69247 as a supporting reason. The lock already meets it. Locked because RFCs 0106, 0107 and 0109 build on it; the maintainer's review of the floor gates P1 (§10).
+- id: 5
+  grade: ASSUMED
+  text: |-
+    No upper bound in core; fido2's `<52` applies on the webauthn path. The lock stays at 50.0.2; moving to 51.x is a separate change that carries the adjustment for 51's DSA deprecation.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    ML-DSA wrappers `MlDsaSigningKey`, `MlDsaVerifyingKey` and `MlDsaMuHasher` live in `forze/base/crypto/mldsa.py` and cover ML-DSA-44, 65 and 87.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    Every length is checked before the native call, from a size table equal to RFC 0100's descriptor parameters. The context is a keyword defaulting to empty and capped at 255 bytes. **Amended by row 25.**
+- id: 8
+  grade: ASSUMED
+  text: |-
+    `generate` seeds from `secure_random_bytes`; per-signature hedging is the backend's; no deterministic signing is exposed.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    The only private export is the 32-byte seed; keys are `repr=False` and refuse pickling. **Amended by row 27.**
+- id: 10
+  grade: ASSUMED
+  text: |-
+    No ML-KEM wrapper and no public API returning a KEM shared secret. The first raw consumer gets a private module behind a `protected` contract, lengths checked first, the secret consumed only by its key schedule, one external failure.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    `native_self_test()` is memoized per process and runs on first `ensure_native`, at construction of a post-quantum component, or from the doctor command; never at import, never per call.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    Self-test content per §5.4: a fixed-seed known-answer digest, a round trip, a tamper check, and external-mu equivalence for ML-DSA. `UnsupportedAlgorithm` is `unsupported`; anything else is `failed`.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    The component wiring a primitive maps the self-test into its RFC 0100 evidence at `verified` level; the self-test itself reports nothing.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    The known-answer gate vendors a bounded ACVP subset with its commit and file digests recorded; deterministic operations are checked byte for byte, ML-DSA signing by verification; a changed expected value after errata is reviewed. **Amended by row 24.**
+- id: 15
+  grade: ASSUMED
+  text: |-
+    One new CI leg on 3.13 runs the unit suite over the locked environment with only `cryptography` replaced by the floor's lowest release (50.0.0); the existing 3.13–3.15 legs cover the locked versions with every extra. A linux arm64, macOS or Windows leg is out of scope; the self-test reports each deployment's platform.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    Codes per §5.6: `native_unsupported` (configuration), `signature_invalid` (authentication, shared with RFC 0107), `key_invalid` and `pq_argument_invalid` (validation). **Amended by row 26.**
+- id: 17
+  grade: ASSUMED
+  text: |-
+    pyca's HPKE facts are recorded here and its suites are RFC 0106's, including their self-test entries.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    SLH-DSA is never core. Only a candidate passing every §5.8 criterion becomes an optional extra, imported by one module, enforced by an import-linter contract with `include_external_packages = true`.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    liboqs is research and interop testing only, never a runtime dependency or extra.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    ML-DSA-44 is wrapped although no preset names it, for WebAuthn's COSE −48.
+- id: 21
+  grade: OPEN
+  text: |-
+    Which SLH-DSA provider, if any, backs a diverse signing root: PyCryptodome ≥4.6 in process, Vault Enterprise, or GCP at 128s only (shared model §7; RFC 0098 row 23). Settled by the P2 evaluation against RFC 0107's root requirements.
+- id: 22
+  grade: OPEN
+  text: |-
+    When the lock moves to cryptography 51.x. Settled by a change that also adjusts the DSA reference in the identity plane and confirms fido2 still resolves.
+- id: 23
+  grade: OPEN
+  text: |-
+    The final public names (`MlDsaSigningKey`, `MlDsaVerifyingKey`, `MlDsaMuHasher`, `NativeSelfTest`, `ensure_native`), which F1 leaves to maintainers. Settled at P1 review.
+- id: 24
+  grade: ASSUMED
+  text: |-
+    **ML-KEM decapsulation answers come from seed-format vectors, and encapsulation is checked by round trip.** pyca takes no `m`, so no vector can fix an encapsulation's output. Amends row 14. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-800 (Unit 72).
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **The ML-DSA size table equals FIPS 204's values.** RFC 0100's catalogue has no ML-DSA suite, so there are no descriptor parameters to equal. When RFC 0107 catalogues its ML-DSA suites, a test compares their parameters with the table. Amends row 7. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-802 (Unit 72).
+- id: 26
+  grade: ASSUMED
+  text: |-
+    **An unknown parameter set is `key_invalid`, and an over-long context given to `mu_hasher` is `pq_argument_invalid`.** §5.6's table names neither refusal. Amends row 16. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-804 (Unit 72).
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **A signing key refuses copying as well as pickling.** Amends row 9. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-805 (Unit 72).

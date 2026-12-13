@@ -22,7 +22,7 @@ from forze.application.contracts.mapping import Mapper, MapperFactory
 from forze.application.contracts.querying import QueryFilterExpression
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.base.exceptions import exc
-from forze.base.primitives import StrKeyNamespace
+from forze.base.primitives import StrKey, StrKeyNamespace
 from forze.base.serialization import stored_field_names_for
 from forze_kits.aggregates.document.dto import DocumentIdDTO
 from forze_kits.aggregates.document.operations import DocumentKernelOp
@@ -39,6 +39,7 @@ from forze_kits.mapping import PydanticPipelineMapperFactory, compose_mapper_fac
 
 from .factories import build_versioned_registry
 from .handlers import SeedFirstVersion
+from .operations import VersionedKernelOp
 from .policy import VersionedPolicy
 
 if TYPE_CHECKING:
@@ -321,18 +322,26 @@ class VersionedWiring:
         self,
         reg: OperationRegistry,
         *,
+        tx_route: StrKey = "default",
         ns: StrKeyNamespace | None = None,
     ) -> OperationRegistry:
         """Merge the lineage ops and override the two document ops versioning changes.
 
         CREATE becomes a first-version insert and GET rejects a superseded row — both override
         an operation the document factory already registered, which is why they are applied here
-        rather than merged.
+        rather than merged. CORRECT runs in one transaction on *tx_route*.
         """
 
         ns = ns or self.spec.default_namespace
         spec = self.spec
         reg = type(reg).merge(reg, self.ops(ns=ns))
+
+        correct_key = ns.key(VersionedKernelOp.CORRECT)
+
+        if correct_key in reg.operation_keys():
+            # The correction writes four times across two aggregates; without one transaction a
+            # failure between them leaves a fact with two current versions or none.
+            reg = reg.bind(correct_key).bind_tx().set_route(tx_route).finish(deep=True)
 
         create_key = ns.key(DocumentKernelOp.CREATE)
 

@@ -1,0 +1,29 @@
+# telltale: the graded decision rows of spec 0019. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 19
+decisions:
+- id: 1
+  text: |-
+    Kit + doctrine only; zero new ports — automation over 0018's `LakeMaintenancePort`
+  state: locked
+- id: 2
+  text: |-
+    Runbook order (expire → orphans → compact) is code, not documentation; steps individually journaled
+  state: locked
+- id: 3
+  text: |-
+    Safety defaults ship on: retain floor, 72h orphan age enforced, dry-run-first, hot-partition cooldown
+  state: locked
+- id: 4
+  text: |-
+    Sweep children carry no idempotency key (the proactive-refresh precedent) — crashed passes re-run, never self-dedup
+  state: locked
+- id: 5
+  text: |-
+    Health read model is the observable; the upsert growth warning points at it
+  state: locked
+- id: 6
+  text: "Poll-per-cron cadence v1; catalog eventing recorded, unpromised"
+  state: locked

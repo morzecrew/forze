@@ -18,12 +18,6 @@
       "skillPath": "skills/distill-the-rule/SKILL.md",
       "computedHash": "9786b0e9a0d95bac7610ada91881258a1d38b4dbc21765c9826196ac38d95e71"
     },
-    "flag-dont-flip": {
-      "source": "morzecrew/agent-skills",
-      "sourceType": "github",
-      "skillPath": "skills/flag-dont-flip/SKILL.md",
-      "computedHash": "f5cc642d27b72eef7a6acd7edd3408c98c90b8665b262741abcad10dd1a236e3"
-    },
     "gitmoji-conventional": {
       "source": "morzecrew/agent-skills",
       "sourceType": "github",
@@ -107,12 +101,6 @@
       "sourceType": "github",
       "skillPath": "skills/reproduce-then-fix/SKILL.md",
       "computedHash": "d6dc5b40255cd67d0b580e10ae2bc0b19d408b185287e4465892cfbbf6466e82"
-    },
-    "rfc-writer": {
-      "source": "morzecrew/agent-skills",
-      "sourceType": "github",
-      "skillPath": "skills/rfc-writer/SKILL.md",
-      "computedHash": "3d8706620fb01447427fe67f9f55a98a08ef1266331a3ad056f25edebba85366"
     },
     "self-audit": {
       "source": "morzecrew/agent-skills",

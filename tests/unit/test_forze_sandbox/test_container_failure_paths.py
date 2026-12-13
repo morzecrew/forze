@@ -12,10 +12,12 @@ and each of these is a detection branch, which is exactly the code that must not
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ssl
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import httpx
 import pytest
@@ -38,6 +40,7 @@ from forze_sandbox.container.kernel.client import (
     demultiplex,
     endpoint,
 )
+from tests.support.tls_peer import TlsPeer, make_pki
 
 # ----------------------- #
 
@@ -374,22 +377,134 @@ class TestHandingOverStandardInput:
 
         assert received[1] == b"payload\n"
 
+    async def test_a_tls_daemon_reads_the_end_of_input_from_close_notify(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # asyncio's TLS transport cannot half-close — its `write_eof` raises — so standard
+        # input over https:// failed on every request. The daemon reads a TLS close_notify
+        # as the end of input, which is what the `docker` client sends; this peer counts the
+        # input only once one arrives.
+        pki = make_pki(tmp_path)
+        monkeypatch.setenv("SSL_CERT_FILE", pki.ca_file)
+
+        with TlsPeer(mode="good", pki=pki, upgrade=True) as peer:
+            engine = ContainerEngine(peer.url, timeout=5.0)
+
+            try:
+                await engine.attach_stdin("abc123", b"payload\n")
+
+            finally:
+                await engine.aclose()
+
+            assert await asyncio.to_thread(peer.handled.wait, 5)
+
+        assert b"/containers/abc123/attach" in peer.received
+        assert peer.upgraded == b"payload\n"
+
+    async def test_a_tls_daemon_under_another_name_is_refused_before_anything_is_sent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The hostname travels with the handshake or the certificate is verified against
+        # nothing, which is the whole of what TLS was for here.
+        pki = make_pki(tmp_path)
+        monkeypatch.setenv("SSL_CERT_FILE", pki.ca_file)
+
+        with TlsPeer(mode="wrong_hostname", pki=pki, upgrade=True) as peer:
+            engine = ContainerEngine(peer.url, timeout=5.0)
+
+            try:
+                with pytest.raises(ssl.SSLCertVerificationError):
+                    await engine.attach_stdin("abc123", b"payload\n")
+
+            finally:
+                await engine.aclose()
+
+            assert await asyncio.to_thread(peer.handled.wait, 5)
+
+        assert peer.received == b""
+        assert peer.upgraded is None
+
+    @staticmethod
+    def _trusted_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ssl.SSLContext:
+        """A server context for ``localhost`` whose CA the client under test trusts."""
+
+        pki = make_pki(tmp_path)
+        monkeypatch.setenv("SSL_CERT_FILE", pki.ca_file)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*pki.good)
+
+        return context
+
+    @pytest.mark.parametrize("tls", [False, True], ids=["tcp", "https"])
+    async def test_an_unterminated_answer_line_is_refused_at_the_same_limit_over_tls(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tls: bool
+    ) -> None:
+        # A daemon that never ends its status line must not grow the worker's memory until
+        # the timeout. asyncio's stream refuses a line past its limit over tcp; TLS reads
+        # through a buffer of its own, which has to hold the same line.
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+
+            with contextlib.suppress(ConnectionError):
+                writer.write(b"H" * (1 << 20))
+                await writer.drain()
+                await reader.read()
+
+            writer.close()
+
+        context = self._trusted_tls(tmp_path, monkeypatch) if tls else None
+        server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=context)
+        port = server.sockets[0].getsockname()[1]
+
+        async with server:
+            host = "https://localhost" if tls else "tcp://127.0.0.1"
+            engine = ContainerEngine(f"{host}:{port}", timeout=5.0)
+
+            try:
+                with pytest.raises(ValueError, match="limit"):
+                    await engine.attach_stdin("abc123", b"payload\n")
+
+            finally:
+                await engine.aclose()
+
+    async def test_a_tls_daemon_that_hangs_up_mid_answer_fails_the_attach(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A TCP close with no close_notify before it is a truncated session, not the end of
+        # the daemon's answer, so it fails the attach rather than reading as an empty reply.
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.transport.abort()
+
+        server = await asyncio.start_server(
+            serve, "127.0.0.1", 0, ssl=self._trusted_tls(tmp_path, monkeypatch)
+        )
+        port = server.sockets[0].getsockname()[1]
+
+        async with server:
+            engine = ContainerEngine(f"https://localhost:{port}", timeout=5.0)
+
+            try:
+                with pytest.raises(ssl.SSLEOFError):
+                    await engine.attach_stdin("abc123", b"payload\n")
+
+            finally:
+                await engine.aclose()
+
     @pytest.mark.parametrize(
         ("docker_host", "host", "port"),
         [("https://dockerd:2376", "dockerd", 2376), ("https://dockerd", "dockerd", 443)],
     )
-    async def test_a_tls_daemon_is_dialled_with_tls_and_its_own_hostname(
+    async def test_a_tls_daemon_is_dialled_at_its_own_host_and_port(
         self, monkeypatch: pytest.MonkeyPatch, docker_host: str, host: str, port: int
     ) -> None:
         # `endpoint` accepted https:// for every other call and `_hijack` refused it, so a
         # route configured that way booted clean and failed the first request carrying
-        # stdin. What the dial has to carry is the hostname, or the certificate is verified
-        # against nothing.
+        # stdin. The handshake and its hostname are proved against a TLS peer above.
         dialled: dict[str, object] = {}
 
-        async def fake_open_connection(*args: object, **kwargs: object) -> tuple[object, object]:
+        async def fake_open_connection(*args: object) -> tuple[object, object]:
             dialled["args"] = args
-            dialled["kwargs"] = kwargs
 
             raise ConnectionRefusedError("nothing is listening; the dial is what matters")
 
@@ -404,10 +519,6 @@ class TestHandingOverStandardInput:
             await engine.aclose()
 
         assert dialled["args"] == (host, port)
-        kwargs = cast("dict[str, Any]", dialled["kwargs"])
-
-        assert isinstance(kwargs["ssl"], ssl.SSLContext)
-        assert kwargs["server_hostname"] == host
 
     @pytest.mark.parametrize("docker_host", ["tcp://10.0.0.5:2375", "http://dockerd.internal:2375"])
     def test_a_remote_daemon_in_cleartext_is_refused(self, docker_host: str) -> None:

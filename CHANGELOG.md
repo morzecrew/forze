@@ -75,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Re-encryption sweeps resume, list what does not open, and read back.** `reencrypt_documents` and `reencrypt_objects` take `after` (`after_key`), `on_batch`, `isolate`, `max_conflict_retries` and `read_back`. `ReencryptReport` adds `contended`, `unreadable_items`, `superseded`, `unchanged` (a document update that wrote nothing) and `last`; a read-back that differs raises `core.crypto.readback_mismatch`.
 
-- **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
+- **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read, and lists each item that does not open or holds plaintext by id and code. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
 
 - **`CryptoDepsModule(security_floor=N)` refuses a rollback to an older crypto policy.** Building the module raises `configuration` (`core.crypto.policy_below_floor`) when `required_crypto`'s `epoch` is below the floor, no policy counting as `0`, in every environment; no `Exempt` lifts it. Set the floor from configuration a rollback does not revert. The default `0` refuses nothing.
 
@@ -144,6 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory, with `forze_identity.spec_contributions()` for identity routes (`second_factors=True` or `webauthn=True` for second-factor or passkey ones).
 
+- **An `Aead` outside the suite catalogue is refused.** **Breaking:** building a `Keyring` or `EnvelopeCipher` over one, or wiring a `CryptoDepsModule` with one, raises `configuration` (`core.crypto.aead_uncatalogued`) instead of warning. Re-seal its values under `AesGcmAead` or `ChaCha20Poly1305Aead` before upgrading.
+
 ### Deprecated
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.
@@ -187,6 +189,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed tick of a `periodic_lifecycle_step` loop is logged at ERROR, not CRITICAL;** the loop runs the next tick as before.
 
 - **mypy accepts the collection fields of `forze`, `forze_http`, `forze_identity`, `forze_kits`, `forze_load` and `forze_mock` classes,** such as `DocumentSpec.materialized`, where it refused every argument. New converters in `forze.base.primitives`: `str_frozenset` and `str_tuple`.
+
+- **A container sandbox run with standard input works when the daemon is reached over `https://`,** where every such run failed before it started.
+
+- **A cancel after a hedged attempt committed reports `commit_ambiguous`.** The CLI exits with it rather than as interrupted, and the top-level operation boundary logs it and adds a span event, as for an unhedged call.
+
+- **`VersionedWiring.bind` runs a correction in one transaction,** as `AggregateKit` does. It takes `tx_route` (default `"default"`), so wiring it directly needs a transaction manager on that route.
+
+- **`ProductionPosture` refuses an empty, blank, padded or non-string name in `non_production`** with `configuration` (`production_posture_declaration`), so an empty environment is always production.
+
+- **A document `hold` on a Postgres route with row-level security runs its locks under the route's settings,** refusing a missing value before any statement; a document delete resolves the values before its first statement too.
+
+- **`forze schema` quotes the partition and trigger names it prints in a bookkeeping table's comments.**
 
 ### Security
 

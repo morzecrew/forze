@@ -1,0 +1,82 @@
+# telltale: the graded decision rows of spec 0066. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 66
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    A guarantee declares a **property**, never a mechanism. No index, constraint, extension, lock or range type appears in the vocabulary — `forze.application.contracts` must not know what `gist` is, and the first draft of this vocabulary proved how easily it does.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Guarantees are the **declared half of the shipped capability convention**: adapter publishes what it can enforce, wiring reconciles, refusal names feature and backend, mock is the canonical superset. A parallel mechanism would be the tenth way to say the same thing.
+- id: 3
+  grade: LOCKED
+  text: |-
+    **Declared, validated, never created.** An adapter that created an index would take a production lock nobody asked for, and would hide the missing migration.
+- id: 4
+  grade: LOCKED
+  text: |-
+    An unsatisfiable guarantee **refuses at wiring**; there is no downgrade and no warning-only mode. A skipped guarantee turns a declared property into a comment.
+- id: 5
+  grade: LOCKED
+  text: |-
+    The mock enforces every guarantee, and a **parity battery** compares mock and backend refusals. A mock stricter than the backend makes a green simulation meaningless.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The vocabulary is plane-neutral and lives in `contracts/guarantees/`; the document plane implements it first. A per-plane vocabulary is how three kits ended up with three.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    `SystemInvariant` is not merged with guarantees. One is a law the framework checks over a read-set, the other is a property the store refuses; §5.6's table is shipped in the docs because authors will ask.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    Members are added by demand only, each paying for a capability flag, a per-adapter mapping, a mock implementation and a parity leg.
+- id: 9
+  grade: OPEN
+  text: |-
+    Whether findings arrive as a `WiringReport` field or synthesized failures (shared with [RFC 0061](../0061-production-posture/design.md)), whether the capability declaration is its own value or flags on existing ones, and whether `SerializedBy` belongs in this vocabulary. **Decided by rows 10–12.**
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Decides row 9's first question: reconciliation refuses at `resolve_configurable`, beside the inventory guard, so a mismatch arrives as an ordinary wiring failure; [RFC 0061](../0061-production-posture/design.md) inherits the answer — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (D-9, attempt 1). **Narrowed by row 19.**
+- id: 11
+  grade: ASSUMED
+  text: |-
+    Decides row 9's second question: `StorageGuaranteeCapabilities` is **its own value object** — a guarantee is not a query feature — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (D-9, attempt 1).
+- id: 12
+  grade: ASSUMED
+  text: |-
+    Decides row 9's third question in P4: `SerializedBy` **is a member**, with its own capability axis — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (D-9, attempt 1) and `.telltale/logs/T-0063.md` (D-9, attempt 1).
+- id: 13
+  grade: ASSUMED
+  text: |-
+    An adapter publishes its guarantees as a **port attribute**, and a port declaring none is read as enforcing none. This is a new surface; §5.3's claim that it is the existing convention's shape does not hold — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (unlisted, attempt 1).
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Mock enforcement attaches at the **narrowest point every write routes through**, under the state lock. Row 5's "the mock enforces every guarantee" is a per-path obligation, proven by sabotaging each path — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (unlisted, attempt 1).
+- id: 15
+  grade: ASSUMED
+  text: |-
+    A backend maps **only the axes it has a mechanism for**; the rest refuse at wiring, named — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (unlisted, attempt 1).
+- id: 16
+  grade: ASSUMED
+  text: |-
+    The in-memory store re-checks a guarantee **at commit** against the committed store, because a unique index is not snapshot-scoped — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (D-9, attempt 1).
+- id: 17
+  grade: ASSUMED
+  text: |-
+    The in-memory overlap check is **`Period.overlaps`**, never a hand-written pair of inequalities, so the store and a caller asking the same question cannot drift apart — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (D-5, attempt 1).
+- id: 18
+  grade: ASSUMED
+  text: |-
+    Startup carries **no invalid-constraint guard** for non-overlap: Postgres refuses to mark an exclusion constraint `NOT VALID`, so the guard ported from the uniqueness pass was unreachable and was removed — see `.telltale/specs/0066-storage-guarantees/phases/p1.yaml` (unlisted, attempt 1).
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Narrows row 10's "RFC 0061 inherits the answer": a guarantee mismatch stays a `WiringFailure`, because it surfaces while an operation's spec is resolved; RFC 0061 added `WiringReport.findings` for refusals that belong to no operation (a posture violation), so the two coexist, split by whether an operation is involved — see `.telltale/specs/0061-production-posture/phases/p1.yaml:254` (D-8, attempt 2) and [RFC 0061](../0061-production-posture/design.md) row 11.

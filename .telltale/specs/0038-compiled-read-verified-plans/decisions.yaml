@@ -1,0 +1,66 @@
+# telltale: the graded decision rows of spec 0038. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 38
+decisions:
+- id: 1
+  text: |-
+    A **sibling port in `contracts/dynamic_read/`**, not a new plane — the governance shell, options, taxonomy, caps and mock are RFC 0015's and are shared, not forked. Follows RFC 0016 §3's `DynamicPipelinePort` precedent
+  state: locked
+- id: 2
+  text: |-
+    **Amends RFC 0015 decision 3.** Parsing is admitted for one use only — checking a trusted party's claim about its own output — and never as an enforcement boundary. Parsing as a blocklist stays foreclosed. This row cites decision 3 rather than editing it; that decision stands for every other use
+  state: locked
+- id: 3
+  text: |-
+    The amendment holds only while all three conditions hold: trusted origin only, container-is-the-boundary, refusal fail-closed and total. Consequence: if a future consumer wants verification at `tagged`, this design is the wrong one and must be reopened, not configured
+  state: locked
+- id: 4
+  text: |-
+    Declared vs scanned is **set equality**, not containment in either direction — a subset check makes the declaration a hint, and a hint catches no compiler bugs
+  state: locked
+- id: 5
+  text: |-
+    No verification escape hatch, ever. A route that cannot be verified belongs on `DynamicReadPort`, which is honest about what it does not check
+  state: locked
+- id: 6
+  text: |-
+    Read-only, no command verb — RFC 0015 decision 2's reasoning, inherited unchanged
+  state: locked
+- id: 7
+  text: |-
+    Caps and options are RFC 0015's, by name and by value. A second set of defaults for one concern is how they end up disagreeing
+  state: locked
+- id: 8
+  text: |-
+    The port carries `plan_fingerprint` but **does not cache**. A result cache keyed on a fingerprint that omits the namespace is a cross-tenant read; caching is the application's, over the shipped `set_versioned`
+  state: locked
+- id: 9
+  text: |-
+    Inventory participation is **edges, not a plane or a disposition** — a compiled surface owns no rows, and `PlaneDisposition` has no member meaning "owns nothing" (§5). A fifth member is the recorded alternative if a second reader plane ever appears
+  state: locked
+- id: 10
+  text: |-
+    A separate spec type, not a `DynamicReadSpec` subclass — distinct identity and dep key (a subclass would be substitutable wherever the parent is accepted, eroding decision 1's greppability) and no inherited field set to fight when a knob needs to diverge. The `isinstance` plane-dispatch hazard is *latent*, not active: neither spec is inventoried today, and it only becomes live if §5's stance is ever reversed
+  state: locked
+- id: 11
+  text: |-
+    Ships no relation-shape concept beyond `RelationRef`; unifying with RFC 0029's `RelationShape` is deferred until that RFC settles, so there is nothing to unwind later beyond a rename
+  state: recorded
+- id: 12
+  text: |-
+    Field names are carrier-neutral (`statement`, not `sql`) so a non-SQL compiler reuses the vocabulary rather than forking it
+  state: locked
+- id: 13
+  text: |-
+    This RFC is RFC 0015 decision 9's demand gate for pagination; it does not add paging unilaterally, and if that decision opens the methods land in the shared shell once
+  state: recorded
+- id: 14
+  text: |-
+    Parser ships as an optional extra (`forze[compiled]`), the `authn`/`oidc` pattern; core acquires no parsing dependency
+  state: locked
+- id: 15
+  text: |-
+    Parked until §10's questions are answered by a real consumer. Named triggers and a named rejection condition, per the RFC 0011 posture
+  state: recorded
