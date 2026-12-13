@@ -94,6 +94,7 @@ fallbacks  # unused variable (src/forze/application/execution/operations/wiring.
 rewritten  # unused variable (src/forze/application/integrations/crypto/maintenance.py:81)
 skipped_missing  # unused variable (src/forze/application/integrations/crypto/maintenance.py:84)
 contended  # unused variable (src/forze/application/integrations/crypto/maintenance.py:87)
+plaintext_items  # unused variable (src/forze/application/integrations/crypto/maintenance.py:174)
 queue_backend_label  # unused variable (src/forze/application/integrations/queue/naming.py:42)
 SIGNATURE  # unused variable (src/forze/base/crypto/suites.py:43)
 MAC  # unused variable (src/forze/base/crypto/suites.py:46)

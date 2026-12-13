@@ -20,6 +20,7 @@ import attrs
 import pytest
 
 from forze.application.contracts.crypto import (
+    PLAINTEXT_REJECTED_CODE,
     AesGcmAead,
     FieldEncryption,
     KeyRef,
@@ -268,6 +269,9 @@ async def check_a_sweep_lists_each_unreadable_row_and_goes_on(
 
     assert set(survey.unreadable_items) == seeded["unreadable"], h.backend
     assert survey.plaintext == 1
+    assert survey.plaintext_items == (
+        UnreadableItem(id=str(seeded["plain"]), code=PLAINTEXT_REJECTED_CODE),
+    ), h.backend
     assert survey.read == 4
     assert set(survey.failures) == {"unreadable", "plaintext"}
 
@@ -282,7 +286,7 @@ async def check_a_sweep_lists_each_unreadable_row_and_goes_on(
 
     after = await verify_documents(h.query, suites={WHOLE}, key=TARGET, chunk_size=CHUNK)
 
-    assert after.plaintext == 0
+    assert (after.plaintext, after.plaintext_items) == (0, ())
     assert set(after.failures) == {"unreadable"}
     assert (await h.query.get(seeded["plain"])).secret == "legacy plaintext"
 
@@ -454,8 +458,8 @@ async def _one(data: bytes) -> AsyncIterator[bytes]:
 async def check_an_object_sweep_lists_each_unreadable_object_and_goes_on(
     h: ObjectMigrationHarness,
 ) -> None:
-    """A tampered object is listed by key and code, a plaintext object is counted by the census
-    and sealed by the sweep, and the pass goes on past both."""
+    """A tampered object is listed by key and code, a plaintext object is listed by key by the
+    verify and sealed by the sweep, and the pass goes on past both."""
 
     whole = await h.command.upload(UploadedObject(filename="whole.txt", data=b"whole"))
     streamed = await h.command.upload_stream(_one(b"streamed"), filename="streamed.txt")
@@ -471,6 +475,9 @@ async def check_an_object_sweep_lists_each_unreadable_object_and_goes_on(
 
     assert set(survey.unreadable_items) == expected, h.backend
     assert survey.plaintext == 1
+    assert survey.plaintext_items == (
+        UnreadableItem(id=plain.key, code=PLAINTEXT_REJECTED_CODE),
+    ), h.backend
     assert survey.read == 3
     assert survey.envelopes and survey.off_target == 0
     assert set(survey.failures) == {"unreadable", "plaintext"}
@@ -482,7 +489,7 @@ async def check_an_object_sweep_lists_each_unreadable_object_and_goes_on(
 
     after = await verify_objects(h.query, suites={WHOLE, CHUNKED}, key=TARGET)
 
-    assert after.plaintext == 0
+    assert (after.plaintext, after.plaintext_items) == (0, ())
     assert set(after.failures) == {"unreadable"}
 
     for stored, data in ((whole, b"whole"), (streamed, b"streamed"), (plain, b"plain")):
