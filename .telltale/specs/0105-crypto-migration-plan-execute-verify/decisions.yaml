@@ -152,3 +152,8 @@ decisions:
   grade: ASSUMED
   text: |-
     **The census counts where each decoder opens a value:** the async field pre-pass per batch, the sync field decode and the series codec per row, storage per object. A cursor page's look-ahead row is decoded with none bound. Sealed SQLite classifies each row a read opens, in a map that read alone holds, and counts those it returns. A bound census keeps a sync decode inline. Unbound, each hook costs one context-variable read. Amends row 11. Accepted by the maintainer on 2026-12-08; see EXECUTION-LOG.md D-1106, D-1115 and D-1121 (Unit 81).
+declined:
+- from: p0#1
+  at: "2026-12-13T21:33:58Z"
+  why: |-
+    The row stands: a verify now lists each undeclared-plaintext item by id and code, beside the unreadable ones, and keeps the exact count

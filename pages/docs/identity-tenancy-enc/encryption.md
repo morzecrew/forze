@@ -449,7 +449,7 @@ The report passes only when no check in `failures` failed:
 | Failure | When |
 | --- | --- |
 | `unreadable` | an item did not open (`unreadable_items` lists them) |
-| `plaintext` | a sealed field held a plaintext value, or an object was stored in the clear |
+| `plaintext` | a sealed field held a plaintext value, or an object was stored in the clear (`plaintext_items` lists each item by id, with `core.crypto.plaintext_rejected`) |
 | `off_target` | an envelope names another suite, key id, or key version (when `key` names a version) |
 | `unread` | an item present before the pass and after it was never read, or an object replaced again while it was read a second time (`unread` lists the ids) |
 | `unobserved` | an object was read but nothing reported what it held |
@@ -472,7 +472,8 @@ not resumable; run it again from the start.
 
 It reads through the same census any code can open: inside `observe_envelopes()`, every
 sealed field value and SQLite row a read returns, and every object and series row it opens,
-is counted by surface, suite, key id and key version, and every plaintext value by surface.
+is counted by surface, suite, key id and key version, and every plaintext value by surface,
+with the id of each document holding one in `plaintext_ids`.
 
 ```python
 from forze.application.integrations.crypto import observe_envelopes

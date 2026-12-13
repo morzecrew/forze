@@ -45,3 +45,8 @@ decisions:
   text: |-
     P1's exit is 18 exemptions rather than §3's predicted 19: two authorization keys left the identity group when the index named them, and one password-lifecycle key joined it when the symbol rule tightened
   origin: D-5, D-7
+declined:
+- from: p0#1
+  at: "2026-12-13T21:20:55Z"
+  why: |-
+    The row stands: the capability index now attributes every contract dep key, the eight missing ones included (commit 373583b55)

@@ -641,6 +641,30 @@ async def test_an_object_verify_counts_a_deleted_object_gone_and_stops_on_a_serv
         await verify_objects(_Wrapped(storage, download_stream=failing), suites={WHOLE}, key=TARGET)
 
 
+async def test_an_object_verify_reads_a_key_the_listing_repeats_once() -> None:
+    storage = MockStorageAdapter(state=MockState(), bucket="bucket")
+    await storage.upload(UploadedObject(filename="a.txt", data=b"a"))
+    await storage.upload(UploadedObject(filename="b.txt", data=b"b"))
+    pages = 0
+
+    async def list_(*args: Any, **kwargs: Any) -> Any:
+        nonlocal pages
+        page = await storage.list(*args, **kwargs)
+        pages += 1
+
+        if pages == 1:
+            # Stored ahead of the first page's key, it pushes that key onto the next page.
+            await storage.upload(UploadedObject(filename="c.txt", data=b"c", prefix="0"))
+
+        return page
+
+    report = await verify_objects(
+        _Wrapped(storage, list=list_), suites={WHOLE}, key=TARGET, page_size=1
+    )
+
+    assert report.read == 2
+
+
 # ....................... #
 
 

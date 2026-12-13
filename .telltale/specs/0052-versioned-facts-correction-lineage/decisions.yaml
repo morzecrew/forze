@@ -60,3 +60,8 @@ decisions:
   grade: ASSUMED
   text: |-
     A versioned row accepts **no update that edits what it asserts**. Retirement and soft deletion are the only writes that reach one, and the lineage-field exemption covers only the retirement transition; `correct` is the path for everything else — see `.telltale/specs/0052-versioned-facts-correction-lineage/phases/p1.yaml` (unlisted, attempts 1–2).
+declined:
+- from: p0#1
+  at: "2026-12-13T21:27:05Z"
+  why: |-
+    The row stands: a correction wired through VersionedWiring.bind alone now runs in one transaction, as through AggregateKit

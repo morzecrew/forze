@@ -92,3 +92,8 @@ decisions:
   grade: ASSUMED
   text: |-
     Narrows row 8's "for all four reporters" again: the audit allowlist's checks are local to the declaration and refuse when the spec is constructed, so [RFC 0060](../0060-audit-spec/design.md) reports through neither the findings channel nor a `WiringFailure` — see RFC 0060 row 13 and `.telltale/specs/0060-audit-spec/phases/p1.yaml:96` (unlisted, attempt 1).
+declined:
+- from: p0#1
+  at: "2026-12-13T21:31:01Z"
+  why: |-
+    The row stands: a blank or padded name in non_production is now refused at construction, so an empty environment is always production

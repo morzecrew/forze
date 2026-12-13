@@ -264,3 +264,8 @@ decisions:
   grade: ASSUMED
   text: |-
     **`reporting()` changes only `mode`; the name stays.** The strict presets set no `suites` table and the default `evidence_ttl`. Amends §5.5. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1256 (Unit 84).
+declined:
+- from: p0#1
+  at: "2026-12-13T21:31:01Z"
+  why: |-
+    The row stands: both refusals of an unknown suite id now use a fixed message with no details, so the id is never echoed
