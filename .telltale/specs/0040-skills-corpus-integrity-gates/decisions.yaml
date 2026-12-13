@@ -1,0 +1,41 @@
+# telltale: the graded decision rows of spec 0040. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 40
+decisions:
+- id: 1
+  text: |-
+    Fenced blocks are dedented by the opening fence's own indentation before parsing. An extractor that does not dedent reports every fence nested in a list item as a syntax failure, and that false positive is indistinguishable from the real defect it would hide — §3.2's "one intentional fragment" was exactly this artifact, and no such block exists
+  state: assumed
+  origin: D-001
+- id: 2
+  text: |-
+    §1's measured-state table is a snapshot of the moment this RFC was written, superseded for all operational purposes by the checker's own output. Counts in prose go stale; the gate prints its denominators on every run. The table is **not** corrected in place — see D-002 for the true numbers
+  state: assumed
+  origin: D-002
+- id: 3
+  text: |-
+    The corpus is fixed to meet a gate, never the gate softened to meet the corpus. Where a check finds a pre-existing failure, the failure is repaired before the gate lands. This is §2's no-`baseline.txt` argument in its operational form, and it binds hardest under time pressure, which is when relaxing one predicate looks obviously correct
+  state: "**locked**"
+  origin: D-003
+- id: 4
+  text: |-
+    An unchecked import is a failed import. Skips are reported **and** fail the run; `--allow-skips` exists for a partial local install and is never used in CI. A module whose root is absent from the wheel, or a missing `forze*` submodule of a root that imports, is a corpus defect and is never classed as a skip. Amends §3.1's final paragraph, which stops at reporting
+  state: assumed
+  origin: D-004
+- id: 5
+  text: |-
+    A gate composed into `just quality` is incomplete until its inputs are in `ci.yml`'s `changes.code` filter. A conditional job is only as good as the paths that trigger it, and the filter's blind spot is always the newest thing in it
+  state: assumed
+  origin: D-005
+- id: 6
+  text: |-
+    §3.4 runs in its own scheduled workflow rather than as a job in `nightly.yml`. A scheduled job's colour is its whole interface, so two failures that mean different things do not share one. Revisit when a third scheduled check appears
+  state: assumed
+  origin: D-006
+- id: 7
+  text: |-
+    A whole-repository gate is `always_run` in pre-commit. Path selection is for hooks that read the paths; a gate that reads the repository must not inherit a file-scoped exclude
+  state: assumed
+  origin: D-007

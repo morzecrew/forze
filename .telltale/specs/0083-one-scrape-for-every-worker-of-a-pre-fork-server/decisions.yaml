@@ -1,0 +1,98 @@
+# telltale: the graded decision rows of spec 0083. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 83
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Each series stays per instance. Every series in the union carries the worker's `service.instance.id` as a label, and forze never sums, averages or merges samples across workers. Aggregation is the query's job. From the issue's constraints. It locks in series churn per restart (§9), and a later "summed" mode would need its own RFC.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Staleness is bounded and visible. A snapshot older than `ttl` is not served, and every served worker has one `forze_metrics_snapshot_age_seconds{service_instance_id}` sample, computed when the route answers. From the issue's constraints.
+- id: 3
+  grade: LOCKED
+  text: |-
+    Nothing changes for single-process apps or OTLP apps. `attach_metrics_route` without `snapshots` keeps today's code path, names and content type. `bootstrap_telemetry` gains no parameter. No dependency or extra is added. From the issue's constraints.
+- id: 4
+  grade: LOCKED
+  text: |-
+    Accepted by the maintainer on 2026-11-05 (§10 Q1): directory snapshots in `forze_fastapi` ship in P1, the collector recipe in P2, and a Redis/Valkey store through a new core port in P3, on demand. Fan-out at scrape time is rejected (§5.8 A2). The directory covers exactly the pre-fork group, which shares a host, with no new port and no new service. A cross-host store needs core contract work for a union Prometheus SD already gives.
+- id: 5
+  grade: LOCKED
+  text: |-
+    Accepted by the maintainer on 2026-11-05 (§10 Q2): every worker, including the answering one, is served from the directory, and a scrape renders nothing. Every worker's data has the same age semantics, a scrape never runs observable callbacks, and no render gate is shared between route and writer. Serving the answering worker live was rejected: it makes one worker fresher than the others at random.
+- id: 6
+  grade: LOCKED
+  text: |-
+    Accepted by the maintainer on 2026-11-05 (§10 Q3): a graceful shutdown writes one final snapshot and leaves it until `ttl`. One more scrape then captures the counters' final increments since the last tick. The price is a dead worker's gauges served for up to `ttl`, with their age shown. Deleting the file at shutdown was rejected: it loses those increments on every deploy.
+- id: 7
+  grade: LOCKED
+  text: |-
+    Accepted by the maintainer on 2026-11-05 (§10 Q4): `interval` defaults to 10 s, and `ttl` to 3 × `interval` (30 s) unless set. A `ttl` below 2 × `interval` is refused (`configuration`). At 10 s the writer costs about what one scrape every 10 s costs today, and staleness stays under a 15 s scrape interval plus one tick. A load test sets 1 s.
+- id: 8
+  grade: LOCKED
+  text: |-
+    Accepted by the maintainer on 2026-11-05 (§10 Q5): forze ships `worker_metrics_reader()`, which builds `PrometheusMetricReader(registry=CollectorRegistry(), resource_attribute_filter=<service.instance.id only>)`, and the writer checks every render. Snapshot mode requires `opentelemetry-exporter-prometheus` 0.66b0 or newer, checked at wiring. The check refuses the global-registry reader eis-backend uses today. Rewriting sample lines for older exporters was rejected.
+- id: 9
+  grade: LOCKED
+  text: |-
+    Accepted by the maintainer on 2026-11-05 (§10 Q6): the instance label is `service_instance_id`, the exporter's sanitized resource attribute. It needs no scrape configuration and cannot be overwritten silently. `instance` with `honor_labels: true` was rejected: the pull path already differs from Alloy's in names (§3), so it buys no dashboard compatibility by itself.
+- id: 10
+  grade: LOCKED
+  text: |-
+    Accepted by the maintainer on 2026-11-05 (§10 Q7): a `MetricsSnapshots(directory, interval, ttl, max_snapshot_bytes)` value with `writer_step(reader)`, and `attach_metrics_route(..., snapshots=...)`. One value configures both halves, so the writer and the route cannot disagree on directory or `ttl`, and the route stays one function. A separate route function and discovery from an environment variable were rejected.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    A snapshot is the reader's own text rendering, with one header line. The route merges by splitting where a line starts with `# HELP` and a space, and never parses samples (2.3 ms for four workers against 91 to 132 ms per snapshot, §5.3). The writer checks the label on every sample line (about 7 ms per MB), because a data point's own attribute can override the resource label.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    Directory and file protocol, per §5.2 and §5.3: the directory is created `0700`, or refused when it is a symlink, foreign-owned, or group- or world-writable, then held open; every later operation goes through its descriptor, never its path. Files are `0600`, written through an exclusive temp file and `os.replace`, named `<pid>-<token>.prom`, and read with `O_NOFOLLOW`, only when owned by the effective uid, under a size cap. A refusal at startup fails the boot, after the fleet step's precedent.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    Two fresh snapshots claiming one instance id are both withheld, and an error names the pids. Serving either one would interleave two processes into one series.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    The age is the monotonic age: the answering worker's `CLOCK_MONOTONIC` minus the header's `mono`. A snapshot is fresh only while that age and the wall-clock age (`time.time() - written_at`) both lie between 0 and `ttl`, so a wall-clock step cannot extend a dead worker's life and a file from before a reboot is not served. That is sound only because every worker of a group shares one host clock. A cross-host store (P3) must use the store's clock.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    One directory serves one worker group. No group key is in P1, and the docs require a directory per group.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    With no snapshot left to serve, because none is fresh or every fresh one is withheld as a duplicate, the route answers `503`, so `up == 0` shows that no worker is served. Otherwise it answers `200` with whatever is served.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    Each tick sweeps files older than `ttl` whose pid no longer exists, and stray temp files by the same rule. A stalled but live worker is withheld, not swept.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    The code lives in `forze_fastapi.routes`, behind a private module, with the age gauge's constant declared there. There is no core change, no new dependency and no new extra. The Redis store, if built, adds the only core port.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    The snapshot file's token is derived from the process's `instance_id()`, so every writer in one process writes the same file. (D-211)
+- id: 20
+  grade: ASSUMED
+  text: |-
+    The final render's budget is one `interval`, accepted by the maintainer over a smaller fixed bound that would skip a wedged final render before the runtime's step timeout. A final render past the budget is skipped and writes nothing, so row 6's final snapshot then holds the last tick's counters, and increments since that tick are lost. (D-212)
+- id: 21
+  grade: ASSUMED
+  text: |-
+    `MetricsSnapshots.union()` is public: blocking, returning `(status, body)` exactly as the route answers. (D-213)
+- id: 22
+  grade: ASSUMED
+  text: |-
+    One descriptor per process, opened and checked by whichever of the writer and the route comes first. A route that cannot open it answers `503`. (D-217)
+- id: 23
+  grade: ASSUMED
+  text: |-
+    The collector recipe turns metric name suffixes off, and its documented scrape job sets `honor_labels: true`, so its names and `job`/`instance` labels are the Alloy path's, and the shipped dashboards and alert rules apply to it. (D-251)

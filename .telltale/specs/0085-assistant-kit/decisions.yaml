@@ -1,0 +1,130 @@
+# telltale: the graded decision rows of spec 0085. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 85
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **It ships as an opt-in kit, `forze_kits.integrations.assistant`; core gains no chat vocabulary** — no port, contract, `ctx` accessor or message type. "Core forze must not import forze_kits" stays as it is. Owner's decision.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **The kit owns no loop.** It calls no model itself (summaries go through an app-passed callable), chooses and dispatches no tool, and holds no prompt. The PR that ships P3 appends §5.1's row 7 to RFC 0022's decision log and changes the two docs sentences quoted there. Giving the kit any of the three reopens this row.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    **It is named `assistant`**, not `conversation` (a neutral name on an LLM-shaped kit is the costume RFC 0022 dissolved) and not `chat` (that names the UI).
+- id: 4
+  grade: ASSUMED
+  text: |-
+    **P1a, P1b and P2 change no doctrine.** Each passes the "would this exist if LLMs didn't?" test, through metered quotas and file downloads. No wording changes before P3.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    **The budget is `CounterBudget` in `forze_kits.scopes`, over a `CounterSpec` the app passes, counting unit-free integers.** It beat a `CounterPort.reserve` method (a policy, not a backend capability) and a weighted `RateLimitStrategy` (per-call admission, continuous refill, no settle).
+- id: 6
+  grade: ASSUMED
+  text: |-
+    **`reserve` is one atomic `incr` of `hold` that also admits**: it refuses when the spend before it reached `limit`, and gives the hold back with one `decr`. **`settle` is one `incr` or `decr` of `spent - hold` on the reserved day**, shielded from cancellation. A second call is a no-op, and `settle(0)` is the release.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    **The window is a calendar day in `tz`, read from `utcnow()`, with one integer limit per budget.** Monthly or rolling windows and per-subject limits are demand-gated, and adding them is additive.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    **The TTL is two days when `counter_capabilities` reports expiry, and none otherwise.** This reconciles the two services.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    **A refusal is `exc.throttled(code, details={"retry_at": next_midnight})`**, so the client gets 429 with `Retry-After` and no other detail.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    **The budget knows no tokens.** Usage weighting lives in the kit's `TokenUsage.cost(cached_share=10)`. An app on forze's inference seam charges `meter.tokens`, which has no cached count.
+- id: 11
+  grade: LOCKED
+  text: |-
+    **A streamed operation's body runs inside the operation**: its deadline, drain slot, read-only flag, identity, hooks and audit cover it. Failures before the first byte answer with their ordinary status. Owner's decision.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    **The runner is core's `open_operation_stream`, beside `run_operation`.** Only the operation runner owns the drain slot, the deadline and the hook scope, and the runner is not chat. It beat a kit (it would need runner internals that a kit should not reach) and a transport-only `ContextVar` sink (a runner per surface, still outside the drain gate).
+- id: 13
+  grade: ASSUMED
+  text: |-
+    **The mechanics:** a child task runs the operation; a pump, as its innermost handler, starts the body and hands over the head together with the first chunk, then feeds a zero-buffer channel. The response owns the opened context. Priming beat head-first, because every handed-over body then runs its `finally`. `prime=False` is the exception for a route that may answer without a body, and requires the result's `aclose()`.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    **A client stop cancels the body inside the pump's scope, and the operation then returns normally** (audited as admitted; the answer row says `stopped`). A failure after the head fails the operation (audited `failed`) and ends the response short. A deadline is a `deadline_exceeded` failure.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    **Opening refuses** a descriptor without `streams=True`, a plan with a transaction route, and a two-phase plan, each with `configuration`. Writes in a streamed handler open their own transactions.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    **Retry and hedge wraps on a streamed operation are refused by reading the frozen plan**, when the route is attached and again when the stream opens, as `configuration`. A runtime re-entry guard lost: it would refuse only after a client had been answered once, where reading the plan refuses at startup like the other refusals in §5.3.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    **FastAPI support is `RouteBinding.stream: StreamBinding(respond, media_type)`.** `attach_operation_routes` serves a `streams=True` operation that has one and refuses one without, as today. This beat a second generator added for one difference.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    **The runner reads the body from the result's `chunks`, or from a `chunks=` accessor.** No new carrier type; the stored-file result passes `lambda r: r.stream.chunks`.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    **P2 moves both streamed download routes onto the runner** and adds `chunks=` to `streamed_download_response`. A deadline bound on a download operation, or sent in the budget header, now cuts its body: a `Changed` entry.
+- id: 20
+  grade: LOCKED
+  text: |-
+    **Stored rows name no SDK type**: four collections — conversations, messages, steps and tool calls — with the fields both services already store. Reversing this means migrating stored history.
+- id: 21
+  grade: ASSUMED
+  text: |-
+    **PydanticAI is a deliberate dependency of one module**, `assistant/pydantic_ai.py`, behind the `pydantic-ai` extra (`pydantic-ai-slim>=2.61.0,<3`) and an import guard. It beat storing `ModelMessage` JSON (data tied to an SDK), apps writing their own mappings (the duplication stays), and a separate `forze_pydantic_ai` package (the close second; revisit at a second SDK).
+- id: 22
+  grade: ASSUMED
+  text: |-
+    **The kit ships parts, not the turn.** It ships the store operations, `open_turn`, `TurnRecorder`, the transcript, the rebuild, compaction and error masking. The agent run, the wrap-up at limits, and what a tool's result shows the user stay app code: the services already differ there, and it is the loop.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    **A conversation belongs to the invocation's principal.** Every kit operation filters by it, never by its arguments, and another principal's id answers not found.
+- id: 24
+  grade: ASSUMED
+  text: |-
+    **A turn is exclusive per conversation for its whole stream.** `open_turn` serializes concurrent opens through the conversation's `rev` (the loser gets 409), backed by a declared unique `(conversation_id, seq)`, and refuses with 409 while the latest answer is a live `streaming` one (row 26). A separate lease field lost: the `streaming` status bounded by the deadline is already one.
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **`delete` is a hard delete of the conversation and its rows; `purge` removes everything past `retention`.** Scheduling the purge stays the app's.
+- id: 26
+  grade: ASSUMED
+  text: |-
+    **A `streaming` answer older than `stale_after` (5 minutes) reads as `stopped`**, and the next `open_turn` saves it as `stopped`. Age alone is safe because `open_turn` requires a deadline within `stale_after`, so a live answer is never that old. A heartbeat lost: it would add a write per interval to every turn for what the deadline already bounds.
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **Compaction:** past `compact_above` (100,000) input tokens on the previous turn's last request that reported any, it folds everything but the last `keep_messages` (4) and the old summary into a new summary, through the app's `Summarizer`, saved against `rev`. A failure fails the turn. The transcript labels are configurable.
+- id: 28
+  grade: ASSUMED
+  text: |-
+    **The AI SDK stream stays PydanticAI's `VercelAIEventStream`.** The adapter adds only code-only error parts and tool parts named by operation key.
+- id: 29
+  grade: ASSUMED
+  text: |-
+    **A cancelled operation reaches its `finally` hooks as a `Failure`** carrying a `timeout` error, fixed in core separately. A deadline mid-body is therefore a failed operation, which P1b's test pins; a client stop never cancels through the hooks (§5.3).
+- id: 30
+  grade: ASSUMED
+  text: |-
+    **No `OperationToolset` adapter for PydanticAI and no other SDK adapters in this RFC**; both are demand-gated.
+- id: 31
+  grade: ASSUMED
+  text: |-
+    **Phasing as in §12, one PR per phase.** P1a and P1b are independent of each other; P1b waits for the core cancellation fix.

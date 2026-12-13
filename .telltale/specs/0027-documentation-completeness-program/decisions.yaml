@@ -1,0 +1,47 @@
+# telltale: the graded decision rows of spec 0027. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 27
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    The capability index attributes every row's dep keys, not only the ones a gate forced; an em dash where the capability composes from others. A column filled where it had to be documents the gate, not the plane
+  origin: |-
+    `.telltale/specs/0027-documentation-completeness-program/phases/p1.yaml` D-2
+- id: 2
+  grade: ASSUMED
+  text: |-
+    The three crypto keys join *Identity & access* as two rows (field encryption, key management) rather than a new section — §5 declines a page restructure, and they sit beside secrets and credentials
+  origin: D-1
+- id: 3
+  grade: LOCKED
+  text: |-
+    P1 ships the key and the accessor, never the registering modules: each plane's reference page already lists its integrations, and a third column would duplicate eleven pages and rot apart from them
+  origin: D-3
+- id: 4
+  grade: LOCKED
+  text: |-
+    A dep key named in the index is checked against the accessor that resolves it, read from the accessor's own source. Keys no accessor resolves are not second-guessed
+  origin: audit finding 1
+- id: 5
+  grade: LOCKED
+  text: |-
+    The index must attribute every accessor-resolved key, or the key is declared exempt — per key, never per accessor family, so no key passes on a sibling's declaration
+  origin: D-7 (supersedes D-6)
+- id: 6
+  grade: LOCKED
+  text: |-
+    A **dep key** counts as documented only when a page names its symbol; its wire name (`cache`, `secrets`, `inbox`) does not. A spec's alias is its symbol, so specs are unaffected
+  origin: D-7
+- id: 7
+  grade: ASSUMED
+  text: |-
+    An exemption may be **added** when a symbol turns out to be undocumented, even though the table's direction is to shrink: a declared gap beats an accidental pass, which is the whole premise of the floors
+  origin: D-7
+- id: 8
+  grade: ASSUMED
+  text: |-
+    P1's exit is 18 exemptions rather than §3's predicted 19: two authorization keys left the identity group when the index named them, and one password-lifecycle key joined it when the symbol rule tightened
+  origin: D-5, D-7

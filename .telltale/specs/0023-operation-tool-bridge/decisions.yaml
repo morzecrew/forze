@@ -1,0 +1,34 @@
+# telltale: the graded decision rows of spec 0023. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 23
+decisions:
+- id: 1
+  text: |-
+    Kits bridge, zero contract change; reuses the operation→schema projection `forze_mcp`/OpenAPI already run + `run_operation` dispatch
+  state: locked
+- id: 2
+  text: |-
+    Dispatch goes through `run_operation` on the live ctx — tenancy/permissions/deadline/audit apply identically to any caller; a tool is a first-class governed invocation
+  state: locked
+- id: 3
+  text: |-
+    Governed failures → `ToolResult(is_error=True)` with caller-safe codes (agent-correctable); infra failures propagate to the app loop
+  state: locked
+- id: 4
+  text: |-
+    Read-only vs command toolsets — an agent's mutating power is set by which operations project, not just by dispatch-time denial
+  state: locked
+- id: 5
+  text: |-
+    Allowlist mandatory; no "expose the whole registry" — a toolset is a reviewed capability grant
+  state: locked
+- id: 6
+  text: |-
+    Not a loop, not a code runtime, not dynamic discovery, no description DSL — the bridge only turns operations into tools and back
+  state: locked
+- id: 7
+  text: |-
+    Query-DSL tool projection is the Query-Agent backbone (agent picks governed objects; DSL/engine builds the query) — the concept doc's thesis mechanized
+  state: locked

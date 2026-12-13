@@ -140,6 +140,7 @@ Use them for:
 - `examples/`: runnable, **test-backed** usage examples (each is exercised by a test under `tests/unit/test_examples/`, so examples can't silently rot). E.g. `order_fulfillment.py` runs the aggregate → event → saga → outbox → relay → inbox → downstream flow in-process.
 - `skills/`: published [Agent Skills](https://agentskills.io/) for **app authors** (`SKILL.md` per skill; see `skills/AUTHORING.md`); install via README **Agent Skills** (e.g. `npx skills add morzecrew/forze`). Consumer-facing — nothing here governs framework contribution.
 - `.agents/skills/`: skills for **contributors working in this repository** (the ones in the map above), tracked by `skills-lock.json`. `.claude/skills/` and `.agent/skills/` are symlinks to it. Distinct from `skills/` above despite the similar name.
+- `.telltale/specs/`: design specs — `design.md` prose, graded rows in `decisions.yaml`, phase logs in `phases/` — written through the `telltale` command (`telltale list` is the index; never hand-edit the YAML). `.telltale/logs/` holds the logs from before the move, frozen.
 
 ## Operating rules for agents
 

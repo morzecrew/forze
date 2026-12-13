@@ -1,0 +1,62 @@
+# telltale: the graded decision rows of spec 0050. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 50
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    It is a **`forze_kits` component, not a port and not a contract change.** Everything it needs is on the existing document command port; adding a port for an assembly of three calls would put an application procedure in the contract layer.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **Usable standalone**, without `AggregateKit`. The origin application could not adopt that kit at all, so a component reachable only through it would not solve the case that motivates it.
+- id: 3
+  grade: LOCKED
+  text: |-
+    **One level, one foreign key.** No nesting, no many-to-many. Locks the component out of graph-shaped data; changing it later is a different design, not a parameter.
+- id: 4
+  grade: LOCKED
+  text: |-
+    **Unchanged children are not written.** The whole value over delete-and-recreate is that ids, revisions and audit fields survive a parent save.
+- id: 5
+  grade: LOCKED
+  text: |-
+    **Deletes are issued before creates.** A removed-and-re-added business key collides otherwise, and only under a specific edit — the failure is rare enough to survive review, which is why the order is locked rather than assumed.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The component **does not touch or re-read the parent** (§5.3). Believed right because it keeps the component usable from any stage; execution may depart if every real caller ends up writing the same parent touch, which would be evidence the boundary is in the wrong place.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    **Identity of an incoming child** is a required business key, accepted by the maintainer on 2026-11-04 (§10, D-180). A keyless collection is out of scope, and an ambiguous key on either side is refused rather than resolved.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    **The position rule**: no ordering support in P1, accepted by the maintainer on 2026-11-04 (§10, D-182). A position is the caller's field, compared like any other; a reorder is an update of each moved child. §5.1's `position_field` stands as written and is not built.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    The delete path is inferred, accepted by the maintainer on 2026-11-04 (D-183): soft when the child's domain carries `is_deleted`, hard otherwise. A soft-deletable spec that cannot read or write the flag, and a hard-delete spec that forbids hard deletes, are refused at construction.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    The key is a tuple of stored fields read off both the stored child and the incoming command, with a null as part of the key. It replaces §5.1's `key_field`, which stands as written. (D-181)
+- id: 11
+  grade: ASSUMED
+  text: |-
+    The incoming list is the child's create commands, each naming the parent. Their key and compare values are read as the read model's field types, a naive datetime as UTC, before matching; each patch holds the compare fields that differ. A compare field an update would merge into rather than replace is refused at construction. (D-184)
+- id: 12
+  grade: ASSUMED
+  text: |-
+    `reconcile` returns the children removed, created and changed, the last as before-and-after pairs that leave out writes the store found already applied. (D-185)
+- id: 13
+  grade: ASSUMED
+  text: |-
+    `reconcile` runs only inside a transaction its child port writes in, and refuses otherwise; it never opens one of its own. (D-186)
+- id: 14
+  grade: ASSUMED
+  text: |-
+    The component takes no lock and passes the ports' errors through; serializing saves of one parent is the caller's, by the parent's revision or a `hold`. Every write to an existing child is checked strictly against the revision read, never merged, and a hard delete by a touch at that revision first; a create carries none. (D-187)
