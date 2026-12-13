@@ -12249,7 +12249,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>Re-encryption sweeps resume, list what does not open, and read back.</strong> <code>reencrypt_documents</code> and <code>reencrypt_objects</code> take <code>after</code> (<code>after_key</code>), <code>on_batch</code>, <code>isolate</code>, <code>max_conflict_retries</code> and <code>read_back</code>. <code>ReencryptReport</code> adds <code>contended</code>, <code>unreadable_items</code>, <code>superseded</code>, <code>unchanged</code> (a document update that wrote nothing) and <code>last</code>; a read-back that differs raises <code>core.crypto.readback_mismatch</code>.</p>
 </li>
 <li>
-<p><strong><code>verify_documents</code> and <code>verify_objects</code> check that a surface is entirely under the named suites and key.</strong> The <code>VerifyReport</code> fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read. <code>observe_envelopes()</code> counts what reads open in an <code>EnvelopeCensus</code>.</p>
+<p><strong><code>verify_documents</code> and <code>verify_objects</code> check that a surface is entirely under the named suites and key.</strong> The <code>VerifyReport</code> fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read, and lists each item that does not open or holds plaintext by id and code. <code>observe_envelopes()</code> counts what reads open in an <code>EnvelopeCensus</code>.</p>
 </li>
 <li>
 <p><strong><code>CryptoDepsModule(security_floor=N)</code> refuses a rollback to an older crypto policy.</strong> Building the module raises <code>configuration</code> (<code>core.crypto.policy_below_floor</code>) when <code>required_crypto</code>'s <code>epoch</code> is below the floor, no policy counting as <code>0</code>, in every environment; no <code>Exempt</code> lifts it. Set the floor from configuration a rollback does not revert. The default <code>0</code> refuses nothing.</p>
@@ -12411,6 +12411,24 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>mypy accepts the collection fields of <code>forze</code>, <code>forze_http</code>, <code>forze_identity</code>, <code>forze_kits</code>, <code>forze_load</code> and <code>forze_mock</code> classes,</strong> such as <code>DocumentSpec.materialized</code>, where it refused every argument. New converters in <code>forze.base.primitives</code>: <code>str_frozenset</code> and <code>str_tuple</code>.</p>
+</li>
+<li>
+<p><strong>A container sandbox run with standard input works when the daemon is reached over <code>https://</code>,</strong> where every such run failed before it started.</p>
+</li>
+<li>
+<p><strong>A cancel after a hedged attempt committed reports <code>commit_ambiguous</code>.</strong> The CLI exits with it rather than as interrupted, and the top-level operation boundary logs it and adds a span event, as for an unhedged call.</p>
+</li>
+<li>
+<p><strong><code>VersionedWiring.bind</code> runs a correction in one transaction,</strong> as <code>AggregateKit</code> does. It takes <code>tx_route</code> (default <code>"default"</code>), so wiring it directly needs a transaction manager on that route.</p>
+</li>
+<li>
+<p><strong><code>ProductionPosture</code> refuses an empty, blank, padded or non-string name in <code>non_production</code></strong> with <code>configuration</code> (<code>production_posture_declaration</code>), so an empty environment is always production.</p>
+</li>
+<li>
+<p><strong>A document <code>hold</code> on a Postgres route with row-level security runs its locks under the route's settings,</strong> refusing a missing value before any statement; a document delete resolves the values before its first statement too.</p>
+</li>
+<li>
+<p><strong><code>forze schema</code> quotes the partition and trigger names it prints in a bookkeeping table's comments.</strong></p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>

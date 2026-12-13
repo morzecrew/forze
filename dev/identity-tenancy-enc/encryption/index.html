@@ -8062,7 +8062,7 @@ opened is under the suites and the key you name:</p>
 </tr>
 <tr>
 <td><code>plaintext</code></td>
-<td>a sealed field held a plaintext value, or an object was stored in the clear</td>
+<td>a sealed field held a plaintext value, or an object was stored in the clear (<code>plaintext_items</code> lists each item by id, with <code>core.crypto.plaintext_rejected</code>)</td>
 </tr>
 <tr>
 <td><code>off_target</code></td>
@@ -8097,7 +8097,8 @@ cipher's is, as the mock's are: a pass there says nothing about a real backend. 
 not resumable; run it again from the start.</p>
 <p>It reads through the same census any code can open: inside <code>observe_envelopes()</code>, every
 sealed field value and SQLite row a read returns, and every object and series row it opens,
-is counted by surface, suite, key id and key version, and every plaintext value by surface.</p>
+is counted by surface, suite, key id and key version, and every plaintext value by surface,
+with the id of each document holding one in <code>plaintext_ids</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.integrations.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">observe_envelopes</span>
 
 <span class="k">with</span> <span class="n">observe_envelopes</span><span class="p">()</span> <span class="k">as</span> <span class="n">census</span><span class="p">:</span>

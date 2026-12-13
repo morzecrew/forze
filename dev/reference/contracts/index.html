@@ -7425,13 +7425,25 @@ the name a resolution error prints. Handlers should keep to the accessor.</p>
 <td><a href="../contracts/identity/#authentication">Authentication</a></td>
 <td><code>AuthnSpec</code></td>
 <td><code>ctx.authn.authn(spec)</code></td>
-<td><code>AuthnDepKey</code> (+ <code>PasswordVerifierDepKey</code>, <code>TokenVerifierDepKey</code>, <code>ApiKeyVerifierDepKey</code>, <code>PrincipalResolverDepKey</code>, which the orchestrator resolves for its route; <code>AuthnEventSinkDepKey</code> for the optional event sink; <code>SourceLimitDepKey</code> for the limit per source)</td>
+<td><code>AuthnDepKey</code> (+ <code>PasswordVerifierDepKey</code>, <code>TokenVerifierDepKey</code>, <code>ApiKeyVerifierDepKey</code>, <code>WebAuthnVerifierDepKey</code>, <code>PrincipalResolverDepKey</code>, which the orchestrator resolves for its route; <code>AuthnEventSinkDepKey</code> for the optional event sink; <code>SourceLimitDepKey</code> for the limit per source)</td>
 </tr>
 <tr>
 <td><a href="../contracts/identity/#credential-lifecycle">Credential lifecycle</a></td>
 <td><code>AuthnSpec</code></td>
 <td><code>ctx.authn.token_lifecycle(spec)</code> and its siblings</td>
 <td><code>TokenLifecycleDepKey</code> / <code>PasswordLifecycleDepKey</code> / <code>PasswordResetDepKey</code> / <code>ApiKeyLifecycleDepKey</code> / <code>PasswordAccountProvisioningDepKey</code> / <code>ReauthenticationDepKey</code> (+ <code>SessionPurgeDepKey</code>, unrouted, for sessions the purge step deletes outside the documents)</td>
+</tr>
+<tr>
+<td><a href="../contracts/identity/#second-factors">Second factors</a></td>
+<td><code>AuthnSpec</code></td>
+<td>by dep key</td>
+<td><code>TotpLifecycleDepKey</code> / <code>RecoveryCodesDepKey</code> (+ <code>MfaDepKey</code>, resolved when <code>spec.mfa.mode</code> is not <code>off</code>)</td>
+</tr>
+<tr>
+<td><a href="../contracts/identity/#passkeys">Passkeys</a></td>
+<td><code>AuthnSpec</code></td>
+<td>by dep key</td>
+<td><code>WebAuthnCeremonyDepKey</code> / <code>WebAuthnCredentialLifecycleDepKey</code></td>
 </tr>
 <tr>
 <td><a href="../contracts/identity/#principal-state-and-events">Principal state</a></td>
@@ -7458,6 +7470,12 @@ the name a resolution error prints. Handlers should keep to the accessor.</p>
 <td><code>GrantQueryDepKey</code> / <code>RoleAssignmentDepKey</code> / <code>PrincipalRegistryDepKey</code> (+ <code>DelegationDepKey</code>, <code>DelegationGrantDepKey</code>)</td>
 </tr>
 <tr>
+<td><a href="../../identity-tenancy-enc/audit/">Audit trail</a></td>
+<td><code>AuditSpec</code></td>
+<td>declared on an operation with <code>Audited</code>; written by the hook, never called directly</td>
+<td><code>AuditDepKey</code></td>
+</tr>
+<tr>
 <td><a href="../tenancy-matrix/">Tenancy</a></td>
 <td>—</td>
 <td><code>ctx.tenancy</code></td>
@@ -7479,7 +7497,7 @@ the name a resolution error prints. Handlers should keep to the accessor.</p>
 <td><a href="../../identity-tenancy-enc/encryption/">Field encryption</a></td>
 <td><code>FieldEncryption</code></td>
 <td>declared on a spec; applied by the plane, never called directly</td>
-<td><code>AeadDepKey</code> / <code>DeterministicCipherDepKey</code> (+ <code>RequiredReachDepKey</code> for the tier floor)</td>
+<td><code>AeadDepKey</code> / <code>DeterministicCipherDepKey</code> (+ <code>RequiredReachDepKey</code> for the tier floor, <code>PlaintextAcceptanceDepKey</code> for the plaintext the decoders accept, as in force at boot)</td>
 </tr>
 <tr>
 <td><a href="../../identity-tenancy-enc/encryption/#wiring-the-keyring">Key management</a></td>

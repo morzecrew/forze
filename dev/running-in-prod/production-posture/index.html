@@ -7177,7 +7177,8 @@ starts, and a violation refuses the boot — naming the <strong>settings and the
 their values</strong>, because a boot failure ends up in logs, collectors and tickets.</p>
 <p><strong>An unset environment is production.</strong> You name the environments that are not — <code>dev</code>, <code>test</code>,
 <code>staging</code> — and every other value, including none at all, gets every rule. The dangerous default
-is the strict one.</p>
+is the strict one. A blank or padded name in <code>non_production</code> is refused at construction, so an
+empty environment cannot be declared non-production.</p>
 <h2 id="declaring-a-posture">Declaring a posture<a class="headerlink" href="#declaring-a-posture" title="Permanent link">&para;</a></h2>
 <p>The framework owns no settings class, so the posture carries yours and names fields by path:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseModel</span><span class="p">,</span> <span class="n">SecretStr</span>
