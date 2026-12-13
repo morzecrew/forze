@@ -1,0 +1,74 @@
+# telltale: the graded decision rows of spec 0093. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 93
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **The knowledge factor stays the `password` factor everywhere a client or a guard sees it**: `SecondFactor` `"password"`, `MfaPolicy.factors`, the `password` field of the `mfa_verify` and `reauthenticate` bodies, `amr` `pwd`, and `factor="password"` in events. Only where the secret is checked changes. Reversing it is a client-visible API change and breaks `RecentAuthRequired(amr={"pwd"})` guards.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **The first-factor family rule is unchanged**: the knowledge factor is never offered after a first factor whose `amr` holds `pwd`, whichever verifier checked either. A custom password verifier records `pwd` unless it sets its own context (`orchestrator.py:502-508`). Two secrets the user knows are one family, and `mfa` would overstate the login.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    **`KnowledgeFactorPort` in `forze.application.contracts.authn`, with `enrolled(principal_id) -> bool`, `logins(principal_id) -> Sequence[str]` and `verify(principal_id, secret) -> bool`**, plus `KnowledgeFactorDepPort`. `enrolled` feeds the usable-factor list (RFC 0086 row 19), `logins` the lockout keys, `verify` the check. It beat #1041's `verify(identity, secret)` alone, which could neither list factors nor keep rows 45 and 78. The names were accepted by the maintainer, 2026-12-03.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    **The methods take a principal id, not an identity**: the MFA ticket holds only the principal (`mfa.py:389`), as `TotpVerifierPort.verify_totp` takes one. Per-tenant secrets would first need a tenant on the ticket.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    **The port is separate from `password_verifiers`**: a login verifier is keyed by a login string, while these checks know a principal; the Argon2 verifier's side effects (`argon2_password.py:101`, rehash) belong to login; and a route can pair either kind of login with either kind of knowledge factor. One class of the app's may implement both.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    **The password-account check becomes the default adapter, `PasswordAccountKnowledgeFactor(password_svc, pa_qry)`**: `enrolled` is an active account, `logins` its username and email, and `verify` runs Argon2 against its hash, or against the timing dummy with `False` when there is no active account. `MfaAdapter` and `ReauthenticationAdapter` swap `password_svc` and `pa_qry` for `knowledge` (optional on MFA, required on reauthentication), so both kinds of route run one path. **Breaking** for direct constructors.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    **Lockout keys are the principal key plus `login_digest` of each login `logins` returns**, deduplicated by digest, with the ticket's key in MFA. Any locked key refuses before `verify` (latest end as `retry_at`). A wrong secret counts on every key. A pass resets the login keys and the ticket's key, never the principal key. RFC 0086 rows 45, 53, 68 and 78 hold through the port, and an empty `logins` means the principal key alone, which is today's case for a principal without an account.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    **An adapter names logins, never raw keys.** forze digests them with `login_digest`, so every added key is one a password login already counts on. A key the app made up could collide, as in RFC 0086 row 44.
+- id: 9
+  grade: LOCKED
+  text: |-
+    **`True` passes. `False`, or a `CoreException` of kind `authentication`, is a wrong secret**: counted on every key, with `LOGIN_FAILED`, and answered with the uniform `invalid_credentials`. **A `CoreException` of kind `infrastructure` or `timeout` is an outage**: it propagates and counts for nothing. **Any other exception**, including a non-`CoreException` such as a `ValueError` from a decryption library, **is counted on every key, with `LOGIN_FAILED`, then re-raised unchanged**, so an adapter's bug can never give unthrottled guesses. This departs from the orchestrator, which counts only `authentication` (`orchestrator.py:246`). Settled by the maintainer, 2026-12-03, including `timeout` as an outage in place of `unavailable`, which is not an `ExceptionKind`, and `LOGIN_FAILED` with every counted failure.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    **Timing**: forze calls `verify` whatever `enrolled` would say, and reauthentication never calls `enrolled`. The default keeps the timing dummy hash. A custom adapter's timing is its own, documented as equal for a missing and a wrong secret. forze cannot equalize the app's check, and the caller has already proven the principal.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    **Events and context are unchanged**: `LOGIN_LOCKED`, `LOGIN_FAILED` and `REAUTHENTICATED` with `factor="password"`, and `LOGIN_SUCCEEDED` with the `amr`. A re-check returns `amr={"pwd"}` with `auth_time` now. In MFA the second factor adds `pwd` and `mfa` to the first factor's `amr`, and the login keeps the first factor's `auth_time`.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    **Wiring is `AuthnDepsModule.knowledge_factors: StrKeyMapping[KnowledgeFactorDepPort]`**, whose factories are called with `(ctx, spec)` like `password_verifiers`. Its keys must be routes in `reauthentication` or `mfa` and are refused otherwise through `refuse_undeclared_overrides`. **No dep key**: the module hands each route's factory to `ConfigurableReauthentication` and `ConfigurableMfa`, as TOTP's verifier has none (RFC 0086 row 51), so there is no conformance plane entry.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    **A reauthentication route with a `knowledge_factors` entry no longer needs `kernel.password`.** An MFA route offering `password` is wired by an entry, or by the default when `kernel.password` is set and the password account document is resolvable (today's condition, `deps.py:1273-1278`). `mfa_factor_unwired` names both remedies. Without an entry, everything behaves as today.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    **A password route with a `password_verifiers` override no longer needs `kernel.password`**, as API-key and token overrides already skip their services (`configs.py:284`, `:288`). It rides in P1, as settled by the maintainer, 2026-12-03.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    **Every reauthentication route keeps a knowledge factor**: the password re-check stays available wherever `reauthenticate` registers, as today. A route for TOTP and passkeys alone needs a policy field and is out of scope (§8).
+- id: 16
+  grade: ASSUMED
+  text: |-
+    **`forze_mock` is unchanged.** It has no password verifier override and no MFA adapter, and its reauthentication checks seeded passwords.
+- id: 17
+  grade: OPEN
+  text: |-
+    **Whether the default adapter reads the account once per check rather than twice** (`logins`, then `verify`), and whether `PasswordAccountKnowledgeFactor` is exported so an app can wrap it, for example to accept a stored hash or a key file during a migration. Implementation decides: by measurement for the first, and for the second by whether the docs recipe needs the export.

@@ -6,8 +6,6 @@ full encrypt → pack → unpack → decrypt path runs with no infrastructure.
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
 from forze.application.contracts.crypto import (
@@ -17,6 +15,10 @@ from forze.application.contracts.crypto import (
     EnvelopeCipher,
     KeyRef,
     is_envelope,
+)
+from forze.application.contracts.crypto.cipher import (
+    aead_storage_evidence,
+    key_backend_evidence,
 )
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_kms.local import LocalKeyManagement
@@ -147,22 +149,25 @@ def test_it_reports_its_own_aead_then_its_key_backend_s_evidence() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("aead", "suite", "limitations"),
-    [
-        (ChaCha20Poly1305Aead(), "fzev1/chacha20-poly1305", frozenset()),
-        (_UncataloguedAead(), None, frozenset({"unobservable"})),
-    ],
-    ids=["chacha", "uncatalogued"],
-)
-def test_its_aead_record_names_the_aead_s_suite(
-    aead: Any, suite: str | None, limitations: frozenset[str]
-) -> None:
+def test_its_aead_record_names_the_aead_s_suite() -> None:
     kms = LocalKeyManagement(keys={"cmk": b"k" * 32})
-    own, _ = EnvelopeCipher(kms=kms, aead=aead).crypto_evidence()
+    own, _ = EnvelopeCipher(kms=kms, aead=ChaCha20Poly1305Aead()).crypto_evidence()
 
     assert (own.configured_suite, own.limitations, dict(own.parameters)) == (
-        suite,
-        limitations,
+        "fzev1/chacha20-poly1305",
+        frozenset(),
+        {"key": 32},
+    )
+
+
+def test_a_record_for_an_aead_outside_the_catalogue_names_no_suite() -> None:
+    # A reader refuses such an AEAD when it is built, so only a holder that reads no envelope,
+    # such as an archive sealer, reports one.
+    backend = key_backend_evidence(LocalKeyManagement(keys={"cmk": b"k" * 32}))
+    (own,) = aead_storage_evidence("app.sealer", _UncataloguedAead(), backend, chunked=True)
+
+    assert (own.configured_suite, own.limitations, dict(own.parameters)) == (
+        None,
+        frozenset({"unobservable"}),
         {"key": 32},
     )

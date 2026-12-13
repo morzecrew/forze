@@ -1,0 +1,65 @@
+# telltale: the graded decision rows of spec 0091. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 91
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    On a runtime with a spec registry, a framework-owned document table that does not match its release refuses the boot. It is never read leniently: the role-binding table is authorization data, and a defaulted column would widen grants. Without a registry, or behind a partitioned introspector, the route is a finding instead (rows 11 and 12).
+- id: 2
+  grade: ASSUMED
+  text: |-
+    Deps modules may contribute lifecycle steps (`LifecycleContributor.lifecycle_steps(specs)`), which the runtime adds to the plan at construction. A duplicate step id is refused.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    `PostgresDepsModule` contributes document validation over its framework-spec routes when the runtime has a spec registry and its introspector is not partitioned, and nothing otherwise.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    Deps modules may declare `StartupExpectation`s; steps declare `provides` and `covers`. The runtime turns an unmet expectation into a `WiringFinding` on the posture channel.
+- id: 5
+  grade: OPEN
+  text: |-
+    How a contributed step orders after its client's pool step: a `provides` tag on the pool step, or its id. Settled in implementation.
+- id: 6
+  grade: LOCKED
+  text: |-
+    In production an unmet expectation refuses the boot unless an `Exempt` names it; in an environment listed in `ProductionPosture.non_production`, or without a posture, it is logged once. Changing the posture's strict default would weaken RFC 0061.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    `PostgresLifecycleModule(documents=deps, specs=registry)` builds `schema_specs` for the application routes, leaving framework routes to the contributed step; passing it and `schema_specs` together is refused.
+- id: 8
+  grade: OPEN
+  text: |-
+    A framework spec records the release each later column arrived in (`columns_since`) so the refusal can name it. Where it is recorded is settled in implementation.
+- id: 9
+  grade: ASSUMED
+  text: "Store tables are unchanged: their check stays opt-in (RFC 0080 row 13)."
+- id: 10
+  grade: ASSUMED
+  text: |-
+    The change is **Breaking** for production deployments with unvalidated document routes, and the changelog names both remedies.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    Without a spec registry every document route is a finding whose rule names the missing registry; non-production environments log it. forze cannot check a table it has no model for, and refusing every registry-less boot outside production would break apps that never adopted an inventory.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    A module with a partitioned introspector contributes no step and its routes are findings; the existing step's skip on `introspection_partition_required` logs a warning naming the unchecked routes instead of a trace.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    One finding per route, target `postgres_document:<route>`, so an `Exempt` accepts one route.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Contributors and expectations are collected when the deps registry freezes, as posture findings are, and carried on `FrozenDepsRegistry`; built `Deps` carry none. **Amended by row 15.**
+- id: 15
+  grade: ASSUMED
+  text: |-
+    **Contributors and expectations are collected when the deps registry freezes, as posture findings are: the modules that implement `LifecycleContributor`, then each registered provider that does, an object counted once.** Built `Deps` carry their providers' contributions and no module's. Amends row 14. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1550 (Unit 90).

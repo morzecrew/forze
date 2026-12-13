@@ -663,7 +663,8 @@ class PrivateKeyFile:
             or descriptor.purpose is not self.purpose
             or "seed" not in descriptor.parameters
         ):
-            raise _invalid_input(f"{suite!r} is not a {self.purpose.value} suite")
+            # The id is not echoed, as at every other refusal of a suite outside the catalogue.
+            raise _invalid_input(f"Not a catalogued {self.purpose.value} suite")
 
         seed = bytearray(secure_random_bytes(int(descriptor.parameters["seed"])))
         _, public_key = signing_key_from_seed(suite, seed)

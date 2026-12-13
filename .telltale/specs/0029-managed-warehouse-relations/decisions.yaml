@@ -1,0 +1,62 @@
+# telltale: the graded decision rows of spec 0029. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 29
+decisions:
+- id: 1
+  text: |-
+    **Attestation (`verify`) is the primary mode and ships first**; creation is secondary. A framework that refuses to start on drift is a seam; one that owns your DDL is a platform
+  state: locked
+- id: 2
+  text: |-
+    `reconcile` defaults to `off` — existing routes unchanged, adoption incremental, coexistence with external transform tools preserved
+  state: locked
+- id: 3
+  text: |-
+    Control-plane sibling port (`*AdminPort` pattern), not methods on the query/ingest ports
+  state: locked
+- id: 4
+  text: |-
+    Logical shape in the contract (derived from spec models, fail-closed on unmappable types, 0018's rule verbatim); physical layout in the integration config
+  state: locked
+- id: 5
+  text: |-
+    Extra columns tolerated by default (registered SQL cannot see them); `strict_columns` opt-in
+  state: locked
+- id: 6
+  text: |-
+    `evolve` = additive columns only; physical layout is never silently rebuilt — fail closed and name the rebuild
+  state: locked
+- id: 7
+  text: |-
+    No destructive automation: no drops, no narrowing; `drop_relation` and `deprovision` both flag-gated, `deprovision` refusing by default
+  state: locked
+- id: 8
+  text: |-
+    Not a migration framework, no DDL hatch — anything else is a 0028 procedure route or the raw client
+  state: locked
+- id: 9
+  text: |-
+    The provisioner closes an *existing* gap (`query_dataset`/`query_database` route to containers nothing creates), which is why it is in this RFC rather than deferred
+  state: locked
+- id: 10
+  text: |-
+    **Observation is a distinct method from description**, sourced from engine metadata rather than forze's own records — so freshness works for relations this service did not build. Added after the topology audit found 0030's build record is the *builder's* view and leaves external-owned relations unobservable
+  state: locked
+- id: 11
+  text: |-
+    Observation is metadata-only and **never falls back to a scan**; unavailable metadata reports `UNAVAILABLE`, never an estimate
+  state: locked
+- id: 12
+  text: |-
+    `on_stale` defaults to `warn`, not `fail` — staleness is a runtime condition that can self-resolve; drift is a deployment-time fact that cannot. Failing startup on a transient upstream delay would make `verify` a liability where it is most needed
+  state: locked
+- id: 13
+  text: |-
+    Row-level erasure is explicitly named out of scope (0028 procedure route) rather than left unmentioned
+  state: locked
+- id: 14
+  text: |-
+    **A spec compiler narrows this RFC per relation, never per deployment.** Where models are compiled and deployed by SQLMesh or dbt (`morzecrew/bloomery` is the named candidate), that tool owns creation and schema evolution *for the relations it emits*, so `ensure`/`drop` against those would be a second writer — and `reconcile` defaulting to `off` (decision 2) is the design agreeing in advance. It does **not** follow that a deployment containing a compiler stops needing `ensure`: per-tenant containers from the provisioner (decision 9), staging relations RFC 0030 builds before a swap, and any Gold a product flow creates are all forze-owned, emitted by no compiler, and still need creating. A mixed deployment is the normal case, so the rule is ownership-scoped and `reconcile` stays per route. `verify` is unaffected either way and is the half a compiler *widens*: those tools reconcile the warehouse against **their** models, and nothing reconciles it against the assumptions compiled into a running forze service — one more producer of relations that service did not build. Re-check at pickup: absent a compiler, 8–9 stand unchanged
+  state: recorded (2026-08-15)

@@ -80,8 +80,8 @@ def _finish(process: subprocess.Popen[str], seen: list[str]) -> tuple[int, Any, 
     return process.returncode, json.loads(lines[0]), "".join(seen) + stderr
 
 
-def _slow(seconds: float, *, after_commit: bool = False) -> str:
-    return json.dumps({"seconds": seconds, "after_commit": after_commit})
+def _slow(seconds: float, *, after_commit: bool = False, hedged: bool = False) -> str:
+    return json.dumps({"seconds": seconds, "after_commit": after_commit, "hedged": hedged})
 
 
 # ....................... #
@@ -153,8 +153,11 @@ class TestSignals:
         assert document["error"]["code"] == "interrupted"
         assert "ops-sample: shutdown ran" in stderr
 
-    def test_a_cancel_after_the_commit_point_is_ambiguous(self) -> None:
-        process = _spawn("probe.slow", "--input", _slow(60, after_commit=True), "--grace", "0")
+    @pytest.mark.parametrize("hedged", [False, True])
+    def test_a_cancel_after_the_commit_point_is_ambiguous(self, hedged: bool) -> None:
+        process = _spawn(
+            "probe.slow", "--input", _slow(60, after_commit=True, hedged=hedged), "--grace", "0"
+        )
         seen = _wait_for(process)
         process.send_signal(signal.SIGTERM)
 

@@ -1,0 +1,138 @@
+# telltale: the graded decision rows of spec 0087. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 87
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **`series` is a core contract** (`forze.application.contracts.series`, `ctx.series`), not a kit and not part of `analytics`. It has backends, which is what a contract is for. Folding it into `analytics` later would mean a breaking move of both.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **Sealing is declared and fails closed.** `SeriesSpec.encryption: EncryptionReach = "at_rest"`. A sealing spec with no keyring is refused when its port is built (`core.crypto.payload_cipher_missing`), it is checked against `validate_required_reach`, and `"none"` is the explicit opt-out. Sealing that follows whether a keyring happens to be wired was rejected: unwiring crypto would turn history into plaintext silently. Changing the default later is breaking. **Narrowed by row 31** for the reach floor.
+- id: 3
+  grade: LOCKED
+  text: |-
+    **The SQLite adapter lives in a new `forze_sqlite` integration package with an empty extra**, shaped like the others, not inside core or `forze_kits`. Owner's decision, 2026-12-02.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    **One row per round per tier, `(tier, at, blob)`, with only times in clear.** Per-key rows would multiply rows and expose key names (§5.10).
+- id: 5
+  grade: LOCKED
+  text: |-
+    **The AAD is `forze/series/v1/{spec.name}/{tier}/{at}`, plus a sealed canary row.** Every stored row depends on this layout. A change needs `v2` and a read path for `v1`.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    **Every quantile comes from a `DDSketch`, raw reads included, at `relative_accuracy=0.05` by default.** Merges stay within the bound across hours, tiers and grouped keys, at about 2.6 times the size of a five-number summary at 40 rounds an hour (§5.4). P1 adds `to_bins` and `from_bins`.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    **Values are finite and non-negative**, from `DDSketch.observe`. A negative store is added when a signed series appears (§8).
+- id: 8
+  grade: ASSUMED
+  text: |-
+    **`append` refuses a second round in the same second (`point_exists`) and a round in an already-rolled bucket (`point_late`).** Neither is merged silently.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    **Compaction runs bounded inside `append` (`catch_up` buckets per tier) and on demand through `SeriesAdminPort.compact`, with no flag.** A row past `keep` is dropped only once the next tier has rolled it up. The coarsest tier drops by its own `keep`.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    **`range` takes a `select` callable mapping each key to a series name or `None`,** reads coarse to fine, leaves empty buckets out, and raises `row_unreadable` rather than skipping a row. It refuses a `start` or `end` not aligned to `step`, and a step no tier serves over the whole range (`step_unserved`). It never answers part of a range and drops the rest without saying so.
+- id: 11
+  grade: OPEN
+  text: |-
+    **The caps:** points per round, key length, and `max_steps`'s default. Settle them from the conformance fixture and the §5.4 workload, and log the numbers. The lean is 10,000 points, 256 characters and 5,000 steps (§10). **Superseded by row 30.**
+- id: 12
+  grade: LOCKED
+  text: |-
+    **No `rekey` and no rewrap.** A passphrase change and a backend rotation need nothing, and retiring a key is `SeriesAdminPort.reencrypt` returning `ReencryptReport`. It follows `KeyManagementPort`'s two-method rule. Adding a rewrap here would reopen that rule for every store. **Row 27 overrides its return type.**
+- id: 13
+  grade: ASSUMED
+  text: |-
+    **Locked keys surface as the keyring's own `core.crypto.locked`, through a canary probe re-armed by `on_lock`.** No new locked error and no unlock callback on the KMS.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    **A store that does not open is the adapter's to handle.** SQLite renames the file aside and starts anew, never deleting it. The mock starts empty. Postgres (P3) refuses with `store_unavailable` and moves nothing. **Filled in by row 29.**
+- id: 15
+  grade: ASSUMED
+  text: |-
+    **P1 is deployment-wide (`tenant=None`).** Tenant-scoped series come with the Postgres adapter, under AAD `v2` (§8).
+- id: 16
+  grade: ASSUMED
+  text: |-
+    **The SQLite adapter runs one connection per file on a single-thread executor owned by its lifecycle,** with one file per spec.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    **Compaction never blocks `append`.** `append` commits its raw row before its compaction step. A finer row that does not open is moved into the store's quarantine, logged and counted, and the bucket rolls up without it. Any other failure of the step is logged and left for the next call. A row left in place would fail every later `append`. A coarsest-tier row, which compaction never opens, is moved aside by `reencrypt`.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    **The SQLite adapter refuses a spec name that is not a safe file name** (`[A-Za-z0-9_.-]`, at most 128 characters, not starting with `.`), since `BaseSpec.name` is not validated as a path component.
+- id: 19
+  grade: OPEN
+  text: |-
+    **How long a quarantined row is kept.** The lean is that it drops with its tier's `keep` (§10). **Superseded by row 30.**
+- id: 20
+  grade: OPEN
+  text: |-
+    **Where a tier's coverage starts, for `step_unserved`.** The lean is the tier's oldest row, not `now - keep` (§10). **Superseded by row 30.**
+- id: 21
+  grade: OPEN
+  text: |-
+    **A `settle` delay before a bucket rolls up (P2).** The lean is none until `point_late` is seen after a clock step, then one minute by default (§10).
+- id: 22
+  grade: ASSUMED
+  text: |-
+    **Rollup steps grow strictly**: each is a whole multiple of the one before, at least twice it. The step is the tier's id in every row and in the AAD, so two tiers with one step would share rows.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    **A store's shape is fixed at creation.** The canary records the rollup steps, `relative_accuracy` and whether the store is sealed, and a spec that differs is refused (`core.series.shape_changed`), not set aside. Stored bins mean nothing under another accuracy, and a dropped tier's rows would never expire.
+- id: 24
+  grade: ASSUMED
+  text: |-
+    **A coarser bucket rolls only once the finer tier's watermark covers it.** A backlog can then never roll a day from half its hours.
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **A rollup carries `missing`**, the rows of its bucket moved into the quarantine, summed up the tiers and reported per step in `Bucket.missing`. A bucket whose every row went aside still gets a keyless rollup row.
+- id: 26
+  grade: ASSUMED
+  text: |-
+    **`append` compacts with the earlier of its round's time and `utcnow()`.** A future-stamped round cannot advance retention.
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **`reencrypt` returns `SeriesReencryptReport`**, which adds `quarantined` to `ReencryptReport`'s two counts. A contract cannot import the integrations-layer type, which also has no field for the rows `reencrypt` moves aside. Overrides row 12's return type only. Accepted by the maintainer on 2026-12-02. (D-434)
+- id: 28
+  grade: ASSUMED
+  text: |-
+    **Each row operation is its own transaction, and none spans a compaction step.** Rollup inserts ignore a duplicate and drops are bounded by the next tier's watermark, so a step cut short is redone by the next call. An in-process lock per store serializes appends, compactions and a read's planning and fetching. Overrides §5.5's and §5.9's transaction wording. Accepted by the maintainer on 2026-12-02. (D-435)
+- id: 29
+  grade: ASSUMED
+  text: |-
+    **A store is set aside, and a row quarantined, only when opening it raises `validation`, the local KMS's `core.crypto.master_key_unknown`, or SQLite reports the file damaged or not a database.** Every other failure, locked keys and a backend's own `not_found` included, propagates and moves nothing. Fills in §5.7 and row 14. Accepted by the maintainer on 2026-12-02. (D-436, narrowed by D-438)
+- id: 30
+  grade: ASSUMED
+  text: |-
+    **The open rows, settled as leaned**: at most 10,000 points per round, keys of at most 256 characters, a default `max_steps` of 5,000, a quarantined row expiring with its tier's rows, and a tier's coverage starting at its oldest row. A bad round raises `core.series.points_invalid`, and a bad read `core.series.range_invalid`. Supersedes rows 11, 19 and 20. Accepted by the maintainer on 2026-12-02. (D-437)
+- id: 31
+  grade: ASSUMED
+  text: |-
+    **The `required_reach` floor refuses only an unsealed series.** Sealing at rest meets any floor, since a series has no consumer past its store. Narrows row 2. Accepted by the maintainer on 2026-12-02. (D-439)
+- id: 32
+  grade: ASSUMED
+  text: |-
+    **A row in the quarantine counts toward `missing` once, wherever its step is read or rolled up**, and a bucket holding only quarantined rows still rolls up. `reencrypt` opens and decodes every row, sealed or not, and moves any that fails aside, so it sweeps the rows compaction has passed. Overrides §5.5's sentence on rows `reencrypt` moves aside. Accepted by the maintainer on 2026-12-02. (D-440)
+- id: 33
+  grade: ASSUMED
+  text: |-
+    **`relative_accuracy` lies in `[0.01, 1)`**: below 0.01, 2,048 sketch buckets span too narrow a range for realistic values. Narrows §5.2 and row 6. Accepted by the maintainer on 2026-12-02. (D-441)

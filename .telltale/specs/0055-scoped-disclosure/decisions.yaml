@@ -1,0 +1,50 @@
+# telltale: the graded decision rows of spec 0055. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 55
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    A grant binds a **frozen snapshot**, never a live query. The owner consented to what they saw, and a query re-evaluated later discloses what they did not.
+- id: 2
+  grade: LOCKED
+  text: |-
+    A request **carries no data** and a decline is indistinguishable from silence. A request that names what it wants has already disclosed the shape of it.
+- id: 3
+  grade: LOCKED
+  text: |-
+    `expires_at` is **required, with no framework default**. A nullable expiry is the origin's missing feature with a column for it, and a default would pick a retention period for an unknown jurisdiction.
+- id: 4
+  grade: LOCKED
+  text: |-
+    A read is admitted through **exactly one** live grant; zero and two are both refusals, and two logs. "At least one" would hide a failed supersede.
+- id: 5
+  grade: LOCKED
+  text: |-
+    Audit records **admitted reads only**. A log of refused attempts is a record of who wanted to see whose data — a second disclosure surface.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Expiry is evaluated in the resolution predicate, not by a revoking sweep. A sweep leaves a live window and needs a timer; archiving expired grants may still be a sweep later.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    The guard refuses destructive writes but permits a **correction** ([RFC 0052](../0052-versioned-facts-correction-lineage/design.md)): a correction adds a version, it does not remove evidence a recipient relied on.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    The projector is the app's; the kit owns freezing, fingerprinting and binding. Only the app knows what a scope means.
+- id: 9
+  grade: OPEN
+  text: |-
+    Whether a failed audit write fails an admitted disclosure read (§10, leaning yes for this kit and no for ordinary actions).
+- id: 10
+  grade: ASSUMED
+  text: |-
+    The documents are `DisclosureSnapshot` and `DisclosureScope`, not `Snapshot` and `Scope`: both bare names are already taken — the search plane's result snapshot and the portability archive's, `AuthzScope` and `forze_kits.scopes` — and a kit that reuses them makes every mention ambiguous.
+- id: 11
+  grade: OPEN
+  text: |-
+    Snapshot payload in a document field or on the storage plane, and whether `scope` compares structurally or by a canonical key.

@@ -75,7 +75,8 @@ def signature_suite(suite: str) -> SuiteDescriptor:
         or descriptor.purpose is not CryptoPurpose.SIGNATURE
         or descriptor.encoding != "fzsig1"
     ):
-        raise _declaration_error(f"{suite!r} is not a catalogued signature suite")
+        # The id is not echoed, as at every other refusal of a suite outside the catalogue.
+        raise _declaration_error("Not a catalogued signature suite")
 
     return descriptor
 

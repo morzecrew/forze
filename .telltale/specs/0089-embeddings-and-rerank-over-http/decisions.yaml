@@ -1,0 +1,66 @@
+# telltale: the graded decision rows of spec 0089. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 89
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Embeddings are served through the existing `EmbeddingsProviderPort`, not an inference dialect. Vector search already consumes that port; a second path would split the app's embeddings in two.
+- id: 2
+  grade: ASSUMED
+  text: |-
+    The provider lives in `forze_inference.http` and reuses its client, routed client, egress gate, error mapping and usage recording. A separate package would duplicate all of them for the same servers.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    One wire shape: OpenAI's `POST /v1/embeddings`, `encoding_format: "float"`. `base_url` leaves out `/v1`, as for `openai_chat`.
+- id: 4
+  grade: LOCKED
+  text: |-
+    Every vector's length must equal the spec's `dimensions`, and `data` must hold exactly one vector per input by `index`; otherwise `infrastructure`, code `embeddings_dimension_mismatch`. A wrong-shaped vector would corrupt an index or a query silently.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    `input_kind` maps through `input_prefixes` and `input_kind_body` per route; with neither, the kind is ignored, as the port allows.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Inputs go in sequential groups of `max_inputs_per_request`, which must be at least 1, and return in input order; an empty list makes no call.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    Token usage goes to `record_inference_usage`, so `ctx.inference.metered()` counts embedding spend.
+- id: 8
+  grade: LOCKED
+  text: |-
+    A route refuses to wire without `acknowledge_data_egress=True`. Embedding sends the text itself in plaintext.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    Rerank is a contract of its own: `RerankPort.rerank(query, documents, *, top_n)` returning `RerankHit(index, score)` best first, on a read-plane `rerank` dep key, with `ctx.rerank.model(spec)`.
+- id: 10
+  grade: OPEN
+  text: |-
+    Rerank wire shapes: P2 ships `cohere` (`/v1/rerank`). TEI and DashScope's own API are added when a deployment needs them; whether DashScope's compatible endpoint serves rerank is checked when P2 starts.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    Over `max_documents_per_request`, the provider groups, offsets each group's indices back into the call's input, and merges only with `scores_comparable_across_requests=True`; otherwise such a call is refused before it is sent (`rerank_request_too_large`), while smaller calls on the route still work. Merging normalized scores would misorder. The wire asks for every score and the provider applies the tie order before cutting to `top_n`.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    More documents than `RerankSpec.max_documents` is a `validation` error before any call, never a truncation.
+- id: 13
+  grade: OPEN
+  text: |-
+    The integration test server for each provider (TEI, Ollama, vLLM), settled by what runs a small model reliably in CI.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    The rerank mock scores by query-word overlap, deterministic, and `MockRerankRegistry` lets a test program a scorer.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    The embeddings module's client has its own dep key and lifecycle step (`EmbeddingsHttpClientDepKey`, `embeddings_http_lifecycle_step`); the inference module's key holds one client, and embeddings often come from a different server than generation.

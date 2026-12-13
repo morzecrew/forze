@@ -1,0 +1,33 @@
+# telltale: the graded decision rows of spec 0036. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 36
+decisions:
+- id: 1
+  text: |-
+    `DurableRunRecord` is self-hosted-shaped and stays that way; no engine adapter fabricates a fence
+  state: locked
+- id: 2
+  text: |-
+    Option B (optional fields on the record) rejected — an optional fence token is not a thing
+  state: locked
+- id: 3
+  text: |-
+    **Option C — `request_cancel` stays on `DurableRunAdminPort`.** A removes one blocker of three and leaves the two expensive ones (§2.1a); a later split reaches custom adapter implementors only, not app code (§2.1b)
+  state: "**locked (08-05)**"
+- id: 4
+  text: |-
+    Option A remains the shape *if* a §5 trigger ever fires — as part of that adapter's work, not ahead of it
+  state: proposed
+- id: 5
+  text: "RFC 0013 decision 6 reopened; replacement wording in §4"
+  state: proposed
+- id: 6
+  text: |-
+    Inngest REST endpoint/auth semantics unverified — pin against live docs before scheduling
+  state: open
+- id: 7
+  text: |-
+    §5 trigger #2 withdrawn: RFC 0031 borrows the cancel *doctrine*, not the port (§5.1)
+  state: locked (08-05)

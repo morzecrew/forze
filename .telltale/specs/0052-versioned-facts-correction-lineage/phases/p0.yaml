@@ -1,0 +1,22 @@
+# telltale: the log of spec 0052 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 52
+phase: 0
+entries:
+- n: 1
+  decision: 2
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:18:05Z"
+  attempt: 1
+  claim: |-
+    VersionedWiring.bind merges the CORRECT operation from build_versioned_registry without bind_tx(); only AggregateKit binds a transaction around it, so a correction wired directly retires, inserts and writes the Correction document in separate statements
+  evidence: src/forze_kits/aggregates/versioned/wiring.py:335
+  action: halted
+  proposal: |-
+    A correction is a new row plus a Correction document in one transaction when wired through AggregateKit; VersionedWiring.bind alone leaves the transaction to the caller
+- n: 2
+  at: "2026-12-13T19:18:05Z"
+  audit: "3 LOCKED rows: 2 hold, 0 not built, 0 superseded, 1 contradict (p0#1)"

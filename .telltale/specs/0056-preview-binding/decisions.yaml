@@ -1,0 +1,62 @@
+# telltale: the graded decision rows of spec 0056. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 56
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    A mismatch **refuses** as `precondition(preview_changed)`. Never merge, never overwrite: the caller confirmed a state that no longer exists.
+- id: 2
+  grade: LOCKED
+  text: |-
+    The detail says the preview is stale and **not what changed**. The caller may no longer be authorized to see the new value, so a diff is a disclosure.
+- id: 3
+  grade: LOCKED
+  text: |-
+    The check runs **inside the handler's transaction** (`wrap`, not `before`), or the gap it closes reopens one transaction narrower. **Elaborated by row 9.**
+- id: 4
+  grade: ASSUMED
+  text: |-
+    Built on `stable_payload_fingerprint` rather than a new hash, and the prefix is kept so a future canonicalizer refuses old previews instead of matching them silently. **Superseded in its first half by row 10.**
+- id: 5
+  grade: ASSUMED
+  text: |-
+    The fingerprint is **not signed**. A tampered client copy makes the submit fail, which is the safe direction; signing is the named escape hatch for a two-party preview.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The projector stays the app's function. Only the app knows what the caller was shown.
+- id: 7
+  grade: LOCKED
+  text: |-
+    The vocabulary is **`Reviewed` / preview binding**, never "sealed". In this codebase *sealed* means field-encrypted at rest — sealed fields, `ArchiveSealer`, "sealed roots are left untouched" — so a `Sealed[T]` DTO would read as ciphertext. The source proposal's name is recorded here and deliberately not used.
+- id: 8
+  grade: OPEN
+  text: |-
+    Where `exclude` is declared (model, decorator, or one shared declaration object), and whether the preview side gets a `Reviewed[T]` helper. **Decided by row 11.**
+- id: 9
+  grade: LOCKED
+  text: |-
+    Elaborates row 3 (the maintainer's answer to a halt): inside the transaction is a guarantee only at snapshot isolation or stronger — at read committed a write landing between the check and the handler's own reads reaches the handler, which a DST sweep reproduced with the binding in place. `bind()` runs the confirming operations at `SNAPSHOT` by default, takes `isolation=SERIALIZABLE`, and refuses `READ_COMMITTED` — see `.telltale/specs/0056-preview-binding/phases/p1.yaml:170` (D-3, attempt 1, halted) and `.telltale/specs/0056-preview-binding/phases/p1.yaml:184` (D-3, attempt 2).
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Departs from row 4's first half (the maintainer's answer): `canonical_fingerprint` owns its canonical form, `sha256-c1` — the Python-mode dump with every mapping as sorted key-value pairs (a key keeps its type) and every set sorted, dates in ISO 8601, UUIDs and decimals as strings, enums by value, standard-library JSON with sorted keys; a value with no canonical form is refused rather than hashed as its `repr`. It is the same in every process and unmoved by dependency upgrades, so [RFC 0055](../0055-scoped-disclosure/design.md) can store it; `stable_payload_fingerprint` stays a cache and dedup key. Row 4's prefix half holds — see `.telltale/specs/0056-preview-binding/phases/p1.yaml:51` (D-4, attempt 1) and `.telltale/specs/0056-preview-binding/phases/p1.yaml:242` (D-4, attempt 2).
+- id: 11
+  grade: ASSUMED
+  text: |-
+    Decides row 8: one declaration, `PreviewBinding(name, projector, exclude)`, read by both sides — `reviewed(ctx, args)` returns `Reviewed[T]` for the preview and `bind(binder)` binds the check. An `exclude` naming a field the projection does not declare, or a bare string, is refused — see `.telltale/specs/0056-preview-binding/phases/p1.yaml:132` (D-8, attempt 2).
+- id: 12
+  grade: ASSUMED
+  text: |-
+    Departs from §5.2's handler decorator: `bind()` binds a transaction-scope wrap step, run before the handler, and an operation without a transaction route is refused when the plan freezes — see `.telltale/specs/0056-preview-binding/phases/p1.yaml:79` (unlisted, attempt 1).
+- id: 13
+  grade: ASSUMED
+  text: |-
+    The confirming command is the preview's arguments plus `ReviewedCommand`'s fingerprint, so one projector over `(ctx, args)` reads either — see `.telltale/specs/0056-preview-binding/phases/p1.yaml:144` (unlisted, attempt 2).
+- id: 14
+  grade: ASSUMED
+  text: |-
+    §6's DST leg ships in this phase: a workload that previews, yields to concurrent edits and confirms, with an invariant that every committed confirmation saw the state it previewed, run bound and unbound, and asserting both confirmations and refusals occur — see `.telltale/specs/0056-preview-binding/phases/p1.yaml:156` (unlisted, attempt 2).

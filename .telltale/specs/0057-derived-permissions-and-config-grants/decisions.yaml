@@ -1,0 +1,90 @@
+# telltale: the graded decision rows of spec 0057. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 57
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Derived permissions are part of `decide`'s input, not a check beside it. A check beside it is invisible to the policy service, the tests and whatever inspects authorization — which is the status quo this replaces.
+- id: 2
+  grade: LOCKED
+  text: |-
+    A provider's `denied` set **outranks every other source**, generalizing the `principal_active` parameter already in `decide`. Deactivating a row must be a complete action, not one a stale binding outlives.
+- id: 3
+  grade: LOCKED
+  text: |-
+    Derived grants live in their own `EffectiveGrants` field, never as synthetic `PermissionRef`s. A `PermissionRef` promises a catalog row, and an operator has to be able to tell an administered grant from a derived one. **Elaborated by row 12.**
+- id: 4
+  grade: LOCKED
+  text: |-
+    A provider whose read **fails** produces a denial, never an exception past the decision. Otherwise a database outage is an authorization bypass. **Elaborated by row 18.**
+- id: 5
+  grade: LOCKED
+  text: |-
+    A permission key in `ConfigGrants` may not also be granted through the catalog; the overlap is a **wiring refusal**. The origin audit's "two sources of truth" is answered by refusing the configuration, not by a precedence rule.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    `ConfigGrants` holds **exact subject identifiers**, empty means nobody, and unknown keys fail `check_wiring`. Patterns turn a reviewed break-glass list into an unreviewed access-control system.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    `ConfigGrants` is a model the app mounts on its own settings root, not an environment the framework reads — the settings doctrine in `forze.base.settings` holds for this feature too.
+- id: 8
+  grade: OPEN
+  text: |-
+    Whether a provider receives the full `ExecutionContext` or a narrowed view, and whether fail-open is ever a per-provider declaration. **Decided by row 14.**
+- id: 9
+  grade: LOCKED
+  text: |-
+    The vocabulary is **permissions**, matching `permission_key` / `PermissionRef`. *Capability* is taken: it is an adapter's declared feature flag across 100-plus files, and a second meaning inside authz would make "capability-gated" ambiguous in both directions.
+- id: 10
+  grade: OPEN
+  text: |-
+    Whether the authz introspection surface (which does not exist today) ships in this RFC or is deferred, given §4 makes visibility a goal. **Decided by row 15.**
+- id: 11
+  grade: ASSUMED
+  text: |-
+    A provider derives for the principal a request is about, the request's subject. Delegation needs no rule of its own: the guards decide each actor with that actor as the subject, so derived grants intersect across a delegation as catalog grants do — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:47` (unlisted, attempt 1).
+- id: 12
+  grade: ASSUMED
+  text: |-
+    Elaborates row 3: the field is `EffectiveGrants.derived: frozenset[DerivedPermissionRef]`, each ref carrying the key, the provider's name and whether it grants or denies; no synthetic `PermissionRef` exists, and `decide` reads the denied refs first — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:75` (D-3, attempt 2).
+- id: 13
+  grade: ASSUMED
+  text: |-
+    The maintainer's answer on the key check: each provider declares the keys it may grant or deny (`keys=`), and `permission_providers_lifecycle_step` refuses to boot when a declared key has no catalog row — a typo is a boot error, reached when the runtime starts rather than in `check_wiring`. No second catalog in code. What a result outside `keys` does is row 18 — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:91` (unlisted, attempt 1).
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Decides row 8: a provider receives the full `ExecutionContext`, and the docs say it reads and never writes; fail-open is not declarable, since row 4 allows only deny-on-failure — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:109` (D-8, attempt 1).
+- id: 15
+  grade: ASSUMED
+  text: |-
+    Decides row 10: introspection stays in P4. Derived grants are visible on `EffectiveGrants`, which the grant-query port already returns — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:121` (D-10, attempt 1).
+- id: 16
+  grade: ASSUMED
+  text: |-
+    `PermissionProvider`, `DerivedPermissions` and `DerivedPermissionRef` live in `forze.application.contracts.authz` beside `EffectiveGrants`, so a kit implements the protocol without importing the identity plane — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:133` (unlisted, attempt 1).
+- id: 17
+  grade: ASSUMED
+  text: |-
+    `derive(principal_id: UUID, ctx)`: activity is already applied by `decide`'s `principal_active`, and a provider needing more about the principal reads it — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:145` (unlisted, attempt 1).
+- id: 18
+  grade: ASSUMED
+  text: |-
+    Elaborates row 4, widened by review: a provider that raises, returns anything but a `DerivedPermissions`, or names a key outside its declaration denies exactly its declared keys, and never a key outside them. `DerivedPermissions` refuses a string or a non-string key set, which would otherwise become the set of its letters — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:242` (D-4, attempt 2) and `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:289`.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    A derived grant of an owner-override key counts like a catalog one, and a denied key never does: one union answers every question `decide` asks — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:169` (unlisted, attempt 1).
+- id: 20
+  grade: ASSUMED
+  text: |-
+    Providers are declared in order on `AuthzKernelConfig(permission_providers=...)` and run after the catalog union for the decision, scope, grant-query and role-assignment adapters alike; the boot check reads the catalog under a given tenant when it is tenant-scoped — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:181` (unlisted, attempt 1).
+- id: 21
+  grade: ASSUMED
+  text: |-
+    A provider declares its keys as a `frozenset` of strings, as the protocol types it: the declaration is read on every decision, and a mutable set could be widened after the boot check — see `.telltale/specs/0057-derived-permissions-and-config-grants/phases/p1.yaml:275` (unlisted, attempt 3).

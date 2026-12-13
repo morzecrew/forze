@@ -1,0 +1,38 @@
+# telltale: the graded decision rows of spec 0065. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 65
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    This stays the **portability** plane. No retention, no schedule, no restore orchestration, and the word backup does not enter the API — durability remains the backend's job, as the plane's own doctrine states.
+- id: 2
+  grade: LOCKED
+  text: |-
+    At the `snapshot` level, **every** read — streams and the manifest's counts — happens inside one transaction. A count taken outside the snapshot is a count of a different database, which is the origin's defect.
+- id: 3
+  grade: LOCKED
+  text: |-
+    An export that cannot be served from one Postgres client **refuses** the `snapshot` level. Two connections are two snapshots.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    `server_version` is a **gate** on import (client major older than server major refuses) while `forze_version` stays diagnostic. The registry fingerprint already proves shape compatibility; an unknown server type is what silently mis-decodes.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    The snapshot id is **exported, not managed**: the plane records it and the operator aligns their own `pg_dump`. Owning the dump would make this a backup tool.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    A `Consistency` member describes **what happened to the data**, so the vocabulary stays backend-agnostic even though only Postgres can produce `snapshot` today; which levels an export can offer is a per-adapter answer, as [RFC 0066](../0066-storage-guarantees/design.md) has it for guarantees — the same capability convention, one plane over. Asking for a level the backend cannot produce refuses, rather than silently downgrading to `fuzzy`.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    Four of the five requested pieces already ship (§3), so this RFC does not re-propose them; the table is kept in the document so a reader does not rebuild them by accident.
+- id: 8
+  grade: OPEN
+  text: |-
+    Whether `snapshot` is a fourth level or a flag, how long the transaction is held for an operator's dump (and whether the window is declared), and whether `server_version` is recorded at every level.
