@@ -522,6 +522,21 @@ class TestTheGate:
             assert _code(caught) == "core.crypto.policy_denied"
             cipher.search_variants(tenant=None, field="email", plaintext=b"a@b")
 
+    async def test_a_deterministic_snapshot_asks_it_per_value(self, state: MockState) -> None:
+        await _at(state, 3)
+
+        async with _run(_runtime(state, epoch=3, deterministic=True)) as (ctx, floor):
+            cipher = ctx.deps.provide(DeterministicCipherDepKey)
+            sealed = cipher.encrypt(tenant=None, field="email", plaintext=b"a@b")
+            frozen = cipher.freeze_decryptor(None, ["email"])
+            await _raise_elsewhere(state, 3, withdraw=(("read", _SIV),))
+            floor.observe(await read_floor_record(ctx, "security_epoch"), now=utcnow())
+
+            with pytest.raises(CoreException) as caught:
+                frozen.decrypt(tenant=None, field="email", ciphertext=sealed)
+
+            assert _code(caught) == "core.crypto.policy_denied"
+
     async def test_below_the_floor_every_operation_refuses_and_readiness_is_off(
         self, state: MockState
     ) -> None:

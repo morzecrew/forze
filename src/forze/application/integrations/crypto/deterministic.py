@@ -260,7 +260,7 @@ class DeterministicFieldCipher:
             field: pk for field in keys if (pk := self._previous_key(tenant, field)) is not None
         }
 
-        return _FrozenDeterministicFieldCipher(keys=keys, prev=prev)
+        return _FrozenDeterministicFieldCipher(keys=keys, prev=prev, floor=self.floor)
 
     # ....................... #
 
@@ -308,6 +308,9 @@ DeterministicFieldCipherPort` structurally; encrypt/search are not on the decryp
     prev: dict[str, bytes]
     """Field → previous-root derived key, present only during a rotation overlap."""
 
+    floor: SecurityFloorState | None = None
+    """The cipher's security floor, asked again before each value."""
+
     # ....................... #
 
     def decrypt(
@@ -317,6 +320,12 @@ DeterministicFieldCipherPort` structurally; encrypt/search are not on the decryp
         field: str,
         ciphertext: bytes,
     ) -> bytes:
+        floor = self.floor
+
+        if floor is not None and floor.restricting:
+            # Maybe in a worker thread: judge the floor as held, revoking nothing from here.
+            floor.admit("read", _SUITE, expire=False)
+
         key = self.keys.get(field)
 
         if key is None:

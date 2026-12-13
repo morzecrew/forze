@@ -23627,3 +23627,26 @@ two `discovery` (D-1700, D-1714), the rest `spec-gap`.
 
 **Drift count: 3.** Sixteen entries, D-1700 to D-1715: D-1702, D-1705 and D-1706 `drift`; D-1700
 and D-1714 `discovery`; the rest `spec-gap`.
+
+## D-1716 — The deterministic cipher's snapshot asks the floor per value, as the keyring's does
+
+- **Touches:** D-1703 ("`read` in `decrypt`, `freeze_decryptor` and `search_variants`"); row 11
+  (`ASSUMED`): "A process below the floor refuses crypto operations"; row 8 (`ASSUMED`); the docs
+  page: "The keyring and the deterministic cipher ask the floor before each operation".
+- **Found:** in review of #1166. `freeze_decryptor` asked the floor once, when it built the
+  snapshot, and `_FrozenDeterministicFieldCipher.decrypt` never again. A `read` withdrawal of
+  `fzsiv1/aes-256-siv`, or a raise above the policy, observed while a batch decoded left that
+  batch opening values. The keyring's snapshot already asks per value, and its keyrings are
+  revoked, so its batch stops at the next value.
+- **Built:** the snapshot carries the cipher's floor and asks `admit("read", ..., expire=False)`
+  before each value while the floor is `restricting`, as the keyring's snapshot does: it may run
+  in a worker thread, so it judges the floor as held and drops no grant from there.
+- **Evidence:** `test_security_floor.py::TestTheGate::test_a_deterministic_snapshot_asks_it_per_value`
+  fails on 9f79da785.
+- **Class:** `drift`: the docs page says each operation asks the floor, and the build asked
+  once per batch for this one snapshot.
+- **Action:** decided (corrects D-1703's build; D-1703's proposed row stands).
+- **Proposed row:** none; D-1703's covers it.
+
+**Drift count: 4.** Seventeen entries, D-1700 to D-1716: D-1702, D-1705, D-1706 and D-1716
+`drift`; D-1700 and D-1714 `discovery`; the rest `spec-gap`.
