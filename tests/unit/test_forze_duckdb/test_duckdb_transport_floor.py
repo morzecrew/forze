@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import UUID
 
 import pytest
-from pydantic import SecretStr
+from pydantic import BaseModel, SecretStr
 
 from forze.application.contracts.crypto import CryptoPolicy, CryptoPurpose
 from forze.application.contracts.secrets import SecretRef
@@ -86,6 +86,12 @@ def _facts(leg: TransportLeg) -> tuple[Any, ...]:
 
 _TLS = (True, True, True, TlsFloor.TLS1_2)
 _CLEAR = (False, None, None, None)
+
+
+class _OtherStorePayload(BaseModel):
+    """A store credential this module has no reader for, as a custom store would render."""
+
+    account: str = "lake"
 
 
 # ....................... #
@@ -210,8 +216,20 @@ class TestTheLeg:
                 ("storage.googleapis.com", "tcp", *_TLS, 443),
                 (),
             ),
+            (
+                _OtherStorePayload(),
+                (None, "tcp", None, None, None, None, None),
+                (UNDETERMINED,),
+            ),
         ],
-        ids=["s3-default", "s3-plaintext", "s3-loopback", "s3-scheme-in-endpoint", "gcs"],
+        ids=[
+            "s3-default",
+            "s3-plaintext",
+            "s3-loopback",
+            "s3-scheme-in-endpoint",
+            "gcs",
+            "other-store",
+        ],
     )
     def test_an_object_store(self, payload: Any, facts: Any, rules: Any) -> None:
         leg = transport.store_leg(payload, target=_TARGET, settings=_HTTPFS)
@@ -238,8 +256,13 @@ class TestTheLeg:
                 ("data.example", "tcp", True, None, None, None, 443),
                 (UNDETERMINED,),
             ),
+            (
+                ParquetSource("https://data.example:99999/x.parquet"),
+                (None, "tcp", None, None, None, None, None),
+                (UNDETERMINED,),
+            ),
         ],
-        ids=["https", "http", "delta"],
+        ids=["https", "http", "delta", "port-out-of-range"],
     )
     def test_a_typed_http_source(self, source: Any, facts: Any, rules: Any) -> None:
         leg = transport.source_leg(source, target=_TARGET, settings=_HTTPFS)
@@ -389,6 +412,43 @@ class TestWhereItIsAdmitted:
         )
 
         try:
+            assert await client.health() == ("ok", True)
+
+        finally:
+            await client.close()
+
+    async def test_a_local_extension_repository_installs_under_an_enforcing_floor(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The default repository is plaintext and refused above; a directory opens no leg.
+        connect = Mock()
+        monkeypatch.setattr(client_module.duckdb, "connect", connect)
+        client = DuckDbClient()
+        await client.initialize(
+            extensions=("httpfs",),
+            connect_config={"custom_extension_repository": "/opt/duckdb/extensions"},
+            transport_guard=_ENFORCING,
+        )
+
+        try:
+            connect.return_value.execute.assert_any_call("INSTALL httpfs")
+
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize("later", [None, _ENFORCING], ids=["no-guard", "enforcing"])
+    async def test_a_later_call_on_a_client_that_opened_no_legs_keeps_it_open(
+        self, monkeypatch: pytest.MonkeyPatch, later: TransportGuard | None
+    ) -> None:
+        connect = Mock(wraps=client_module.duckdb.connect)
+        monkeypatch.setattr(client_module.duckdb, "connect", connect)
+        client = DuckDbClient()
+        await client.initialize(extensions=())
+
+        try:
+            await client.initialize(transport_guard=later)
+
+            assert connect.call_count == 1
             assert await client.health() == ("ok", True)
 
         finally:
