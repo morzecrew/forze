@@ -8,6 +8,8 @@ for — not by re-reading the factory's source.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -489,6 +491,24 @@ class TestTheModulesNameWhatTheirFactoriesResolve:
 
         assert ctx.resolved <= _catalogued(TenancyDepsModule())
         assert _catalogued(TenancyDepsModule()) == _names(TENANCY_SPECS)
+
+    def test_tenancy_names_its_documents_without_the_authn_extra(self) -> None:
+        # In a fresh interpreter: authn, and with it jwt and argon2, is loaded in this one.
+        code = (
+            "import sys\n"
+            "for name in ('jwt', 'argon2', 'email_validator'): sys.modules[name] = None\n"
+            "from forze.application.execution import DepsRegistry\n"
+            "from forze_identity.tenancy import TenancyDepsModule\n"
+            "frozen = DepsRegistry.from_modules(TenancyDepsModule()).freeze()\n"
+            "print(sorted(str(entry.name) for entry in frozen.framework_specs.entries))\n"
+        )
+
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=False
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == repr(sorted(_names(TENANCY_SPECS)))
 
     def test_authn_names_what_password_lifecycle_and_its_gate_resolve(self) -> None:
         # The factories' reads are pinned to the group by test_password_lifecycle_group.

@@ -6,7 +6,7 @@ from typing import final
 import attrs
 
 from forze.application.contracts.deps import Deps, DepsModule
-from forze.application.contracts.inventory import SpecRegistry
+from forze.application.contracts.inventory import SpecRegistry, SpecSource
 from forze.application.contracts.tenancy import (
     TenantManagementDepKey,
     TenantProvisionerPort,
@@ -19,6 +19,7 @@ from forze.base.validators import require_bool_flags
 from forze_identity._routes import normalize_route_set as _normalize_route_set
 from forze_identity._routes import refuse_undeclared_overrides
 
+from ...application.specs import principal_tenant_binding_spec, tenant_spec
 from .deps import (
     ConfigurableTenantManagement,
     ConfigurableTenantResolver,
@@ -108,10 +109,13 @@ class TenancyDepsModule(DepsModule):
         """The tenancy plane's documents, catalogued as
         :func:`~forze_identity.spec_contributions` catalogues them, for startup validation."""
 
-        # The inventory imports every plane package, and each imports this module.
-        from forze_identity.inventory import spec_contributions
-
-        return spec_contributions(planes=["tenancy"])
+        # Not through the inventory: it imports authn, which needs the authn extra.
+        return SpecRegistry().register(
+            tenant_spec,
+            principal_tenant_binding_spec,
+            source=SpecSource.FRAMEWORK,
+            identity=True,
+        )
 
     # ....................... #
 

@@ -23598,3 +23598,32 @@ registration per module call, read once per freeze.
 ## Close-out: drift total
 
 **Drift count: 0.** Three entries, D-2050 to D-2052, all `spec-gap`; D-2052 is flagged for P3.
+
+## D-2053 — Tenancy names its documents without the inventory, from a review of #1162
+
+- **Touches:** row 3 (`ASSUMED`): "Implementers return what their package's contribution helper
+  builds, so metadata matches an application's own registration by construction."
+- **Found:** `forze_identity.inventory` imports the authn spec module, and so the authn package,
+  whose services import `jwt` and `argon2` from the `authn` extra.
+  `TenancyDepsModule.framework_specs()` called `spec_contributions(planes=["tenancy"])`, so freezing
+  `DepsRegistry.from_modules(TenancyDepsModule())` without that extra failed with
+  `ModuleNotFoundError`, where the tenancy package imports neither. `AuthzDepsModule` already
+  imports `forze_identity.authn.services`, and `AuthnDepsModule` is authn, so the helper costs
+  them nothing new.
+- **Built:** `TenancyDepsModule.framework_specs()` registers `tenant_spec` and
+  `principal_tenant_binding_spec` itself, `FRAMEWORK` with `identity=True`, as the helper does
+  ([`module.py`](../src/forze_identity/tenancy/execution/deps/module.py) `framework_specs`). Not
+  chosen: loading the inventory's planes on use, which would turn its module-level groups into
+  functions.
+- **Evidence:** `test_inventory_binding.py::TestTheModulesNameWhatTheirFactoriesResolve::
+  test_tenancy_names_its_documents_without_the_authn_extra` fails with "import of jwt halted" on
+  `86c95fd62`. Agreement with the helper stays pinned: `::test_tenancy` compares the names with
+  `TENANCY_SPECS`, and `::test_their_names_fold_with_each_other_and_with_the_helper` fails with
+  `identity=False`.
+- **Class:** `spec-gap`.
+- **Action:** departed (row 3 is `ASSUMED`).
+- **Proposed row:** append to row 3: "`TenancyDepsModule` registers its two specs itself, as
+  `spec_contributions(planes=["tenancy"])` registers them, since the helper's module imports
+  authn and needs its extra; tests pin the two equal."
+
+**Drift count: 0.** Four entries, D-2050 to D-2053, all `spec-gap`; D-2052 is flagged for P3.
