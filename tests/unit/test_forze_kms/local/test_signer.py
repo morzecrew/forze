@@ -236,6 +236,8 @@ class TestPrivateKeyFile:
         refused = _refusal(lambda: _created(tmp_path, suite=suite))
 
         assert refused.code == "core.crypto.key_file_input_invalid"
+        assert refused.details is None
+        assert suite not in str(refused) and suite not in repr(refused)
         assert not (tmp_path / "signing.key").exists()
 
     def test_unsafe_files_are_refused(self, tmp_path: Path) -> None:

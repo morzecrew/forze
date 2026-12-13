@@ -1,0 +1,43 @@
+# telltale: the graded decision rows of spec 0016. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 16
+decisions:
+- id: 1
+  text: |-
+    One coverage RFC, per-engine triage with honest enforcement matrix — not one RFC per adapter, not silent uniformity
+  state: locked
+- id: 2
+  text: |-
+    `DynamicReadCapabilities` fail-closed; DuckDB permanently trusted-only; BigQuery enforcement = server dry-run, priced explicitly
+  state: |-
+    locked — **superseded in part by 6** (the DuckDB clause only; the capability object and the BigQuery dry-run stand)
+- id: 3
+  text: |-
+    Allowlist (not blocklist) for pipeline stages; unknown stages refused; cross-collection stages refused in v1
+  state: locked
+- id: 4
+  text: |-
+    Pipeline port parked-by-design until a named consumer exists; the escape-hatch policy's document-plane ruling is engaged, not overridden
+  state: locked
+- id: 5
+  text: |-
+    Triggers: W1 = Gold-on-ClickHouse consumer; W2 = lake widgets; W3/W4 = named demand
+  state: recorded
+- id: 6
+  text: |-
+    **Supersedes the DuckDB clause of 2.** DuckDB dynamic read is not "trusted-only at `tagged`" — it is refused outright over raw object storage, and wireable only as a routed client over a credential-vending REST catalog (`dedicated`). The engine enforces neither the read-only nor the confinement property; the catalog and object storage do. Sequenced behind the four prerequisites listed in §2 — not restated here, because a second copy is how they drift apart
+  state: locked (2026-08-15)
+- id: 7
+  text: |-
+    This RFC does not re-specify lakehouse confinement. RFC 0018 owns the catalog client, the vended-credential posture and the per-tenant warehouse; W2 consumes them. A second copy is how the two drift
+  state: locked (2026-08-15)
+- id: 8
+  text: |-
+    The origin floor refuses `compiled` at `none`, so **single-tenant deployments are refused too** — the framework cannot distinguish one from an unscoped route in a multi-tenant deployment. Recorded here because it is a general RFC 0037 property surfaced by this triage, not a DuckDB one, and it constrains every future engine in this family
+  state: recorded (2026-08-15)
+- id: 9
+  text: |-
+    Confinement under W2 is **object-storage-scoped**. Vended credentials bound where a statement reads and writes *in the store*; they do not bound local-filesystem egress, which needs no credential at all. A process-level filesystem control is therefore a named W2 prerequisite with its own acceptance case, rather than something folded into the credential story where it would read as already handled
+  state: locked (2026-08-15)

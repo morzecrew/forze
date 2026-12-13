@@ -1,0 +1,22 @@
+# telltale: the log of spec 0027 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 27
+phase: 0
+entries:
+- n: 1
+  decision: 1
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:17:54Z"
+  attempt: 1
+  claim: |-
+    The capability index in the contracts reference names no WebAuthnVerifierDepKey (which the authn orchestrator resolves for its route), no TotpLifecycleDepKey, RecoveryCodesDepKey, WebAuthnCredentialLifecycleDepKey, WebAuthnCeremonyDepKey or MfaDepKey on the credential-lifecycle row, no PlaintextAcceptanceDepKey on the field-encryption row, and has no row for AuditDepKey; no gate forces them, so the docs floor passes
+  evidence: pages/docs/reference/contracts.md:79
+  action: halted
+  proposal: |-
+    The capability index attributes every row's dep keys, not only the ones a gate forced; keys added after the index was written are listed when their row next changes
+- n: 2
+  at: "2026-12-13T19:18:05Z"
+  audit: "5 LOCKED rows: 4 hold, 0 not built, 0 superseded, 1 contradict (p0#1)"

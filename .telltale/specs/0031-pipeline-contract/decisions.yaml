@@ -1,0 +1,66 @@
+# telltale: the graded decision rows of spec 0031. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 31
+decisions:
+- id: 1
+  text: |-
+    Forze owns the schedule; the orchestrator is an externally-triggered executor. The premise is the whole design and every consequence below follows from it
+  state: locked
+- id: 2
+  text: |-
+    **§2.1 is a startup gate, not a documented precondition** — all three backends expose their own schedule over APIs the adapter already speaks, so the double-run hazard is refused at wiring rather than warned about. Dagster sensors make its attestation best-effort, and the capability says so. In `OBSERVE` mode the same check runs with an inverted verdict
+  state: "**locked** (upgrade of the source draft, confirmed 2026-08-03)"
+- id: 3
+  text: |-
+    `logical_date` removed from the port — the window is a parameter; Airflow's mandatory-key requirement is the adapter's problem
+  state: locked
+- id: 4
+  text: |-
+    `PipelineBackfillPort` removed and `trigger_many` declined — backfill is a loop of `trigger` calls once the window is a parameter (converging with RFC 0030's "backfill is a parameter, never a subsystem")
+  state: locked
+- id: 5
+  text: |-
+    `outputs` removed from `RunStatus`; results are read from storage, the port observes only lifecycle; `PipelineSpec` loses its second type parameter
+  state: locked
+- id: 6
+  text: |-
+    **`SUCCEEDED` → `COMPLETED`** — both existing run-state enums spell it that way, and durable run control exists because vocabulary asymmetry under one umbrella is a real cost. Separate enum, aligned spelling
+  state: "**locked** (change to the source draft, confirmed 2026-08-03)"
+- id: 7
+  text: |-
+    `definition` is an opaque adapter-encoded address, never parsed by callers — Dagster's triple selector settles it
+  state: locked
+- id: 8
+  text: |-
+    Three capability properties, not one; `CapabilityNotSupported` over silent degradation; params/backend mismatch caught at wiring
+  state: locked
+- id: 9
+  text: |-
+    Adapters never fake `CANCELLED` where the backend cannot express it; the kit's run record carries the intent instead (RFC 0032)
+  state: locked
+- id: 10
+  text: |-
+    `required_tenant_isolation="namespace"` recommended for pipeline modules; the `tagged` ceiling is lower for orchestrators than for stores and the docstrings must say so
+  state: locked
+- id: 11
+  text: |-
+    Mock ships in P1 with a fault-injection contour; one real adapter (Airflow) ships with the head RFC per the mock-horizon rule
+  state: locked
+- id: 12
+  text: |-
+    **`PipelineObservePort` splits from `PipelineRunPort`, selected by a per-route `PipelineMode`** — observation carries no schedule precondition, so the split makes the plane usable against orchestrators forze does not own, and feeds RFC 0029 §2.1's freshness question
+  state: "**locked** (addition to the source draft, confirmed 2026-08-03)"
+- id: "12a"
+  text: |-
+    Mode is enforced **at wiring, never at call time** — the recorded CQRS read-only-guard defect (fires at call time, not resolve time) is the evidence against the one-port-that-raises design; `check_wiring` already resolves every operation at startup
+  state: locked
+- id: "12b"
+  text: |-
+    Mode is **per route, not per tenant** — one logical pipeline with two owners is a modelling error, not a configuration; changing mode is a redeploy
+  state: locked
+- id: 13
+  text: |-
+    Backend facts (Airflow `api/v2` and the `logical_date` 422, Airbyte endpoints, Dagster's server-assigned `runId`) confirmed against current documentation at drafting; **re-verify at pickup** per RFC 0033's protocol
+  state: recorded

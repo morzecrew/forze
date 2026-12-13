@@ -825,21 +825,13 @@ class AggregateKit(Generic[R, D, C, U]):
                 reg = self._sync_soft_delete_to_search(reg, ns=ns, tx_route=tx_route)
 
         if versioned is not None:
-            reg = versioned.bind(reg, ns=ns)
+            reg = versioned.bind(reg, tx_route=tx_route, ns=ns)
 
-            if ns.key(VersionedKernelOp.CORRECT) in reg.operation_keys():
-                # The correction writes four times across two aggregates; without one
-                # transaction a failure between them leaves a fact with two current versions
-                # or none.
-                reg = (
-                    reg.bind(ns.key(VersionedKernelOp.CORRECT))
-                    .bind_tx()
-                    .set_route(tx_route)
-                    .finish(deep=True)
-                )
-
-                if self.search is not None:
-                    reg = self._sync_correction_to_search(reg, ns=ns, tx_route=tx_route)
+            if (
+                self.search is not None
+                and ns.key(VersionedKernelOp.CORRECT) in reg.operation_keys()
+            ):
+                reg = self._sync_correction_to_search(reg, ns=ns, tx_route=tx_route)
 
         if temporal is not None:
             reg = temporal.bind(reg, ns=ns)

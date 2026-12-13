@@ -106,6 +106,10 @@ class EnvelopeCensus:
     plaintext: Counter[str] = attrs.field(factory=Counter[str])
     """Values in an encrypted slot that were not envelopes, by surface."""
 
+    plaintext_ids: set[tuple[str, str]] = attrs.field(factory=set[tuple[str, str]])
+    """The items holding those values, as ``(surface, id)``, where the read named the item: a
+    document row's id."""
+
     surfaces: set[str] = attrs.field(factory=set[str])
     """Surfaces whose read path reported to the census, values or none."""
 
@@ -137,6 +141,7 @@ class EnvelopeCensus:
 
         self.envelopes.update(other.envelopes)
         self.plaintext.update(other.plaintext)
+        self.plaintext_ids |= other.plaintext_ids
         self.surfaces |= other.surfaces
         self.synthetic = self.synthetic or other.synthetic
         self._readers |= other._readers
@@ -161,8 +166,13 @@ class EnvelopeCensus:
         surface: str,
         envelopes: Sequence[EncryptedEnvelope],
         values: Iterable[Any],
+        item: object = None,
     ) -> None:
-        """Count a batch's encrypted-slot *values*, of which *envelopes* are the parsed ones."""
+        """Count a batch's encrypted-slot *values*, of which *envelopes* are the parsed ones.
+
+        :param item: The id of the one item the values belong to, if the batch is one item's;
+            kept in :attr:`plaintext_ids` when one of them is plaintext.
+        """
 
         if self.closed:
             return
@@ -174,6 +184,9 @@ class EnvelopeCensus:
 
         if present > len(envelopes):
             self.plaintext[surface] += present - len(envelopes)
+
+            if item is not None:
+                self.plaintext_ids.add((surface, str(item)))
 
     def blob(self, surface: str, blob: bytes) -> None:
         """Count one stored value held whole: an envelope, a chunked stream's head, or plaintext.

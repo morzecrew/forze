@@ -1,0 +1,85 @@
+# telltale: the graded decision rows of spec 0108. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 108
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    The security epoch is a monotonic integer in deployment state, independent of the application version. A policy below the floor refuses to start in every environment, and no `Exempt` waives it. Locked because RFCs 0107, 0109 and 0111 build on it being a hard floor.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Nothing lowers the floor: no code path writes a lower `epoch` or a smaller `withdrawn` set. Recovery is a grant beside the floor (row 7). Invariant 7 in RFC 0098 row 7.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    The effective floor is the maximum over the witnesses present: declared (P1), persisted (P2), signed (P3). Withdrawals are their union.
+- id: 4
+  grade: LOCKED
+  text: |-
+    Only an explicit operator command raises the `security_epoch` floor. No process raises it at boot, so a canary never strands its own rollback. The rule binds `security_epoch` alone; `migration:` records are RFC 0105's to write (row 12). Locked because the runbook and the release plan assume rollback stays possible until the operator raises.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    The persisted witness is a record in a framework-owned document spec, on a route that is not tenant-aware, written with the document port's `rev` compare-and-set and printed by `forze schema sql --specs`. Forze never runs its DDL. A dedicated port and store table are the escape hatch.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Absence is not zero. A declared floor above 0 with no record refuses. A declared floor of 0 with no record boots with a warning and `uninitialized` evidence until `init`, under a production posture too, so `init` can run on the same composition.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    A recovery grant admits one lower policy epoch, or listed operation/suite pairs, until an expiry under `max_grant`. A running process enforces that expiry at its next crypto operation, whether refresh is on or not. The command requires a verified identity and a bound audit sink, and audits before the grant takes effect. Those checks bind the command, not the store, so an unsigned grant never admits an epoch below the declared floor (W1), and a grant with a future `granted_at` or an over-long span is ignored. Under P3 a grant needs the root's signature and may then cross W1, checked at the startup step.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    Withdrawals restrict the effective policy and never refuse startup; the epoch alone refuses rollback. An incident can freeze issuance under a suite without taking the fleet down.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    `raise` refuses a target at or below the current floor, and one above the loaded composition's policy epoch. Without `--to` it only adds withdrawals and leaves the epoch as it is. It records an audit entry when an `AuditPort` is bound and logs a warning otherwise, because a raise only tightens.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    The floor is read at startup by a `CryptoDepsModule` lifecycle step that covers `security_floor`, and refreshed only when configured. Each process ratchets to the highest floor it has seen.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    On an observed raise, in order: ratchet; `Keyring.revoke()` on every keyring, RFC 0102's fencing hook, for every raise and every new withdrawal; token-cache entries miss by key; routed tenants are evicted and rebuild under the policy digest this RFC adds to the fingerprint; realtime connections admitted under an earlier floor revision close with 1012 at their next check. The floor revision is a per-process counter that rises on every observed raise and every new withdrawal, so a withdrawal at an unchanged epoch reaches caches, pools and connections too. A process below the floor refuses crypto operations and reports not ready, but does not exit.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    The floor spec holds named monotonic values, not only the security epoch. RFC 0107's keyset epochs live there as `keyset:<trust_domain>` records, per trust domain and distinct from the security epoch, and stay `min_epoch` in configuration until P2. RFC 0105's migration rollback floor is its own record, `migration:<scope>`, which RFC 0105's migration path may write automatically on the first issue under a new reader generation (§5.2); this settles RFC 0105 row 17. Grants, withdrawals and row 4's operator-only rule apply to `security_epoch` alone.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    Signed floor records (P3) are verified against a root that only deployment configuration supplies, never one taken from the record, from storage or from an envelope. Signing adds authorship, never freshness.
+- id: 14
+  grade: OPEN
+  text: |-
+    Whether RFC 0100's strict presets require a configured floor with a persisted witness. Settled by RFC 0100, against how many deployments bind a document backend that can hold the record. **Settled for now by row 17.**
+- id: 15
+  grade: OPEN
+  text: |-
+    The default grant ceiling, proposed at 72 hours. Settled by the first recovery drill run against a real deployment's restore time.
+- id: 16
+  grade: ASSUMED
+  text: The floor is deployment-wide. Per-tenant floors are demand-gated.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    **`pq-standard/1`, `pq-high/1` and `pq-diverse/1` require no security floor and no persisted witness.** RFC 0108's persisted record and the evidence a floor reports do not exist when they ship. A preset that requires a floor is a new constant with a new name (RFC 0100 row 18), proposed once RFC 0108 P2 ships the record and its evidence. Settles row 14 for now. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1252 (Unit 84).
+- id: 18
+  grade: ASSUMED
+  text: |-
+    **The declared floor (W1) is compared when `CryptoDepsModule` is constructed.** A policy epoch below it raises `configuration` `core.crypto.policy_below_floor`, naming both epochs, and is never reported as a `WiringFinding`, so no posture or `Exempt` is consulted. Amends §5.2 W1's "at wiring". Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1400 (Unit 87).
+- id: 19
+  grade: ASSUMED
+  text: |-
+    **With no `required_crypto`, the floor check reads policy epoch 0, so a floor above 0 refuses a deployment with no policy.** A floor of 0, the default, compares nothing. The check reads `required_crypto` only, `CryptoPolicyDepKey`'s one registrant (RFC 0100 row 42). Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1401 (Unit 87).
+- id: 20
+  grade: ASSUMED
+  text: |-
+    **`security_floor` is an `int` of at least 0.** A `bool`, another type or a negative raises `configuration` `core.crypto.policy_declaration`, without echoing the value. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1402 (Unit 87).

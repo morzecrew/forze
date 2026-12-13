@@ -1,0 +1,126 @@
+# telltale: the graded decision rows of spec 0095. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 95
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **With no client address, every check behaves exactly as today**: the attempt admits and counts nothing, and the lockout keys as before. Background jobs, durable steps, MCP, the CLI and tests have no address, and a degraded edge falls back to today's protection, never below it. Refusing sourceless checks instead would break every non-HTTP surface.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **A check reserves its failure before it runs** (an atomic `incr`) and gives it back on success, on a refusal (its own or the lockout's), on a non-credential error and on cancellation; it is never counted after the fact. This is what makes "at most N failed checks a window" true under concurrency and across a fleet. Going back to check-then-count gives up that guarantee.
+- id: 3
+  grade: LOCKED
+  text: |-
+    **A client never chooses its own source.** Forwarded headers count only behind proxies the app lists, walked from the right; a list trusting every peer is refused (`source_trust_all_refused`). Loosening this lets anyone pick a fresh source per request.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    IPv4 groups by `ipv4_prefix` (default 32) and IPv6 by `ipv6_prefix` (default 64). An IPv4-mapped IPv6 address is unmapped first, since every mapped address shares `::/64`; zone ids are dropped. Defaults accepted by the maintainer on 2026-12-03.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    The address travels as a context variable on `InvocationContext` (`bind_client_address`, `get_client_address`), not a field of `InvocationMetadata`, whose fields go into every log line; an address is personal data. It is not copied into any envelope.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    `InvocationMetadataMiddleware` binds the address for every HTTP request, from `trusted_proxies` and `forwarded_header` (default `X-Forwarded-For`). The derivation is an exported pure function. With no trusted proxies and a loopback or private peer, a warning is logged once per process.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    A malformed forwarded entry where an address is needed gives no address and a warning once per process, never the proxy's address. A trusted proxy wrote that entry, so it is a misconfiguration; counting on the proxy would throttle everyone together.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    `SourceLimitPort` and `SourceLimitDepKey` live in `forze.application.contracts.authn`, with one implementation in `forze.application.integrations.authn.source_limit`. The protocol exists because the dep key must be typed in contracts, which cannot import integrations, not because two implementations are expected.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    The port is `attempt(address)`, an async context manager yielding a handle with `fail()`, plus `forget(address)`. It replaces the issue's `wait` / `fail` / `forget`, because the give-back must happen on every way out and a context manager puts it in one place. It takes the address, and the limit applies its own prefixes.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    A successful check never resets a source; returning a reservation is not a reset. `forget` exists for an operator, and forze's checks never call it. A reset on success would let anyone with one account clear their source between guesses.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    Fixed windows, as the lockout uses, with `retry_at` at the window's end, a boundary shared by every source. No `lock_for` in P1.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    A refused source raises `throttled` (429), code `source_limited`, a uniform message, and `retry_at` so the edge sends `Retry-After`. It is a different code from `login_locked`; neither discloses whether an account exists.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    Order: the source attempt first, then the lockout gate, then verification. A source over its limit reads no account counter. A `login_locked` refusal inside the attempt gives the reservation back.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Only `AUTHENTICATION`-kind failures call `fail()`, the rule the lockout already uses (`orchestrator.py:246`); an infrastructure error gives the reservation back. **Amended by row 30.**
+- id: 15
+  grade: ASSUMED
+  text: |-
+    Two stores under one limiter: the counter store when `source_limit_counter_route` is set, and otherwise an in-process store, a private bounded counter over `BoundedLruMap` (plain LRU, `max_sources` default 65,536, expiry on `utcnow`). The private counter is never registered as a counter backend.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    A counter error on entry propagates and refuses the check, as the lockout does; an error or cancellation during the give-back is logged and never raised.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    Defaults: `threshold=20`, `window=15 min`. Twenty is four lockouts' worth, to leave room for shared addresses. Accepted by the maintainer on 2026-12-03.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    The limiter and every piece of per-process state belong to the `AuthnDepsModule` instance, shared by all routes and the app's dep key. Built ports read the address per check through a callable, never at construction, because ports are cached for the process.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Counter keys and events carry `sha256("lockout-source:" + network)`, a pseudonym and not a secret. A refusal emits `SOURCE_LIMITED` with 16 hex characters of it, on every refused attempt. No other event changes in P1.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    A check on the `http` surface with no client address logs a warning once per process, so a middleware order that binds nothing does not turn the limit off silently.
+- id: 21
+  grade: ASSUMED
+  text: |-
+    Phasing: P1 covers the password and passkey logins, as source-limited checks and with pair-keyed lockout (row 23), and an app's own checks; P2 the MFA, TOTP, reauthentication and password-change checks; P3 `one_at_a_time`. API keys, access tokens and reset tokens are never consulted. The pair keys in P1 were settled by the maintainer on 2026-12-03.
+- id: 22
+  grade: OPEN
+  text: |-
+    Pair-key details, each with a default so P1 can be built: the backstop is `LockoutConfig(threshold=20)` over a 15-minute window; `familiar_for` is 30 days, restarted by each completed login from the pair; a completed login resets the pair key and marks it familiar but leaves the backstop to run out with its window; an MFA ticket carries the pair key in its existing first-factor field and no backstop key, and a password after a passkey pairs and backstops the account's login keys (RFC 0086 row 78). Implementation may change a default against RFC 0086 rows 68, 75 and 78, and logs why.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    In P1, when `lockout` and `source_limit` are both set and the call has an address, first-factor lockout keys (password and passkey) count per (key, source); the login alone counts on a backstop key of its own; a familiar pair skips the backstop check while still counting toward it. Second-factor and principal keys stay unpaired. Without `source_limit`, or without an address, the keys are today's.
+- id: 24
+  grade: OPEN
+  text: |-
+    Parsing the `Forwarded` header (RFC 7239) next to address lists. P1 parses comma-separated lists only; added when an app's proxy sends nothing else.
+- id: 25
+  grade: OPEN
+  text: |-
+    A tenant-aware counter route for the source limit: refuse it at startup (`source_limit_route_tenant_aware`), or document that it splits budgets per tenant. Settled in P1 by whether the counter config is readable at wiring.
+- id: 26
+  grade: ASSUMED
+  text: |-
+    P3's `one_at_a_time` is a per-process slot (`asyncio.Lock` in a `BoundedLruMap` that never evicts a held lock), waiting up to `slot_wait` (2 s) before refusing `source_limited`. No distributed lock: the counter already makes the failure bound exact, and the slot protects CPU and memory, which are per process.
+- id: 27
+  grade: ASSUMED
+  text: |-
+    The mock module gains `source_limit` and `source_limit_counter_route` with the same refusals. Tests bind an address with `ctx.inv_ctx.bind_client_address(...)`, and the DST oracle is "no source exceeds `threshold` verifier calls in a window".
+- id: 28
+  grade: ASSUMED
+  text: |-
+    How the account lockout handles concurrent attempts is out of this RFC and fixed separately; the reservation of row 2 applies to the source limit only. Settled by the maintainer on 2026-12-03.
+- id: 29
+  grade: ASSUMED
+  text: |-
+    On a counter backend without expiry, the counter store keeps working as the lockout does: a retry without a ttl, one warning per route, and every bucket kept. Refusing that backend would make the limit stricter about storage than the lockout on the same route. The docs say to use a backend with expiry.
+- id: 30
+  grade: ASSUMED
+  text: |-
+    **A check calls `fail()` exactly where its lockout counts a failure**: an `authentication`-kind error, and for a knowledge factor any error but an outage (`infrastructure`, `timeout`), since an app's verifier may let a wrong secret escape as an exception; anything else gives the reservation back. Amends row 14. Accepted by the maintainer on 2026-12-05. (D-586)

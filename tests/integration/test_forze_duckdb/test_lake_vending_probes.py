@@ -6,7 +6,7 @@ v0.14.2 under OpenFGA with RustFS as the STS store (``tests/support/lakekeeper.p
 re-probed on ``duckdb==2.0.0`` (``iceberg`` ``4c0c0874c4``). Where the two builds differ, the
 test pins each. They pin behaviour, including behaviour the RFC did not expect, so that an
 engine or catalog bump which changes any of it fails here first. The findings themselves are
-recorded in ``rfcs/EXECUTION-LOG.md`` (units "RFC 0078 P0 — pickup probes", "P2 —
+recorded in ``.telltale/logs/EXECUTION-LOG.md`` (units "RFC 0078 P0 — pickup probes", "P2 —
 tightening" and "DuckDB 2.0 adoption").
 
 The three P0 gate items are battery 1 (``TestFixtureSelfTest``), battery 5

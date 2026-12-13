@@ -1,0 +1,118 @@
+# telltale: the graded decision rows of spec 0109. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 109
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    No process-global PyJWT registration (`jwt.register_algorithm`) and no private PyJWT attribute (`PyJWT()._jws`). A global registration changes what every `jwt.decode` in the process accepts, `OidcTokenVerifier`'s and the app's included, and collides with PyJWT's own class when it ships.
+- id: 2
+  grade: ASSUMED
+  text: |-
+    ML-DSA verification is an in-house path over `cryptography` inside `AccessTokenService` (`_verify_ml_dsa`), about a hundred lines, compact JWS only. If a PyJWT release supports RFC 9964 before P2 starts, needs no global registration and passes the same interop and negative tests, P2 uses it through the module-level `jwt.decode` instead. A private `PyJWS()` instance with a registered `MLDSAAlgorithm` (per instance, no global state) is the close alternative; it saves little, because forze would still check the claims and write the algorithm class. `SignerPort` and `_decode` are the seam, so any of these is internal.
+- id: 3
+  grade: LOCKED
+  text: |-
+    The suite comes from configuration: the verifier selected by `kid` fixes the algorithm, and the header's `alg` must equal it. The dispatch to the ML-DSA path is on the verifier's configured algorithm, never the header's. Reversing this reopens algorithm confusion for every suite.
+- id: 4
+  grade: LOCKED
+  text: |-
+    RFC 9964 exactly: an empty context; the exact ASCII signing input; no prehash, no external mu and no forze context; AKP JWKs with `pub` the raw public key; `priv` never published. External verifiers interoperate only with the standard form, so a departure breaks every relying party.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    Every access token, every suite, passes one strict parse before any hash, lookup or signature: `max_token_bytes` (default 8,192), three canonical base64url segments, no duplicate JSON members, header members a subset of `alg`/`typ`/`kid`, and `typ` equal to `JWT` when present. Forze-issued tokens already satisfy it, so legacy tokens pass; a token another holder of a shared HS256 secret minted may not (§9). **Amended by rows 19 and 20.**
+- id: 6
+  grade: ASSUMED
+  text: |-
+    `MlDsaSigner(signing_key, kid)` takes RFC 0101's `MlDsaSigningKey`: the algorithm is derived from its parameter set, and `kid` is required. A backend without working ML-DSA is refused when the key is built, by 0101's `ensure_native`, so length checks and the refusal are 0101's for every consumer. Keys are built from the seed. Local keys only; a KMS-held signer is an RFC 0107 adapter.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    The verify cache admits the ML-DSA public-key classes, which compare by value and are immutable on `cryptography` 50.0.2 (probed), and drops `dsa.DSAPublicKey`. In P3 its inputs become `(kid, suite, key, issuer, audience, floor_revision)`, with RFC 0108's floor revision when wired, which rises on every raise and every new withdrawal; a miss checks the verifier's suite against the effective `verify` set. Failures stay uncached; time, session and revocation checks run on every hit.
+- id: 8
+  grade: LOCKED
+  text: |-
+    An ML-DSA access token never rides a browser cookie, and no token is split across cookies. The browser's post-quantum path is RFC 0058's opaque session; until it ships, browsers keep a classical token, recorded legacy under strict presets. Grounded in a measurement: an ML-DSA-65 token is 4,878 bytes against a 4 KB cookie. Locked because the carrier guard, the machine-client scope of P2 and RFC 0058's sequencing all rest on it.
+- id: 9
+  grade: OPEN
+  text: |-
+    Whether a later release adds ML-DSA (COSE −49) to `WebAuthnConfig.algorithms`' defaults, and in which position. Authenticators pick the first listed algorithm they support. Settled by RFC 0101's floor (so `check_algorithms` cannot refuse a default on a supported install) and by evidence of authenticator support. Until then the defaults stay `(-7, -8, -257)`.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Passkey bounds and reporting: the stored COSE key is capped at 4,096 decoded bytes at registration; core's `WebAuthnCredentialInfo` gains a defaulted `alg: int \| None`, filled by the adapter, and `AuthnWebAuthnCredentialDTO` carries it; the docs state the request-body size ML-DSA-87 passkeys need. Migration is enrolment beside the old passkey, proof by login, then revocation.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    Verification runs on the event loop, as ES256 does today. Off-loading is added only when the §6 benchmark shows ML-DSA verify blocking the loop measurably.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    Migration order: check that every JWKS consumer loads a mixed set, and while one does not, keep its path classical-only and publish the AKP key at a second path; then publish the AKP key beside the classical keys; upgrade every verifier (one service per authn route in forze, plus each external JWKS consumer); issue, only once RFC 0110 P1 has shipped and the classical issuer carries a `kid`, since a kid-less token otherwise routes to the new issuer and is refused; retire after `expires_in` plus the leeway. The JWKS document keeps a classical key while classical-only consumers remain, because PyJWT refuses an AKP-only set and skips AKP in a mixed one (probed). **Amended by row 27.**
+- id: 13
+  grade: OPEN
+  text: |-
+    When RFC 0058 is scheduled. This RFC gives it a reason (the browser's post-quantum path) but not the named deployment its status line asks for. A maintainers' decision; the browser phase (P4) waits on it.
+- id: 14
+  grade: OPEN
+  text: |-
+    How one app issues ML-DSA to machine clients and a classical suite to browsers: one authn module per audience, or a per-route signer on one module. Settled in P2 by whether two authn modules with distinct routes merge in one registry. **Settled by row 23.**
+- id: 15
+  grade: ASSUMED
+  text: |-
+    `AuthnCookieCarrier.apply` refuses a cookie whose name plus value exceeds 4,096 bytes, with `configuration`, code `authn_cookie_too_large`, naming the cookie and never its value. It also refuses an access token whose compact-JWS header names an ML-DSA `alg`, whatever its size, with code `authn_cookie_suite_refused`, because ML-DSA-44 fits under the size limit. Both are runtime checks because `forze_fastapi` may not import `forze_identity`. **Amended by row 21.**
+- id: 16
+  grade: ASSUMED
+  text: |-
+    OIDC requirements: `JwksKeyProvider.cache_ttl` is capped at 5 minutes, and a key absent from the most recently fetched set stops verifying within it, so the provider's per-key cache is bounded by the same TTL, or off; `OidcIdpPreset.allowed_endpoint_hosts` is optional, covers every endpoint the preset uses, and is required under strict presets (otherwise `unknown`); algorithms are never read from a JWK or a document; the JWKS fetch takes RFC 0111's TLS context. **Amended by row 22.**
+- id: 17
+  grade: ASSUMED
+  text: |-
+    Evidence (P3): the authn module reports RFC 0100 `CryptoEvidence` per issuing signer, per verifier, per passkey algorithm set and per OIDC verifier. The issue and verify suites are checked against the policy at wiring (`core.crypto.policy_denied`). HS256 is classified as a symmetric MAC in one trust domain (RFC 0110), classical public-key suites as legacy, and external IdPs as legacy or `unknown`. The evidence records configuration, not what remote verifiers accept.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    `authz` is untouched. Signed grants are at most authenticity evidence, and principal epochs and delegation keep governing access whatever suite signed the token.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    **The strict JSON read also refuses `NaN`, `Infinity`, a number that overflows to infinity, a BOM and invalid UTF-8.** Row 5 names duplicate members only. Amends row 5. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-862 and D-878 (Unit 74).
+- id: 20
+  grade: ASSUMED
+  text: |-
+    **The size and ASCII check runs before any hash; the strict parse runs on a cache miss, before any key lookup or signature check.** This is §5.1's order; row 5 put the whole parse before any hash. Amends row 5. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-876 (Unit 74).
+- id: 21
+  grade: ASSUMED
+  text: |-
+    **A three-segment access cookie whose header cannot be read, or whose `alg` is not a string, is refused as `authn_cookie_suite_refused`.** Amends row 15. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-864 (Unit 74).
+- id: 22
+  grade: ASSUMED
+  text: |-
+    **`allowed_endpoint_hosts` matches host names without case or port.** It checks the configured JWKS URI and every metadata endpoint; the issuer's host is not checked. Amends row 16. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-869 (Unit 74).
+- id: 23
+  grade: ASSUMED
+  text: |-
+    **One app issues ML-DSA to machine clients and a classical suite to browsers with one authn module per audience, each with its own route and signer, merged in one registry.** A route verifies only its module's signers unless its module lists the other's in `access_token_verifiers`; one JWKS document serves both. No per-route signer. Two modules share one source limit when given the same `ConfigurableSourceLimit`; each building its own from a `SourceLimitConfig` conflicts when the registry is built. Settles row 14. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1450 and D-1600 (Units 88 and 91).
+- id: 24
+  grade: ASSUMED
+  text: |-
+    **`_verify_ml_dsa` verifies through RFC 0101's `MlDsaVerifyingKey`, built per verification over the verifier's pyca key, so the class and length checks and the empty context are 0101's; a `CoreException` from it becomes `jwt.InvalidSignatureError`.** Amends §5.2 steps 1 to 3. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1452 (Unit 88).
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **The ML-DSA path judges claims as `jwt.decode` does under the classical options, pinned by a parity test: a `null` required claim is missing, `sub` and `jti` are strings, `aud` is the audience or a list of strings holding it, and the payload is read only once the signature holds.** Amends §5.2 step 4. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1453 (Unit 88).
+- id: 26
+  grade: ASSUMED
+  text: |-
+    **The PyCryptodome interop leg is a module that skips unless PyCryptodome's ML-DSA imports, run weekly and on demand by the crypto-interop workflow with `pycryptodome>=4.7`; it is not a test-only dependency.** Amends §6 ML-DSA interop. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1454 (Unit 88).
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **Issue once RFC 0110 P1 has shipped.** The ML-DSA signer always carries a `kid`, so a classical issuer without one stays the one kid-less verifier through the overlap and need not gain a `kid` first. Amends row 12 and §5.5 step 3. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1456 (Unit 88).
+- id: 28
+  grade: ASSUMED
+  text: |-
+    **Forze's issuer refuses to issue a token over `max_token_bytes`, as a `configuration` error, so a cap too small for the signature suite fails at the first login.** Verify still refuses such a token as `invalid_access_token`. Amends §9. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1457 (Unit 88).

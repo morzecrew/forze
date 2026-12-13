@@ -1,0 +1,35 @@
+# telltale: the log of spec 0088 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 88
+phase: 0
+entries:
+- n: 1
+  decision: 2
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:24:58Z"
+  attempt: 1
+  claim: |-
+    The document write gateway's hold() runs SELECT pg_advisory_xact_lock outside _rls()/_write_tx(), so on an rls route the statement carries the settings only if the caller's transaction already set them; every read, history, write and kill path enters _rls(). The lock reads no table row, so no policy evaluates
+  evidence: src/forze_postgres/kernel/gateways/write.py:720
+  action: halted
+  proposal: |-
+    Every statement forze runs on an rls route that reads or writes a table row carries the settings; an advisory lock taken by hold() reads no row and carries whatever the caller's transaction set. A statement outside a caller's transaction runs in a short transaction forze opens, including reads and a plain delete
+- n: 2
+  decision: 3
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:24:58Z"
+  attempt: 1
+  claim: |-
+    hold() never resolves the route's session values, so on an rls route a value that cannot be resolved is not refused before its pg_advisory_xact_lock statement runs; kill also qualifies the table (an RLS catalog check on first use) before resolving the values
+  evidence: src/forze_postgres/kernel/gateways/write.py:708
+  action: halted
+  proposal: |-
+    A value that cannot be resolved refuses the call before any statement that reads or writes a table row; hold() resolves the values before its locks too. A statement never runs with a declared setting unset
+- n: 3
+  at: "2026-12-13T19:24:58Z"
+  audit: |-
+    4 LOCKED rows: 2 hold, 0 not built, 0 superseded, 2 contradict (p0#1, p0#2)

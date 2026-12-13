@@ -1,0 +1,106 @@
+# telltale: the graded decision rows of spec 0097. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 97
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    A storage with no credentials refuses the call. A deferred client never signs with botocore's default chain or any ambient identity: a fallback would write to whichever account the host carries.
+- id: 2
+  grade: ASSUMED
+  text: |-
+    Each storage may name its own client, `S3StorageConfig.client: S3ClientPort \| None = None`; `None` uses the module's client, which becomes optional. A storage with no client in a module with none is refused at wiring. `s3_lifecycle_step` gains `client=` to initialize a named instance.
+- id: 3
+  grade: LOCKED
+  text: |-
+    The tenancy tier is derived per storage. A storage naming its own client is never `dedicated`, even in a routed module, and a routed client named per storage is refused. The wiring report must never claim isolation a storage lacks.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    `DeferredS3Client(endpoint, credentials, config, refresh_margin, refresh_after)`, provider `Callable[[ExecutionContext], Awaitable[S3ClientCredentials \| None]]`, `S3ClientCredentials(access_key_id, secret_access_key, session_token=None, expires_at=None)`. `_build_adapter` hands the adapter `client.bound(ctx)`, so the provider reaches the app's ports. Named apart from `forze_duckdb.S3Credentials`, which renders a DuckDB secret.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    The provider runs single-flight per client under `ctx.inv_ctx.bind_identity()`, with no principal or tenant, so a tenant-aware read inside it refuses rather than caching the first caller's tenant for the process. A provider that raises caches nothing.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    `None` from the provider raises `unavailable`, code `core.storage.credentials_unavailable`, a constant in core storage contracts. A `CoreException` the provider raises passes through unchanged, so `core.crypto.locked` stays the code an unlock screen keys on. **Amended by row 25.**
+- id: 7
+  grade: ASSUMED
+  text: |-
+    "Change" has four triggers and no provider version token: sync `invalidate()`; `expires_at` within `refresh_margin` (default 5 minutes); a store rejection (`ExpiredToken`, `InvalidAccessKeyId`, `InvalidToken`, `SignatureDoesNotMatch`), which marks the credentials stale without retrying the failing call; and `refresh_after` when set (default off). An equal fingerprint rebuilds nothing.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    Stale credentials are never used again: the next call resolves anew or fails.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    One inner `S3Client` per credential fingerprint (key id, secret, token), one live at a time. A `client()` scope leases the live client and binds it to a context variable for the whole adapter operation; a replaced client drains and closes after its last scope, and new calls do not wait for it.
+- id: 10
+  grade: OPEN
+  text: |-
+    Whether `GuardedLruRegistry` (one live slot, keyed by fingerprint) gives row 9 as is, or a small dedicated holder is simpler. Settled in P2 by the test where a scope on old credentials outlives a rotation while a new call proceeds.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    `DeferredS3Client` implements `startup()` and `close()` and is wired with the existing `routed_client_lifecycle_step`. Startup builds nothing and calls no provider; `s3_bucket_lifecycle_step` refuses a deferred client with `configuration`.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    `health()` never calls the provider and reports ready until a live inner client says otherwise, because a probe holding traffic until the first resolution would block the only path that resolves. Locked keys are the KMS's `health()` to report.
+- id: 13
+  grade: LOCKED
+  text: |-
+    The endpoint is fixed per client in config and the provider returns credentials only. Settled by the maintainer, 2026-12-03.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    P1: `session_token` on `S3ConnectionOpts`, `S3Client.initialize`, `S3StartupHook`, `s3_lifecycle_step`, `S3Settings` and `S3RoutingCredentials`, refused without the key pair, and part of `RoutedS3Client`'s fingerprint secrets because that client captures it at build time. A static token is not refreshed.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    P2 is S3 only. The per-storage tier derivation goes in the shared `ObjectStorageDepsModule`, so GCS later needs only a config field and a client.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    The directory backend is RFC 0012's `forze_localfs`: new package, extra `localfs = []`, stdlib only, an `ObjectStorageClientPort` kernel under the shared adapter, a fourth engine in the storage conformance plane. RFC 0012 rows 1, 2, 5 and 6 stand. RFC 0012 stays untouched until this RFC is accepted; then its key-to-path mapping and rows 3 and 4 are marked superseded.
+- id: 17
+  grade: LOCKED
+  text: |-
+    Keys never become paths: an object is named by the SHA-256 of its key, `<root>/<bucket>/objects/<hh>/<digest>.json` for its record and `<digest>.<blob id>` for its blobs, and its key is a field of the record. Replaces RFC 0012's direct key-to-path mapping, which aliases, collides on case-insensitive filesystems and cannot hold both `a` and `a/b`. Locked because the layout is an on-disk format: changing it means migrating every store.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    The record is the commit point. Blobs are immutable and uniquely named; blob and record each land by temp file, `fsync`, rename, then a directory `fsync`; the old blob is unlinked after. A crash leaves an orphan, never a torn object. A writer holds its blob's `flock` until its record commits, and the startup sweep reaps a file only once it takes that lock without waiting and finds no record naming it, so it never reaps a live writer's blob in any process. Record replace and the old blob's unlink run under the object's exclusive lock; a reader reads the record and opens its blob under the shared lock. Tag updates rewrite only the record.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Conditional writes and overwrites serialize per object on `fcntl.flock`; POSIX only, refused at wiring elsewhere. Writers outside forze void the guarantee (RFC 0012 row 5).
+- id: 20
+  grade: ASSUMED
+  text: |-
+    The kernel implements the multipart primitives, because the shared adapter streams writes through them. Presigning and upload sessions are refused by refusing to resolve a `direct_transfer=True` spec. Replaces RFC 0012 row 3, whose `StorageCapabilities` does not exist.
+- id: 21
+  grade: ASSUMED
+  text: |-
+    Listing reads every record under the bucket, filters by plain string prefix, sorts by key and slices: one read per object per call, accepted for local mode. A missing bucket directory raises `configuration` (the class every shipped backend uses), a `head` in it `not_found`, and an emptied one lists empty, as the battery's container probes expect.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    Bucket names, static or resolved, are checked against S3's bucket rules before touching the filesystem; the root is absolute, existing and writable, checked at startup without network.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    `encrypt=True` composes unchanged; the localfs config has no SSE field; the highest tenancy tier is `namespace`. ETag is the quoted SHA-256 of the stored bytes.
+- id: 24
+  grade: LOCKED
+  text: |-
+    An operator-run app's local mode meets RFC 0012's trigger, so P3 is scheduled after P2. Settled by the maintainer, 2026-12-03.
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **`core.storage.credentials_unavailable` means no usable credentials**: the provider returned `None` or a set already expired, or a lease's set ran out before a presign. It does not by itself mean setup is missing, so a setup screen asks the app whether credentials were ever entered. Amends row 6. Accepted by the maintainer on 2026-12-05. (D-578)

@@ -1,0 +1,22 @@
+# telltale: the log of spec 0098 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 98
+phase: 0
+entries:
+- n: 1
+  decision: 5
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:27:38Z"
+  attempt: 1
+  claim: |-
+    No caller checks the crypto policy on issue (CryptoPolicy.require and permits(issue) are never called), and the wired AEAD's own suites always open whatever the policy says; wiring only warns when the policy's read set leaves them out. 0104 rows 28-29 accept this for 0104 P1, against 0104 row 2, not this row
+  evidence: src/forze/application/contracts/crypto/cipher.py:91
+  action: halted
+  proposal: |-
+    Policy applies on issue and on acceptance, across every ingress, storage and egress path, from 0104 P2; until then the wired AEAD's own suites are issued and opened whatever the policy says (0104 rows 28-29). Read-old/write-new is a migration mode, never a permanent fallback. Nothing retries with a weaker algorithm after a verification or authentication failure. An unknown format is not plaintext
+- n: 2
+  at: "2026-12-13T19:27:39Z"
+  audit: "6 LOCKED rows: 5 hold, 0 not built, 0 superseded, 1 contradict (p0#1)"

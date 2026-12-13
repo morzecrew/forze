@@ -1,0 +1,47 @@
+# telltale: the log of spec 0077 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 77
+phase: 0
+entries:
+- n: 1
+  decision: 6
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:24:06Z"
+  attempt: 1
+  claim: |-
+    With no tenancy resolver, or one that finds no binding, a --tenant equal to the credential's own issuer tenant is bound after a match against the credential only; the resolver never validates it (the as-built departure in design 5.8)
+  evidence: src/forze/application/execution/ingress/authn.py:128
+  action: halted
+  proposal: |-
+    --tenant is a requested tenant validated by the resolver, or matched against the credential's own tenant when no resolver binds one; never trusted raw, and refused wherever there is nothing to validate it against
+- n: 2
+  decision: 10
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:24:06Z"
+  attempt: 1
+  claim: |-
+    commit_started is a per-task ContextVar; a hedged command's attempts run on child tasks (ensure_future), so a commit in the winning attempt marks only the child and a cancel after it reads False in the CLI and reports interrupted (exit 130 or 143), not commit_ambiguous
+  evidence: src/forze_cli/ops/call.py:665
+  action: halted
+  proposal: |-
+    An interrupted call is never reported as safe when its commit may have landed, including a commit made by a hedged attempt on a child task. The first signal waits up to --grace; a cancel after the commit point reports commit_ambiguous
+- n: 3
+  decision: 29
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:24:06Z"
+  attempt: 1
+  claim: |-
+    The top-level boundary reads the per-task commit_started flag, so a commit made by a hedged attempt on a child task is never recorded there (no warning log, no span event) when a cancel follows
+  evidence: src/forze/application/execution/operations/run/invoke.py:253
+  action: halted
+  proposal: |-
+    A cancel after the commit point is converted to commit_ambiguous only by a boundary that owns its process and result channel (the CLI) or its journal (the saga executors). Every other boundary records it at the top-level operation boundary, including a commit made on a hedged attempt's child task, with a warning log and a span event, and re-raises the cancel. (D-095)
+- n: 4
+  at: "2026-12-13T19:24:16Z"
+  audit: |-
+    10 LOCKED rows: 7 hold, 0 not built, 0 superseded, 3 contradict (p0#1, p0#2, p0#3)

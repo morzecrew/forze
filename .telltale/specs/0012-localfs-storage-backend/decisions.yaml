@@ -1,0 +1,30 @@
+# telltale: the graded decision rows of spec 0012. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 12
+decisions:
+- id: 1
+  text: |-
+    Implement `ObjectStorageClientPort` (kernel seam), reusing the shared adapter wholesale — never the query/command ports directly
+  state: locked
+- id: 2
+  text: "Object semantics only: no path egress, no hardlinks, no directory API"
+  state: locked
+- id: 3
+  text: |-
+    Presign + multipart fail closed via capabilities; first deliberately-partial storage backend
+  state: locked
+- id: 4
+  text: Metadata in a shadow tree, not xattrs, not inline sidecars
+  state: locked
+- id: 5
+  text: |-
+    Atomicity = same-fs temp+rename; conditionals = flock over the sidecar; non-forze writers void the warranty (documented)
+  state: proposed
+- id: 6
+  text: Battery seat + MinIO differential are non-negotiable gates for shipping
+  state: locked
+- id: 7
+  text: "Demand-gated; the RFC exists to pin semantics, not to schedule work"
+  state: locked

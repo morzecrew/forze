@@ -10,11 +10,17 @@ from typing import Any
 
 import pytest
 
-from forze.application.contracts.crypto import FieldEncryption, KeyRef, StaticKeyDirectory
+from forze.application.contracts.crypto import (
+    PLAINTEXT_REJECTED_CODE,
+    FieldEncryption,
+    KeyRef,
+    StaticKeyDirectory,
+)
 from forze.application.contracts.document import DocumentSpec, DocumentWriteTypes
 from forze.application.contracts.storage.value_objects import UploadedObject
 from forze.application.execution import CryptoDepsModule, Deps
 from forze.application.integrations.crypto import (
+    UnreadableItem,
     reencrypt_documents,
     verify_documents,
     verify_objects,
@@ -101,11 +107,16 @@ class TestEachCheckAlone:
         assert report.failures == ("unreadable",)
         assert report.unreadable_items[0].code == "core.crypto.aead_auth_failed"
 
-    async def test_one_plaintext_value_fails(self) -> None:
+    async def test_one_plaintext_value_fails_and_is_listed_by_id_and_code(self) -> None:
         state, people = await _migrated()
         _first(state)["secret"] = "legacy plaintext"
 
-        assert (await verify_documents(people, suites={WHOLE}, key=NEW)).failures == ("plaintext",)
+        report = await verify_documents(people, suites={WHOLE}, key=NEW)
+
+        assert report.failures == ("plaintext",)
+        assert report.plaintext_items == (
+            UnreadableItem(id=str(min(_rows(state))), code=PLAINTEXT_REJECTED_CODE),
+        )
 
     async def test_one_value_under_the_old_key_fails(self) -> None:
         state, people = await _migrated()
@@ -269,6 +280,9 @@ class TestSearchableFields:
         report = await verify_documents(query, suites={WHOLE}, key=key)
 
         assert (report.failures, report.plaintext) == (("plaintext",), 1)
+        assert report.plaintext_items == (
+            UnreadableItem(id=str(min(rows)), code=PLAINTEXT_REJECTED_CODE),
+        )
 
 
 class TestRetirement:

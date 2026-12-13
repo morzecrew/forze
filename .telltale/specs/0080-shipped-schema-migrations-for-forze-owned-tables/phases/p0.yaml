@@ -1,0 +1,47 @@
+# telltale: the log of spec 0080 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 80
+phase: 0
+entries:
+- n: 1
+  decision: 1
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:21:47Z"
+  attempt: 1
+  claim: |-
+    The Postgres delivery-retention lifecycle step creates, attaches, detaches and drops partitions of the owned delivery log at runtime (CREATE TABLE LIKE, ATTACH PARTITION, DETACH PARTITION, DROP TABLE), starting from the lifecycle at startup
+  evidence: src/forze_postgres/execution/lifecycle/delivery_retention.py:499
+  action: halted
+  proposal: |-
+    Forze never executes shape DDL against an owned table: not at startup, not from the CLI, and not during tenant provisioning; the one exception is the delivery-retention step, which rolls the delivery log's time partitions (create, attach, detach, drop) and never changes a table's columns, indexes or constraints
+- n: 2
+  decision: 2
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:21:47Z"
+  attempt: 1
+  claim: |-
+    The Postgres counter adapter still reads and seeds from the pre-route legacy row (LEFT JOIN on suffix = legacy in the read, and the same seed in the upsert), documented as backward-compat only: a dual read the row says forze no longer ships
+  evidence: src/forze_postgres/adapters/counter.py:303
+  action: halted
+  proposal: |-
+    Forze ships no runtime migration code: no dual reads, no transition shims, no DDL it runs, except the counter's pre-route legacy-row seed, kept until a release notes its removal
+- n: 3
+  decision: 16
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:21:47Z"
+  attempt: 1
+  claim: |-
+    The bookkeeping diff prints partition and trigger names read from the catalog unquoted inside its -- comment text (CR and LF stripped, so not an injection); diff.py and render.py quote theirs
+  evidence: src/forze_postgres/kernel/catalog/owned/bookkeeping_diff.py:354
+  action: halted
+  proposal: |-
+    Nothing read from the catalog reaches the printed SQL raw. Every identifier (schema, table, index, column, type, partition, trigger) is quoted with quote_ident semantics, in statements and in comment text, and comment text has CR and LF stripped
+- n: 4
+  at: "2026-12-13T19:21:58Z"
+  audit: |-
+    4 LOCKED rows: 1 hold, 0 not built, 0 superseded, 3 contradict (p0#1, p0#2, p0#3)
