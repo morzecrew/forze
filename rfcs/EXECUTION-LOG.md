@@ -23541,3 +23541,26 @@ exempt ones included). Row 8 stays `OPEN`; P4 does not answer it.
 ## Close-out: drift total
 
 **Drift count: 0.** Six entries, D-1900 to D-1905: one `discovery` (D-1901) and five `spec-gap`.
+
+## D-1906 — HSTS rides a WebSocket upgrade too, as the docs promised
+
+- **Touches:** row 17 (`ASSUMED`): "HSTS is sent only under `Direct`"; §5.7 "HSTS". Neither says
+  whether a WebSocket upgrade is a response that carries it. The class docstring, `Direct`'s
+  field docstring and the FastAPI page say "every response to a TLS request".
+- **Found:** in review of #1163. The guard wrapped `send` for HTTP scopes only, so the `101` that
+  accepts a `wss` upgrade carried no `Strict-Transport-Security` under `Direct(hsts_max_age=...)`.
+- **Built:** the guard wraps `send` for every TLS scope. `_with_headers` (`edge.py`) now also adds
+  its headers to `websocket.accept` and to `websocket.http.response.start` (an app's denial of
+  the upgrade). The edge guard wraps HTTP scopes only, so nothing changes there. uvicorn's three
+  WebSocket protocols send the accept's `headers` on the handshake response.
+- **Evidence:** `test_inbound_transport_guard.py::TestHsts::test_direct_sends_it_on_a_tls_upgrade`
+  fails on af08987b2.
+- **Class:** `drift`: the docstring states every response to a TLS request, and the build
+  stopped at HTTP.
+- **Action:** decided (corrects this unit's build; row 17 stands).
+- **Proposed row:** "Under `Direct(hsts_max_age=...)`, `Strict-Transport-Security` rides every
+  response to a TLS request: an HTTP response, the accept of a WebSocket upgrade, and an app's
+  denial of one."
+
+**Drift count: 1.** Seven entries, D-1900 to D-1906: one `discovery` (D-1901), five `spec-gap`
+and one `drift` (D-1906).

@@ -316,6 +316,14 @@ class TestHsts:
 
         assert response.headers["strict-transport-security"] == "max-age=31536000"
 
+    def test_direct_sends_it_on_a_tls_upgrade(self) -> None:
+        app = _app(termination=Direct(hsts_max_age=60))
+
+        with _client(app).websocket_connect("wss://testserver/ws") as websocket:
+            headers = websocket.extra_headers or []  # pyright: ignore[reportUnknownMemberType]
+
+            assert (b"strict-transport-security", b"max-age=60") in headers
+
     def test_a_routes_own_value_is_kept(self) -> None:
         response = _client(_app(termination=Direct(hsts_max_age=60))).get("/own-hsts")
 

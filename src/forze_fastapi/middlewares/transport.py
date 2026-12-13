@@ -256,7 +256,7 @@ class InboundTransportGuard:
 
         tls = self.termination.arrived_over_tls(scope)
 
-        if tls and self._hsts and scope["type"] == "http":
+        if tls and self._hsts:
             send = _with_headers(send, self._hsts)
 
         if not tls and self._plaintext_refused():
