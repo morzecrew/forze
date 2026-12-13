@@ -288,10 +288,10 @@ def _environments(value: Iterable[str]) -> frozenset[str]:
     names = frozenset(value)
 
     for name in names:
-        if not name or name != name.strip():
+        if not isinstance(name, str) or not name or name != name.strip():
             raise exc.configuration(
-                f"ProductionPosture.non_production names {name!r}: a name must be non-blank and "
-                "unpadded. An unset or empty environment is always production, and an "
+                f"ProductionPosture.non_production names {name!r}: a name must be a non-blank, "
+                "unpadded string. An unset or empty environment is always production, and an "
                 "environment is compared with its whitespace stripped, so a padded name would "
                 "never match.",
                 code="production_posture_declaration",
