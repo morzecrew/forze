@@ -122,3 +122,12 @@ decisions:
   grade: ASSUMED
   text: |-
     A read-only root marks no commit point only when its manager implements `ReadOnlyAware` and answers exactly `True` for the transaction it actually opened, no nested scope on another route finished its body, no after-commit callback is queued, and, on Postgres, no `detached()` statement, autocommit statement, `bound_connection()` or other write-capable root ran beside it. Every other root marks one. A manager may answer `True` only if its own store refuses every write to that transaction on every path. (D-097)
+declined:
+- from: p0#2
+  at: "2026-12-13T21:31:01Z"
+  why: |-
+    The row stands: the commit point is a mark shared with every task spawned under the call, so a commit on a hedged attempt makes a cancel report commit_ambiguous
+- from: p0#3
+  at: "2026-12-13T21:31:01Z"
+  why: |-
+    The row stands: a commit on a hedged attempt's task now reaches the top-level boundary, which records it with a warning log and a span event

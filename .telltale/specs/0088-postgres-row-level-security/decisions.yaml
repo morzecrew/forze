@@ -92,3 +92,12 @@ decisions:
   grade: ASSUMED
   text: |-
     **An RLS route refuses any document cache** at wiring, code `postgres_rls_cache_refused`: cache keys are row ids, not the tenant or the principal, so a cached row would reach a caller no policy has checked. Follows from row 2. Accepted by the maintainer on 2026-12-03. (D-452)
+declined:
+- from: p0#1
+  at: "2026-12-13T21:31:01Z"
+  why: |-
+    The row stands: hold() now runs its lock statements under the route's settings, like every other path
+- from: p0#2
+  at: "2026-12-13T21:31:01Z"
+  why: |-
+    The row stands: hold() and kill() now resolve the route's values, refusing a missing one, before their first statement

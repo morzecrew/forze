@@ -204,3 +204,8 @@ decisions:
   grade: ASSUMED
   text: |-
     A column narrower than declared refuses startup when it changes a value the adapter writes without an error, and only warns when it refuses one with an error. So the step refuses a `name` column where forze declares text, which cuts a value past 63 bytes, ciphertext included, and makes two keys sharing a prefix one row; a `char(n)`, which pads a value and ignores its trailing spaces, so a key reads back changed; a time column with fewer fractional digits than declared, which rounds every write (`timestamptz(0)` read as in sync on Postgres until this row); and a `numeric` with a smaller scale, or one where forze declares none. A `varchar(n)`, or a `numeric` with fewer integer digits only, still warns. The diff's finding codes carry the same split. Narrows row 49; accepted by the maintainer on 2026-11-29. (see EXECUTION-LOG.md, D-395)
+declined:
+- from: p0#3
+  at: "2026-12-13T21:31:01Z"
+  why: |-
+    The row stands: the bookkeeping diff now quotes every partition and trigger name it prints
