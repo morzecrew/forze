@@ -194,6 +194,18 @@ class TestWhereItIsAdmitted:
         await client.close()
         assert session.closed
 
+    async def test_the_session_runs_on_the_context_the_guard_admitted(
+        self, storage: MagicMock
+    ) -> None:
+        guard = _mock_guard(TransportPolicy(min_tls=TlsFloor.TLS1_3))
+        client = GCSClient()
+        await client.initialize("p", transport_guard=guard)
+        admitted = guard.admit.call_args.kwargs["context"]
+
+        assert isinstance(admitted, ssl.SSLContext)
+        assert storage.call_args.kwargs["session"].connector._ssl is admitted
+        await client.close()
+
     async def test_a_cancelled_storage_close_still_closes_the_session(
         self, storage: MagicMock
     ) -> None:
