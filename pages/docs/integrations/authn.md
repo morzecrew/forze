@@ -1672,6 +1672,12 @@ signature = CryptoRequirement(
 Under it an ES256 signer passes with `legacy_until` until the date, then fails with
 `legacy_expired`.
 
+**The passkey records cover the algorithms a new passkey may use.** A passkey keeps the one it
+was registered with, so a passkey on an algorithm since removed from `WebAuthnConfig.algorithms`
+still logs in, and no record reports it. A passing `signature` finding speaks for every passkey
+only once none is left on a removed algorithm; the listing reports each passkey's `alg`
+([passkeys](#passkeys)).
+
 **A crypto policy's `suites` must permit the access token's.** With a policy registered, the
 registry refuses to freeze with `configuration` (`core.crypto.policy_denied`) when its `suites`
 do not permit the issuing signer's suite for `issue` and `verify`, or a verifier's for `verify`.

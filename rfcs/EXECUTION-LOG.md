@@ -23609,3 +23609,31 @@ D-1757, D-1759) and two `discovery` (D-1752, D-1758).
 
 **Drift count: 0.** Eleven entries, D-1750 to D-1760: eight `spec-gap` and three `discovery`
 (D-1752, D-1758, D-1760).
+
+## D-1761 — A passkey on an algorithm removed from the list still logs in, and no record shows it
+
+- **Touches:** §5.6's table (`authn.webauthn.<rp_id>`, "one per configured algorithm") and
+  "Configured, not negotiated"; row 17 (`ASSUMED`: "per passkey algorithm set", "the evidence
+  records configuration"); row 10 (`ASSUMED`: the per-credential `alg`; migration is enrolment,
+  then revocation); §5.8; D-1756.
+- **Found:** a review of the branch. Only registration reads `WebAuthnConfig.algorithms`
+  (`adapters/webauthn.py:686`); a login verifies with the stored key and its stored `alg`
+  (`_check_signature`, `:897-915`). An ES256 passkey registered under the defaults still logs in
+  through an adapter whose `algorithms` is `(-8,)`, while `webauthn_crypto_evidence` of that
+  configuration reports `cose/eddsa` alone (probed with `tests/support/webauthn_conformance`'s
+  `register` and `login`). So a list of ML-DSA ids alone passes `PQ_STANDARD`'s `signature`
+  requirement while classical passkeys still log in.
+- **Built:** nothing in code. Evidence is read from configuration without I/O
+  (`CryptoEvidenceSource`), so it cannot see the stored passkeys. `authn.md`'s crypto evidence
+  section now says the passkey records cover the algorithms a new passkey may use, that a passkey
+  on a removed algorithm still logs in unreported, and that the listing's `alg` finds them.
+- **Class:** `spec-gap`: §5.6 gives one record per configured algorithm and §5.8 says the list
+  governs new passkeys; together they leave stored passkeys outside every record.
+- **Proposed row:** none from this unit. The maintainers choose between keeping it as documented;
+  refusing at login a passkey whose algorithm is no longer listed, which changes what
+  `algorithms` means and locks out every user not yet enrolled on a listed one; and a limitation
+  on the passkey records, which is RFC 0100 row 37's to add and caps every such finding at
+  `unknown`.
+
+**Drift count: 0.** Twelve entries, D-1750 to D-1761: nine `spec-gap` and three `discovery`
+(D-1752, D-1758, D-1760).
