@@ -9,6 +9,8 @@ import pytest
 
 pytest.importorskip("hvac")
 
+import certifi
+
 from forze.application.contracts.transport import (
     CHAIN_OFF,
     HOSTNAME_OFF,
@@ -19,13 +21,16 @@ from forze.application.contracts.transport import (
     TransportGuard,
     TransportPolicy,
 )
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_vault.kernel import transport
 from forze_vault.kernel.client import VaultClient, VaultConfig
 from forze_vault.kernel.client import client as client_module
 from tests.support.tls_peer import TlsPeer, make_pki
 
 # ----------------------- #
+
+_CA = certifi.where()
+"""A CA bundle that loads, which the policy's CA file must be once it fills ``verify``."""
 
 
 @pytest.fixture(autouse=True)
@@ -115,13 +120,13 @@ async def test_a_later_guard_judges_an_open_client_s_leg(monkeypatch: pytest.Mon
 @pytest.mark.parametrize(
     ("url", "verify", "ca_file", "env", "expected"),
     [
-        ("https://vault.example", True, "/ca.pem", {}, "/ca.pem"),
+        ("https://vault.example", True, _CA, {}, _CA),
         ("https://vault.example", "/own.pem", "/ca.pem", {}, "/own.pem"),
         ("https://vault.example", False, "/ca.pem", {}, False),
         ("https://vault.example", True, None, {}, True),
         ("https://vault.example", True, "/ca.pem", {"REQUESTS_CA_BUNDLE": "/env.pem"}, True),
         ("https://vault.example", True, "/ca.pem", {"CURL_CA_BUNDLE": "/env.pem"}, True),
-        ("https://127.0.0.1:8200", True, "/ca.pem", {"REQUESTS_CA_BUNDLE": "/env.pem"}, "/ca.pem"),
+        ("https://127.0.0.1:8200", True, _CA, {"REQUESTS_CA_BUNDLE": "/env.pem"}, _CA),
     ],
     ids=["filled", "own-bundle", "off", "no-request", "requests-variable", "curl-variable", "loopback-ignores-variables"],
 )
@@ -140,6 +145,17 @@ def test_a_policy_ca_fills_only_a_verify_left_true(
         monkeypatch.setenv(name, value)
 
     assert transport.verify_for(url, verify, TransportPolicy(ca_file=ca_file)) == expected
+
+
+async def test_a_policy_ca_file_that_does_not_load_is_a_configuration_error(tmp_path: Path) -> None:
+    guard = TransportGuard(policy=TransportPolicy(ca_file=str(tmp_path / "missing.pem")))
+    config = VaultConfig(url="https://127.0.0.1:1", token="t-31", renew_token=False)
+    client = VaultClient(config=config)
+
+    with pytest.raises(CoreException) as caught:
+        await client.initialize(transport_guard=guard)
+
+    assert caught.value.kind is ExceptionKind.CONFIGURATION
 
 
 async def test_the_policy_ca_verifies_a_real_peer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -248,16 +248,27 @@ class TransportPolicy:
             then offers those groups only, and TLS 1.3 only. ``None`` keeps the default groups.
         :returns: The context.
         :raises CoreException: ``configuration`` for a suite id outside the hybrid groups, or
-            where this runtime cannot restrict groups (see :func:`kex_capable`).
+            where this runtime cannot restrict groups (see :func:`kex_capable`); or when
+            :attr:`ca_file` cannot be loaded as a PEM CA certificate file.
         """
 
         names = openssl_groups(groups) if groups is not None else None
 
-        context = (
-            ssl.create_default_context(cafile=self.ca_file)
-            if self.ca_file is not None
-            else driver_default()
-        )
+        if self.ca_file is None:
+            context = driver_default()
+
+        else:
+            try:
+                context = ssl.create_default_context(cafile=self.ca_file)
+
+            # ssl.SSLError is an OSError; a NUL in the path is a ValueError.
+            except (OSError, ValueError) as error:
+                raise exc.configuration(
+                    "TransportPolicy.ca_file cannot be loaded as a PEM CA certificate file.",
+                    code=_DECLARATION_CODE,
+                    details={"ca_file": self.ca_file, "error": str(error)},
+                ) from error
+
         context.verify_mode = ssl.CERT_REQUIRED
         context.check_hostname = True
         floor = _FLOOR_VERSION[self.min_tls]

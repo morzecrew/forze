@@ -20,6 +20,7 @@ import attrs
 
 from forze.application._logger import logger
 from forze.base.crypto import CryptoPurpose, SuiteId
+from forze.base.exceptions import CoreException
 from forze.base.primitives import monotonic, utcnow
 
 # The submodule, not the package: the package reaches back here through tenancy.
@@ -421,7 +422,7 @@ class TransportEvidence:
 
             # A CA file that cannot be read settles nothing until renewal builds it again; the
             # leg's own client reports it.
-            except (OSError, ssl.SSLError):
+            except (OSError, ssl.SSLError, CoreException):
                 self._unsettle(target, source)
                 return
 

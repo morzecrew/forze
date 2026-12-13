@@ -24,7 +24,7 @@ from forze.application.contracts.transport import (
     TransportGuard,
     TransportPolicy,
 )
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_gcs.execution.lifecycle import gcs_lifecycle_step
 from forze_gcs.kernel import transport
 from forze_gcs.kernel.client import GCSClient, RoutedGCSClient
@@ -219,13 +219,14 @@ class TestWhereItIsAdmitted:
         guard = TransportGuard(policy=TransportPolicy(ca_file=str(tmp_path / "missing.pem")))
         client = GCSClient()
 
-        with pytest.raises(FileNotFoundError):
+        with pytest.raises(CoreException) as caught:
             await client.initialize(
                 "p", service_file=str(key_file), service_file_owned=True, transport_guard=guard
             )
 
         await client.close()
 
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
         storage.assert_not_called()
         assert key_file.exists()
 
