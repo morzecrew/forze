@@ -85,9 +85,11 @@ Writes always seal under the wired AEAD, so the bytes a keyring writes do not de
 policy. `parse_envelope` returns a `ParsedEnvelope` that names the suite, for code that reads
 envelopes itself.
 
-An AEAD of your own, whose name the table does not know, keeps opening only values that carry
-its own name, and a keyring or `EnvelopeCipher` built over it logs a warning: a later release
-refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead` instead.
+An AEAD of your own, whose name the table does not know, is refused. Building a keyring or an
+`EnvelopeCipher` over it, or calling a `CryptoDepsModule` wired with it, raises `configuration`
+(`core.crypto.aead_uncatalogued`). Wire `AesGcmAead` or `ChaCha20Poly1305Aead` instead, or
+propose the construction upstream. No reader opens the values such an AEAD sealed, so re-seal
+them under a framework AEAD before you upgrade.
 
 ## Wiring the keyring
 

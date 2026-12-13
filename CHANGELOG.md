@@ -138,6 +138,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory, with `forze_identity.spec_contributions()` for identity routes (`second_factors=True` or `webauthn=True` for second-factor or passkey ones).
 
+- **An `Aead` outside the suite catalogue is refused.** **Breaking:** building a `Keyring` or `EnvelopeCipher` over one, or wiring a `CryptoDepsModule` with one, raises `configuration` (`core.crypto.aead_uncatalogued`) instead of warning. Re-seal its values under `AesGcmAead` or `ChaCha20Poly1305Aead` before upgrading.
+
 ### Deprecated
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.
