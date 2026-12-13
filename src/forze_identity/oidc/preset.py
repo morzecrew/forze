@@ -18,6 +18,7 @@ from forze.application.contracts.transport import (
 from forze.application.execution import ExecutionContext
 from forze.base.crypto import SUITE_CATALOGUE
 from forze.base.exceptions import exc
+from forze.base.primitives import str_tuple
 from forze.base.validators import require_bool_flags
 
 from .claims import OidcClaimMapper
@@ -52,8 +53,9 @@ class OidcIdpPreset:
     audience: str | Sequence[str]
     """Required ``aud`` value(s) — typically your OAuth client id."""
 
-    algorithms: Sequence[str] = attrs.field(factory=lambda: ("RS256",))
-    """Allowed JWS algorithms."""
+    algorithms: Sequence[str] = attrs.field(factory=lambda: ("RS256",), converter=str_tuple)
+    """Allowed JWS algorithms, copied when the preset is built, so the verifiers and the crypto
+    evidence read one list."""
 
     tenant_claim: str | None = attrs.field(default=None)
     """Optional claim mapped to ``issuer_tenant_hint``."""

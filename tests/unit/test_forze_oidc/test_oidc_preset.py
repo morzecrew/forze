@@ -244,6 +244,21 @@ class TestCryptoEvidence:
             (CryptoPurpose.MAC, None, "jws/hs256", frozenset({"unobservable"})),
         ]
 
+    def test_a_list_changed_after_the_preset_is_built_changes_neither_records_nor_verifier(
+        self,
+    ) -> None:
+        algorithms = ["RS256", "ES256"]
+        factory = ConfigurableOidcIdpVerifier(preset=_preset(algorithms=algorithms))
+        algorithms.remove("ES256")
+        verifier = factory(MagicMock(), _spec())
+
+        assert isinstance(verifier, OidcTokenVerifier)
+        assert tuple(verifier.algorithms) == ("RS256", "ES256")
+        assert [r.parameters["algorithm"] for r in factory.crypto_evidence()] == [
+            "jws/rs256",
+            "jws/es256",
+        ]
+
     def test_the_authn_module_reports_its_records_in_place_of_a_presence_record(self) -> None:
         module = AuthnDepsModule(
             kernel=AuthnKernelConfig(),
