@@ -101,8 +101,23 @@ class TestTheLeg:
                 (None, "tcp", None, None, None, None, None, False),
                 (UNDETERMINED,),
             ),
+            (
+                "temporal.example:99999",
+                False,
+                ("temporal.example", "tcp", False, None, None, None, None, False),
+                (PLAINTEXT,),
+            ),
         ],
-        ids=["plaintext", "tls", "tls-config", "no-port", "loopback", "ipv6", "scheme"],
+        ids=[
+            "plaintext",
+            "tls",
+            "tls-config",
+            "no-port",
+            "loopback",
+            "ipv6",
+            "scheme",
+            "port-out-of-range",
+        ],
     )
     def test_facts_and_findings(
         self, host: str, tls: bool | TLSConfig, facts: tuple[Any, ...], rules: tuple[str, ...]
