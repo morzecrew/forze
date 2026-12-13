@@ -467,6 +467,30 @@ class TestHandingOverStandardInput:
             finally:
                 await engine.aclose()
 
+    async def test_a_tls_daemon_that_hangs_up_mid_answer_fails_the_attach(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A TCP close with no close_notify before it is a truncated session, not the end of
+        # the daemon's answer, so it fails the attach rather than reading as an empty reply.
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.transport.abort()
+
+        server = await asyncio.start_server(
+            serve, "127.0.0.1", 0, ssl=self._trusted_tls(tmp_path, monkeypatch)
+        )
+        port = server.sockets[0].getsockname()[1]
+
+        async with server:
+            engine = ContainerEngine(f"https://localhost:{port}", timeout=5.0)
+
+            try:
+                with pytest.raises(ssl.SSLEOFError):
+                    await engine.attach_stdin("abc123", b"payload\n")
+
+            finally:
+                await engine.aclose()
+
     @pytest.mark.parametrize(
         ("docker_host", "host", "port"),
         [("https://dockerd:2376", "dockerd", 2376), ("https://dockerd", "dockerd", 443)],
