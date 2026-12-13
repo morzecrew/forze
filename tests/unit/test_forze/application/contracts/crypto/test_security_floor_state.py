@@ -333,6 +333,40 @@ class TestGrantExpiryInARunningProcess:
 
         assert (state.revision, ring.revoked) == (1, 1)
 
+    def test_an_expired_epoch_grant_revokes_as_a_raise_does(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ring = _Ring()
+        state = SecurityFloorState(policy_epoch=2)
+        state.attach(ring)
+        state.apply(_record(3, grants=(_grant(admit_epoch=2),)), now=utcnow())
+
+        advance_floor_clock(monkeypatch, timedelta(hours=2))
+
+        with pytest.raises(CoreException):
+            state.admit("issue", _GCM)
+
+        assert (state.revision, ring.revoked) == (1, 1)
+
+    @pytest.mark.parametrize(
+        "grant",
+        [{"admit_epoch": 2}, {"readmit": {"issue": [_GCM]}}],
+        ids=["epoch", "readmit"],
+    )
+    def test_a_refresh_read_that_finds_a_grant_expired_revokes(
+        self, monkeypatch: pytest.MonkeyPatch, grant: dict[str, Any]
+    ) -> None:
+        ring = _Ring()
+        state = SecurityFloorState(policy_epoch=2 if "admit_epoch" in grant else 3)
+        state.attach(ring)
+        record = _record(3, withdrawn={"issue": [_GCM]}, grants=(_grant(**grant),))
+        state.apply(record, now=utcnow())
+
+        advance_floor_clock(monkeypatch, timedelta(hours=2))
+        state.observe(record, now=utcnow() + timedelta(hours=2))
+
+        assert (state.revision, ring.revoked) == (1, 1)
+
     def test_off_the_loop_an_expired_grant_is_judged_as_held_and_revokes_nothing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

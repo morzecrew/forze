@@ -23650,3 +23650,32 @@ and D-1714 `discovery`; the rest `spec-gap`.
 
 **Drift count: 4.** Seventeen entries, D-1700 to D-1716: D-1702, D-1705, D-1706 and D-1716
 `drift`; D-1700 and D-1714 `discovery`; the rest `spec-gap`.
+
+## D-1717 — A grant's end revokes as a raise does, whichever read finds it
+
+- **Touches:** row 7 (`ASSUMED`): "A running process enforces that expiry at its next crypto
+  operation"; row 11 (`ASSUMED`): `revoke()` "for every raise and every new withdrawal", and the
+  revision that rises on each; D-1703 ("a grant expiring mid-batch is dropped, and the keyrings
+  revoked, by the next operation on the event loop").
+- **Found:** in review of #1166. `_expire` revoked only when the denied pairs grew, so the end of
+  a readmit grant revoked and the end of an epoch grant did not: the process went below the floor
+  with its keyrings unrevoked, and a stream sealed or opened under the grant went on past it.
+  A refresh read that found a grant ended revoked nothing either; with no grant left, no later
+  operation looked again.
+- **Built:** `_recompute` reports whether a grant's end left the floor stricter, below it again
+  or a pair denied again. `_expire` and `observe` then raise the revision and revoke every
+  keyring, as a raise does. A grant that ends while the floor is read off the loop is still
+  judged as held there (D-1703).
+- **Evidence:** `test_security_floor_state.py::TestGrantExpiryInARunningProcess::
+  test_an_expired_epoch_grant_revokes_as_a_raise_does` and
+  `::test_a_refresh_read_that_finds_a_grant_expired_revokes` (epoch and readmit) fail on
+  9f79da785.
+- **Class:** `drift`: D-1703 states the keyrings are revoked when a grant expires, and the build
+  did so for a readmit grant met by an operation only.
+- **Action:** decided (corrects D-1703's build).
+- **Proposed row:** amend row 11: "... `Keyring.revoke()` on every keyring for every raise, every
+  new withdrawal, and every grant whose end leaves the floor stricter, whether an operation or a
+  refresh read finds it ended; the floor revision rises on each."
+
+**Drift count: 5.** Eighteen entries, D-1700 to D-1717: D-1702, D-1705, D-1706, D-1716 and
+D-1717 `drift`; D-1700 and D-1714 `discovery`; the rest `spec-gap`.

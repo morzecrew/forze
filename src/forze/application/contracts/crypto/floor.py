@@ -350,8 +350,9 @@ class SecurityFloorState:
     """What is known of the persisted witness."""
 
     revision: int = attrs.field(init=False, default=0)
-    """Rises by one on every observed raise of the epoch and every new withdrawal. Realtime
-    connections compare the one they were admitted under."""
+    """Rises by one on every observed raise of the epoch, every new withdrawal, and every grant
+    whose end leaves the floor stricter. Realtime connections compare the one they were
+    admitted under."""
 
     restricting: bool = attrs.field(init=False, default=False)
     """Whether :meth:`admit` can refuse anything: the fast path of every cipher reads this
@@ -428,8 +429,8 @@ class SecurityFloorState:
         """Take a refresh read of the ``security_epoch`` record, ratcheting.
 
         A missing record, a lower epoch and a smaller withdrawal set are ignored and logged
-        once each. A raise or a new withdrawal raises :attr:`revision` and revokes every
-        attached keyring. A policy left below the floor sets :attr:`below`; nothing raises.
+        once each. A raise, a new withdrawal or a grant's end that leaves the floor stricter
+        raises :attr:`revision` and revokes every attached keyring. A policy left below the floor sets :attr:`below`; nothing raises.
 
         :returns: Whether the floor tightened.
         """
@@ -441,7 +442,10 @@ class SecurityFloorState:
                         "missing", "The security floor record is gone; the floor is kept"
                     )
 
-                self._recompute(now)
+                if self._recompute(now):
+                    self._tighten()
+                    return True
+
                 return False
 
             self.status = "persisted"
@@ -463,7 +467,7 @@ class SecurityFloorState:
                 self._log_once("shrunk", "A security floor read lost withdrawals; kept as held")
 
             self.grants = tuple(record.grants)
-            self._recompute(now)
+            tightened = self._recompute(now) or tightened
 
             if tightened:
                 self._tighten()
@@ -526,15 +530,16 @@ class SecurityFloorState:
 
     def _expire(self) -> None:
         with self._lock:
-            denied = self._denied
-            self._recompute(utcnow())
-
-            if self._denied - denied:
+            if self._recompute(utcnow()):
                 self._tighten()
 
     # ....................... #
 
-    def _recompute(self, now: datetime) -> None:
+    def _recompute(self, now: datetime) -> bool:
+        """Judge the floor against the grants live at *now*; whether a grant's end left it
+        stricter: below the floor again, or a pair denied again."""
+
+        denied, below = self._denied, self.below
         live = tuple(g for g in self.grants if g.live(now, self.max_grant))
         under = self.policy_epoch < self.epoch
         admitting = [g for g in live if under and g.admit_epoch == self.policy_epoch]
@@ -550,6 +555,8 @@ class SecurityFloorState:
             else None
         )
         self.restricting = self.below or bool(self._denied) or self._deadline is not None
+
+        return (self.below and not below) or bool(self._denied - denied)
 
     # ....................... #
 
