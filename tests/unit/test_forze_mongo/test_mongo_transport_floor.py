@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 import ssl
 import warnings
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,18 +25,24 @@ from forze.application.contracts.transport import (
     TransportGuard,
     TransportPolicy,
 )
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_mongo.adapters.rotation_target import MongoRotationTarget
 from forze_mongo.execution.lifecycle.pool import mongo_lifecycle_step
 from forze_mongo.kernel import transport
 from forze_mongo.kernel.client import MongoClient, RoutedMongoClient
 from forze_mongo.kernel.client import client as client_module
+from tests.support.tls_peer import make_pki
 
 # ----------------------- #
 
 _ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
 _PLAINTEXT = "mongodb://app:pw-a41f@mongo-9921.example:27017/app"
 _PENDING = PendingCredential(ref=SecretRef(path="db/pending"), version=SecretVersion(token="v2"))
+
+
+@pytest.fixture(scope="module")
+def ca_file(tmp_path_factory: pytest.TempPathFactory) -> str:
+    return make_pki(tmp_path_factory.mktemp("pki")).ca_file
 
 
 def _driver(uri: str) -> tuple[bool, bool | None, bool | None] | None:
@@ -307,11 +314,11 @@ class TestTheLeg:
 
 
 class TestTheFill:
-    def test_a_ca_file_fills_tls_ca_file_on_a_tls_leg(self) -> None:
-        policy = TransportPolicy(ca_file="/etc/ca.pem")
+    def test_a_ca_file_fills_tls_ca_file_on_a_tls_leg(self, ca_file: str) -> None:
+        policy = TransportPolicy(ca_file=ca_file)
 
         assert transport.client_options("mongodb+srv://c.example/", policy) == {
-            "tlsCAFile": "/etc/ca.pem"
+            "tlsCAFile": ca_file
         }
 
     @pytest.mark.parametrize(
@@ -322,11 +329,11 @@ class TestTheFill:
     def test_nothing_is_filled_where_tls_is_off_or_a_ca_is_set(self, uri: str) -> None:
         assert transport.client_options(uri, TransportPolicy(ca_file="/etc/ca.pem")) == {}
 
-    def test_a_tls_option_alone_is_a_tls_leg_to_fill(self) -> None:
-        policy = TransportPolicy(ca_file="/etc/ca.pem")
+    def test_a_tls_option_alone_is_a_tls_leg_to_fill(self, ca_file: str) -> None:
+        policy = TransportPolicy(ca_file=ca_file)
 
         assert transport.client_options("mongodb://db.example/?tlsCRLFile=/crl.pem", policy) == {
-            "tlsCAFile": "/etc/ca.pem"
+            "tlsCAFile": ca_file
         }
 
     def test_without_a_ca_file_nothing_is_filled(self) -> None:
@@ -346,16 +353,30 @@ class TestWhereItIsAdmitted:
         assert caught.value.details == {"target": "forze_mongo:MongoClient", "rules": [PLAINTEXT]}
         built.assert_not_called()
 
-    async def test_the_client_is_built_with_the_filled_ca(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_the_client_is_built_with_the_filled_ca(
+        self, monkeypatch: pytest.MonkeyPatch, ca_file: str
+    ) -> None:
         built = MagicMock()
         monkeypatch.setattr(client_module, "AsyncMongoClient", built)
-        guard = TransportGuard(policy=TransportPolicy(ca_file="/etc/ca.pem"))
+        guard = TransportGuard(policy=TransportPolicy(ca_file=ca_file))
         client = MongoClient()
 
         await client.initialize("mongodb://db.example/?tls=true", db_name="app", transport_guard=guard)
 
-        assert built.call_args.kwargs["tlsCAFile"] == "/etc/ca.pem"
+        assert built.call_args.kwargs["tlsCAFile"] == ca_file
         assert client.transport_guard is guard
+
+    async def test_a_ca_file_that_does_not_load_is_a_configuration_error(
+        self, tmp_path: Path
+    ) -> None:
+        guard = TransportGuard(policy=TransportPolicy(ca_file=str(tmp_path / "missing.pem")))
+
+        with pytest.raises(CoreException) as caught:
+            await MongoClient().initialize(
+                "mongodb://db.example/?tls=true", db_name="app", transport_guard=guard
+            )
+
+        assert caught.value.kind is ExceptionKind.CONFIGURATION
 
     async def test_the_step_judges_under_its_own_name(self) -> None:
         step = mongo_lifecycle_step("catalog", uri=_PLAINTEXT, db_name="app")
