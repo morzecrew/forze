@@ -60,6 +60,9 @@ _UPLOAD_CHUNK: Final = 256 * 1024
 _DOWNLOAD_CHUNK: Final = 256 * 1024
 """Bytes per read while draining an archive to disk."""
 
+_LINE_LIMIT: Final = 2**16
+"""Longest answer line read over TLS: the limit asyncio's stream holds tcp and unix to."""
+
 
 # ....................... #
 
@@ -198,6 +201,10 @@ class _TlsSession:
 
     async def readline(self) -> bytes:
         while b"\n" not in self._plain and (chunk := await self._pumped(self._tls.read)):
+            # The daemon decides when a line ends, so the bound is ours or there is none.
+            if len(self._plain) > _LINE_LIMIT:
+                raise ValueError("Separator is not found, and chunk exceed the limit")
+
             self._plain += chunk
 
         line, newline, self._plain = self._plain.partition(b"\n")

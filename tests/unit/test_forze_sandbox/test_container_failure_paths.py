@@ -12,6 +12,7 @@ and each of these is a detection branch, which is exactly the code that must not
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ssl
 from datetime import timedelta
 from pathlib import Path
@@ -422,6 +423,49 @@ class TestHandingOverStandardInput:
 
         assert peer.received == b""
         assert peer.upgraded is None
+
+    @staticmethod
+    def _trusted_tls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ssl.SSLContext:
+        """A server context for ``localhost`` whose CA the client under test trusts."""
+
+        pki = make_pki(tmp_path)
+        monkeypatch.setenv("SSL_CERT_FILE", pki.ca_file)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*pki.good)
+
+        return context
+
+    @pytest.mark.parametrize("tls", [False, True], ids=["tcp", "https"])
+    async def test_an_unterminated_answer_line_is_refused_at_the_same_limit_over_tls(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tls: bool
+    ) -> None:
+        # A daemon that never ends its status line must not grow the worker's memory until
+        # the timeout. asyncio's stream refuses a line past its limit over tcp; TLS reads
+        # through a buffer of its own, which has to hold the same line.
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+
+            with contextlib.suppress(ConnectionError):
+                writer.write(b"H" * (1 << 20))
+                await writer.drain()
+                await reader.read()
+
+            writer.close()
+
+        context = self._trusted_tls(tmp_path, monkeypatch) if tls else None
+        server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=context)
+        port = server.sockets[0].getsockname()[1]
+
+        async with server:
+            host = "https://localhost" if tls else "tcp://127.0.0.1"
+            engine = ContainerEngine(f"{host}:{port}", timeout=5.0)
+
+            try:
+                with pytest.raises(ValueError, match="limit"):
+                    await engine.attach_stdin("abc123", b"payload\n")
+
+            finally:
+                await engine.aclose()
 
     @pytest.mark.parametrize(
         ("docker_host", "host", "port"),
