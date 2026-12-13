@@ -225,7 +225,7 @@ def grant_command(
     try:
         lasting = timedelta(**{_UNITS[match.group(2)]: int(match.group(1))})
 
-    except OverflowError:
+    except (OverflowError, ValueError):  # ValueError: past int()'s digit limit
         _fail("--expires is too long", EXIT_USAGE)
     pairs = _pairs(readmit)
 

@@ -175,7 +175,8 @@ class TestGrant:
 
         _refused(result, 5, "core.crypto.floor_grant_refused")
 
-    @pytest.mark.parametrize("expires", ["soon", "1y", "99999999999d"])
+    # The last is past the digits int() converts from a string.
+    @pytest.mark.parametrize("expires", ["soon", "1y", "99999999999d", "9" * 5000 + "h"])
     def test_a_malformed_expiry_is_a_usage_error(self, expires: str) -> None:
         result = _epoch("grant", "--admit-epoch", "2", "--expires", expires, "--reason", "x")
 
