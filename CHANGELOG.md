@@ -186,6 +186,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A container sandbox run with standard input works when the daemon is reached over `https://`,** where every such run failed before it started.
 
+- **A cancel after a hedged attempt committed reports `commit_ambiguous`.** The CLI exits with it rather than as interrupted, and the top-level operation boundary logs it and adds a span event, as for an unhedged call.
+
+- **`VersionedWiring.bind` runs a correction in one transaction,** as `AggregateKit` does. It takes `tx_route` (default `"default"`), so wiring it directly needs a transaction manager on that route.
+
+- **`ProductionPosture` refuses an empty, blank or padded name in `non_production`** with `configuration` (`production_posture_declaration`), so an empty environment is always production.
+
+- **An unknown suite id is refused without echoing it,** by `VerificationKey` and by a local key file asked to create or add a key.
+
+- **A document `hold` on a Postgres route with row-level security runs its locks under the route's settings,** refusing a missing value before any statement; a document delete resolves the values before its first statement too.
+
+- **`forze schema` quotes the partition and trigger names it prints in a bookkeeping table's comments.**
+
+- **A crypto verify lists each plaintext value it finds,** by id and `core.crypto.plaintext_rejected`, in `VerifyReport.plaintext_items`, as it lists unreadable items; `plaintext` still counts every value.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
