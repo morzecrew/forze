@@ -1,0 +1,22 @@
+# telltale: the log of spec 0061 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 61
+phase: 0
+entries:
+- n: 1
+  decision: 1
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:18:34Z"
+  attempt: 1
+  claim: |-
+    The non_production converter keeps a blank name, so an app that declares non_production={"", "dev"} makes an empty or whitespace environment read as non-production; an unset environment stays production
+  evidence: src/forze/application/execution/posture.py:288
+  action: halted
+  proposal: |-
+    An unset or empty environment is production unless the app lists a blank name in non_production
+- n: 2
+  at: "2026-12-13T19:18:34Z"
+  audit: "4 LOCKED rows: 3 hold, 0 not built, 0 superseded, 1 contradict (p0#1)"

@@ -1,0 +1,10 @@
+# telltale: the log of spec 0083 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 83
+phase: 0
+entries:
+- n: 1
+  at: "2026-12-13T19:20:05Z"
+  audit: "10 LOCKED rows: 10 hold, 0 not built, 0 superseded, 0 contradict"

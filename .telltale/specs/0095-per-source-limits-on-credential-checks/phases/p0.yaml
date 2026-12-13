@@ -1,0 +1,22 @@
+# telltale: the log of spec 0095 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 95
+phase: 0
+entries:
+- n: 1
+  decision: 2
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:24:06Z"
+  attempt: 1
+  claim: |-
+    The source limit keeps the reserved unit when it refuses a check itself (reserved > threshold), so its own refusal counts against the window; every other exit gives the unit back. The maintainer chose this as D-562 in the frozen execution log, but the row was never amended
+  evidence: src/forze/application/integrations/authn/source_limit.py:262
+  action: halted
+  proposal: |-
+    A check reserves its failure before it runs (an atomic incr) and gives it back on success, on the lockout's refusal, on a non-credential error and on cancellation; its own refusal keeps the unit, so a source at its limit stays there. It is never counted after the fact (D-562)
+- n: 2
+  at: "2026-12-13T19:24:16Z"
+  audit: "3 LOCKED rows: 2 hold, 0 not built, 0 superseded, 1 contradict (p0#1)"

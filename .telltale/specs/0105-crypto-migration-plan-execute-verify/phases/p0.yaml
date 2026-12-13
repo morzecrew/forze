@@ -1,0 +1,22 @@
+# telltale: the log of spec 0105 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 105
+phase: 0
+entries:
+- n: 1
+  decision: 2
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:26:12Z"
+  attempt: 1
+  claim: |-
+    The verify counts undeclared-plaintext items per surface (census plaintext total) but never lists them by id; unreadable items are listed by id and code, and both fail verify
+  evidence: src/forze/application/integrations/crypto/maintenance.py:170
+  action: halted
+  proposal: |-
+    Unknown, unreadable and undeclared-plaintext items are failures, never successes. Unreadable and unknown items are listed by id and error code; undeclared plaintext is counted per surface. A pass with any of them fails verify. Infrastructure errors stop the pass and count as nothing
+- n: 2
+  at: "2026-12-13T19:26:12Z"
+  audit: "4 LOCKED rows: 0 hold, 3 not built, 0 superseded, 1 contradict (p0#1)"
