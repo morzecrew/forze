@@ -1,0 +1,22 @@
+# telltale: the log of spec 0070 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 70
+phase: 0
+entries:
+- n: 1
+  decision: 4
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:19:46Z"
+  attempt: 1
+  claim: |-
+    An in-order relay pass marks a refused publish for retry with available_at=None, so the row is claimable again at once with no backoff; it and the rest of its batch wait for the next pass. Default consume passes still back off
+  evidence: src/forze_kits/integrations/outbox/_relay_core.py:497
+  action: halted
+  proposal: |-
+    Per-row failure handling stays: retries keep their attempt count and backoff, except on an in-order pass, where a refused row is claimable again at once so no later row of its key is relayed first
+- n: 2
+  at: "2026-12-13T19:19:46Z"
+  audit: "5 LOCKED rows: 4 hold, 0 not built, 0 superseded, 1 contradict (p0#1)"

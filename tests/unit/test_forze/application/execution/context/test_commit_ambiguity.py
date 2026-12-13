@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +25,11 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from forze.application.contracts.execution import Handler
+from forze.application.contracts.resilience import (
+    HedgeStrategy,
+    ResiliencePolicy,
+    TimeoutStrategy,
+)
 from forze.application.contracts.transaction import (
     IsolationLevel,
     TransactionManagerPort,
@@ -39,6 +45,7 @@ from forze.application.execution.context.commit_state import (
 from forze.application.execution.context.transaction import TransactionContext
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.application.execution.operations.run import invoke as invoke_module
+from forze.application.execution.resilience import InProcessResilienceExecutor
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_mock import MockDepsModule
 from forze_mock.adapters import MockTxManagerAdapter
@@ -639,6 +646,47 @@ class TestCancellationAfterCommitIsRecorded:
 
         [entry] = self._ambiguous(logs)
         assert entry["operation"] == "outer"
+        reset_commit_started()
+
+    @pytest.mark.asyncio
+    async def test_a_commit_on_a_hedged_attempt_is_recorded(self, ctx: ExecutionContext) -> None:
+        # A hedged attempt runs, and commits, on a task of its own.
+        reset_commit_started()
+        manager = _RecordingTxManager()
+        tx = _tx_with(manager)
+        parked = asyncio.Event()
+        policy = ResiliencePolicy(
+            name="h",
+            strategies=(TimeoutStrategy(timeout=timedelta(seconds=60)),),
+            hedge=HedgeStrategy(delay=timedelta(seconds=60), max_attempts=2),
+        )
+        hedging = InProcessResilienceExecutor(policies={policy.name: policy})
+
+        @attrs.define(slots=True, kw_only=True, frozen=True)
+        class HedgedCommitThenWait(Handler[str, str]):
+            async def __call__(self, args: str) -> str:
+                async def attempt() -> str:
+                    async with tx.scope("rec"):
+                        pass
+
+                    parked.set()
+                    await asyncio.sleep(10)
+                    return args
+
+                return await hedging.run_hedged(attempt, policy="h")
+
+        reg = OperationRegistry(handlers={"op": lambda _c: HedgedCommitThenWait()}).freeze()
+        tracer, exporter = self._tracer()
+
+        with structlog.testing.capture_logs() as logs:
+            task = await self._cancel_while_parked(reg.resolve("op", ctx), parked, tracer)
+
+        assert task.cancelled() is True
+        assert manager.committed is True
+        [entry] = self._ambiguous(logs)
+        assert entry["operation"] == "op"
+        [span] = exporter.get_finished_spans()
+        assert [event.name for event in span.events] == ["forze.commit_ambiguous"]
         reset_commit_started()
 
 

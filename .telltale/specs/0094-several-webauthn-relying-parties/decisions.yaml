@@ -1,0 +1,105 @@
+# telltale: the graded decision rows of spec 0094. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 94
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Verification trusts the ceremony's RP, never the request. A ceremony records the RP it began for. Its answer must carry an origin from that RP's origins, never the union of all RPs' origins, an RP id hash of that RP's id, and a credential stored under that RP. Every mismatch is the uniform refusal. Reversing this lets a page at one configured name answer for another name's passkeys (§5.3).
+- id: 2
+  grade: LOCKED
+  text: |-
+    Each credential stores the RP id it was registered under. It is listed in `allowCredentials` and `excludeCredentials`, counted, and accepted only at that RP. This fixes the schema shape on every store, and undoing it means another migration.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    `WebAuthnConfig` keeps `rp_id`, `rp_name` and `origins` as the primary RP, and gains `extra_relying_parties: tuple[WebAuthnRelyingParty, ...] = ()`. An extra RP has an `rp_id`, its `origins`, and an `rp_name` that defaults to the primary's. Every other setting is shared. `AuthnDepsModule` is unchanged.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    A ceremony start picks the RP whose origins list the page's origin, by exact string equality, against the allowlists that verification reads.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    With no extra RPs, the start does not consult the origin, as today. With extra RPs, an absent origin (`None`, empty or `"null"`) is refused with `validation` (`webauthn_origin_required`), and an origin no RP lists with `validation` (`webauthn_origin_unknown`). Both refusals come before any ceremony row is written.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The FastAPI start routes fill `origin` from the request's `Origin` header when the body leaves it unset, and a body value wins. `Host` and `X-Forwarded-Host` are never read.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    `WebAuthnCeremonyPort.begin_registration` and `begin_login`, `ReauthenticationPort.begin_reauthentication` and `MfaPort.challenge` gain a keyword `origin: str \| None = None`. The kit always passes it. This breaks third-party implementers, and the changelog names the methods. The register-options, login-options and MFA-challenge DTOs gain `origin`.
+- id: 8
+  grade: OPEN
+  text: |-
+    How `reauthenticate_begin`, which takes no body today (`routes/authn.py:522-523`), receives the origin: an optional body DTO holding `origin`, with no body still accepted, or the header alone. Settled in P1 by keeping today's no-body call working.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    `rp_id: str \| None` is an immutable field on the credential, and `NULL` reads as the primary RP. A new row always stores its RP id explicitly. No backfill is required. The docs give one to run before changing the primary.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Credential ids stay unique across the store, not per RP. The lockout key and the lookup by `rawId` assume one row per id.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    The RP filter runs in Python over the principal's rows, which every path already reads in full. No index is added, and no query filters on `NULL`.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    A ceremony's payload records `rp_id`. A row without it, begun before the upgrade, reads as the primary. A ceremony whose RP was since removed from the config is refused.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    The user handle is per principal and RP: the handle of the first passkey at that RP, revoked or not, with `NULL` rows counting for the primary. Without one, it is `user_handle(pepper, rp_id, principal_id)`. This is unchanged for the primary.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    `max_credentials` counts a principal's active passkeys per RP, at both places it is read.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    A hinted login lists the principal's active passkeys at the selected RP. The primary's decoys keep today's derivation byte for byte, and an extra RP adds its id to every decoy key and to the order key, so two RPs never share a decoy.
+- id: 16
+  grade: LOCKED
+  text: |-
+    A multi-factor ticket never enrols a passkey for a principal who holds an active passkey at any RP. `enrolled` stays blind to the RP, both for the ticket's factor list and for its enrolment decision. Otherwise a password alone plants a second factor at every new name.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    `mfa_challenge(..., origin)` and `begin_reauthentication(..., origin)` list the principal's passkeys at the origin's RP, and answer `factor_unavailable` when there are none. An enrolment ticket registers at the challenge's RP.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    Construction refuses an RP id that appears twice, an origin listed under two RPs, and an extra RP with no origins or one that fails today's checks against its own id. Nested RP ids are allowed when their origins are disjoint.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Management works across RPs. `WebAuthnCredentialInfo` and its DTO gain `rp_id`, with `NULL` read as the primary's id. List, rename, revoke and the admin operations work by credential id from any name, and deactivation closes the passkeys at every RP.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    An RP removed from the config leaves its passkeys stored and listed. They are neither offered nor accepted.
+- id: 21
+  grade: ASSUMED
+  text: |-
+    The software authenticator refuses options whose RP id is neither the host of its origin nor a parent of it, as a browser does, without a Public Suffix List.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    Postgres gets one nullable `rp_id text` column, added before the release boots. The recipe and its DDL test change in the same PR. Mongo, Firestore and the mock read an absent field as `None`.
+- id: 23
+  grade: ASSUMED
+  text: "It ships as one phase, in one PR (§12)."
+- id: 24
+  grade: LOCKED
+  text: |-
+    A principal whose only second factor is a passkey at another RP cannot complete a `required` login at this one. The docs say so and name TOTP and recovery codes as the way in. forze does not refuse such a configuration at startup. Settled by the maintainer, 2026-12-03 (§10.1).
+- id: 25
+  grade: LOCKED
+  text: |-
+    One passkey usable at several names (Related Origin Requests) stays rejected for this RFC: each passkey works only at the RP it was registered under. Settled by the maintainer, 2026-12-03 (§5.10, §10.2).

@@ -76,16 +76,19 @@ the name a resolution error prints. Handlers should keep to the accessor.
 
 | Capability | Spec | Resolve via | Dep key |
 |------------|------|-------------|---------|
-| [Authentication](contracts/identity.md#authentication) | `AuthnSpec` | `ctx.authn.authn(spec)` | `AuthnDepKey` (+ `PasswordVerifierDepKey`, `TokenVerifierDepKey`, `ApiKeyVerifierDepKey`, `PrincipalResolverDepKey`, which the orchestrator resolves for its route; `AuthnEventSinkDepKey` for the optional event sink; `SourceLimitDepKey` for the limit per source) |
+| [Authentication](contracts/identity.md#authentication) | `AuthnSpec` | `ctx.authn.authn(spec)` | `AuthnDepKey` (+ `PasswordVerifierDepKey`, `TokenVerifierDepKey`, `ApiKeyVerifierDepKey`, `WebAuthnVerifierDepKey`, `PrincipalResolverDepKey`, which the orchestrator resolves for its route; `AuthnEventSinkDepKey` for the optional event sink; `SourceLimitDepKey` for the limit per source) |
 | [Credential lifecycle](contracts/identity.md#credential-lifecycle) | `AuthnSpec` | `ctx.authn.token_lifecycle(spec)` and its siblings | `TokenLifecycleDepKey` / `PasswordLifecycleDepKey` / `PasswordResetDepKey` / `ApiKeyLifecycleDepKey` / `PasswordAccountProvisioningDepKey` / `ReauthenticationDepKey` (+ `SessionPurgeDepKey`, unrouted, for sessions the purge step deletes outside the documents) |
+| [Second factors](contracts/identity.md#second-factors) | `AuthnSpec` | by dep key | `TotpLifecycleDepKey` / `RecoveryCodesDepKey` (+ `MfaDepKey`, resolved when `spec.mfa.mode` is not `off`) |
+| [Passkeys](contracts/identity.md#passkeys) | `AuthnSpec` | by dep key | `WebAuthnCeremonyDepKey` / `WebAuthnCredentialLifecycleDepKey` |
 | [Principal state](contracts/identity.md#principal-state-and-events) | `AuthnSpec` | `ctx.authn.eligibility(spec)` / `ctx.authn.principal_deactivation(spec)` | `PrincipalEligibilityDepKey` / `PrincipalDeactivationDepKey` |
 | [Revocation fast path](contracts/identity.md#revocation-fast-path) | `RevocationStatesSpec` | by dep key | `RevocationStatesDepKey` (+ `PrincipalEpochDepKey`, unrouted) |
 | [Authorization](contracts/identity.md#authorization) | `AuthzSpec` | `ctx.authz.decision(spec)` / `ctx.authz.scope(spec)` | `AuthzDecisionDepKey` / `AuthzScopeDepKey` |
 | [Grants & delegation](contracts/identity.md#authorization) | `AuthzSpec` | `ctx.authz.grant_query(spec)` and its siblings | `GrantQueryDepKey` / `RoleAssignmentDepKey` / `PrincipalRegistryDepKey` (+ `DelegationDepKey`, `DelegationGrantDepKey`) |
+| [Audit trail](../identity-tenancy-enc/audit.md) | `AuditSpec` | declared on an operation with `Audited`; written by the hook, never called directly | `AuditDepKey` |
 | [Tenancy](tenancy-matrix.md) | — | `ctx.tenancy` | `TenantResolverDepKey` (+ `TenantManagementDepKey` for provisioning) |
 | Secrets | `SecretRef` | by dep key | `SecretsDepKey` (+ `SecretsAdminDepKey`, `SecretsLeaseDepKey`) |
 | [Counterparty-rotated credentials](../running-in-prod/credential-rotation.md#when-the-other-side-rotates-it) | `SecretRef` | by dep key | `RotatingCredentialsDepKey` (+ `RotatingCredentialsAdminDepKey` for the refresh sweeper) |
-| [Field encryption](../identity-tenancy-enc/encryption.md) | `FieldEncryption` | declared on a spec; applied by the plane, never called directly | `AeadDepKey` / `DeterministicCipherDepKey` (+ `RequiredReachDepKey` for the tier floor) |
+| [Field encryption](../identity-tenancy-enc/encryption.md) | `FieldEncryption` | declared on a spec; applied by the plane, never called directly | `AeadDepKey` / `DeterministicCipherDepKey` (+ `RequiredReachDepKey` for the tier floor, `PlaintextAcceptanceDepKey` for the plaintext the decoders accept, as in force at boot) |
 | [Key management](../identity-tenancy-enc/encryption.md#wiring-the-keyring) | `KeyRef` | by dep key | `KeyringDepKey` / `KeyManagementDepKey` (+ `KeyDirectoryDepKey` for per-tenant key lookup) |
 | [Crypto assurance](../running-in-prod/production-posture.md#crypto-assurance) | `CryptoPolicy` | by dep key | `CryptoPolicyDepKey` (+ `CryptoEvidenceDepKey` for evidence observed at runtime) |
 | [Transport floor](../running-in-prod/production-posture.md#transport-floor) | `TransportPolicy` | bound by the runtime from its posture; read where a client is created | `TransportGuardDepKey` |

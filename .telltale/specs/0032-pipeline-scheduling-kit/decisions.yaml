@@ -1,0 +1,57 @@
+# telltale: the graded decision rows of spec 0032. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 32
+decisions:
+- id: 1
+  text: |-
+    Kit and doctrine only, zero new ports — automation over RFC 0031's contract (the 0019 posture)
+  state: locked
+- id: 2
+  text: |-
+    Schedules are tenant-aware documents; params validate at **write** time, not fire time
+  state: locked
+- id: 3
+  text: |-
+    **No catch-up on missed ticks** — the window is a parameter, so a catch-up run needs a window the kit would have to invent, and inventing windows silently produces gaps or overlaps. Skips are recorded; explicit backfill is a loop of triggers
+  state: locked
+- id: 4
+  text: |-
+    Deterministic idempotency key from the scheduled instant — **the deliberate inverse of RFC 0019 decision 4**, because re-firing a pipeline is harmful where re-running a maintenance sweep is not
+  state: locked
+- id: 5
+  text: |-
+    Persist intent → trigger → record handle; the **opposite** of RFC 0030's watermark ordering, because here duplication is the worse failure and there silent skipping is
+  state: locked
+- id: 6
+  text: |-
+    The lock is a compensating control with stated limits and **never changes `supports_idempotency_key`** — a kit may not rewrite a capability flag
+  state: locked
+- id: 7
+  text: |-
+    Unmatched intents on keyless backends are **reported, never auto-resolved** — a matching heuristic that decided silently would fabricate lineage
+  state: locked
+- id: 8
+  text: |-
+    Polling is the default ingestion mode (no endpoint required); inbox is opt-in and reuses the existing contract
+  state: locked
+- id: 9
+  text: |-
+    `cancel_requested_at` lives in the kit so the adapter never fakes a state the backend cannot express
+  state: locked
+- id: 10
+  text: Cadence floors validated at schedule-write time, not in the adapter
+  state: locked
+- id: 11
+  text: |-
+    Dependency ordering between pipelines stays out — RFC 0030 §5's fence, restated
+  state: locked
+- id: 12
+  text: |-
+    The kit splits along RFC 0031's mode line: schedules and tick are `MANAGE`-only, the runs read model serves **both** and is the freshness observable for externally-owned pipelines (RFC 0029 §2.1's causal half)
+  state: locked
+- id: 13
+  text: |-
+    Attaching a schedule to an `OBSERVE` route is refused at wiring — otherwise observe mode becomes a path around the §2.1 attestation that reintroduces the double run
+  state: locked

@@ -1,0 +1,327 @@
+# telltale: the log of phase 1 of spec 0066: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 66
+phase: 1
+migrated_from: logs/rfc-0066-p1.md
+entries:
+- n: 1
+  note: |-
+    # T-0066 — Storage guarantees (RFC 0066), P1 + P2 for `UniqueTogether`
+
+    Scope agreed with the author before execution: P1 and P2 for `UniqueTogether` only.
+    `NonOverlapping` is declared in the vocabulary but not mapped to a backend (P3);
+    `SerializedBy` is not declared at all (P4, and D-9 leaves its membership open).
+
+    **Drift count: 0.**
+- n: 2
+  decision: 9
+  grade: OPEN
+  class: spec-gap
+  at: "2026-09-18T17:13:06Z"
+  attempt: 1
+  claim: |-
+    a guarantee mismatch needs no new WiringReport channel; refusing inside resolve_configurable puts it on the channel check_wiring already aggregates, and fires in real wiring rather than only in the dry run
+  evidence: src/forze/application/execution/deps/frozen.py:256-260
+  action: decided
+  proposal: |-
+    ASSUMED — reconciliation refuses at resolve_configurable, beside the inventory guard, so a mismatch arrives as an ordinary WiringFailure. RFC 0061 inherits the same answer. see .telltale/specs/0066-storage-guarantees/phases/p1.yaml (D-9, attempt 1)
+- n: 3
+  decision: 9
+  grade: OPEN
+  class: spec-gap
+  at: "2026-09-18T17:13:06Z"
+  attempt: 1
+  claim: |-
+    every one of the nine shipped capability declarations is its own per-plane value object, so a tenth belongs as its own value rather than as flags folded into an existing one
+  evidence: src/forze/application/contracts/querying/capabilities.py:101
+  action: decided
+  proposal: |-
+    ASSUMED — StorageGuaranteeCapabilities is its own value object; a guarantee is not a query feature. see .telltale/specs/0066-storage-guarantees/phases/p1.yaml (D-9, attempt 1)
+- n: 4
+  decision: 9
+  grade: OPEN
+  class: discovery
+  at: "2026-09-18T17:13:06Z"
+  attempt: 1
+  claim: |-
+    whether SerializedBy belongs in this vocabulary cannot be settled by P1/P2, which never construct one
+  evidence: ".telltale/specs/0066-storage-guarantees/design.md:266"
+  action: decided
+  proposal: |-
+    OPEN — SerializedBy's membership stays open and is answered by P4, the first phase that builds one. Declaring it now would pre-empt its own phase. see .telltale/specs/0066-storage-guarantees/phases/p1.yaml (D-9, attempt 1)
+- n: 5
+  note: |-
+    ## Gaps the RFC does not list
+
+    §5.3 says each adapter declares what it can enforce "in the shape its plane already uses", and
+    that shape does not exist: the nine capability declarations are module-level constants consulted
+    *inside* each renderer, never exposed on a port. The declared half therefore needs a new
+    port-visible surface, which is the first entry below. The second is where enforcement attaches in
+    the mock. A third observation needs no entry because the scope answers it: D-5 (`LOCKED`) requires
+    a parity battery comparing mock and backend, which P1 alone cannot have — §12 puts the backends in
+    P2, so executing P1 and P2 together is what satisfies it, and P1 in isolation would have shipped
+    the optimistic-oracle risk §5.5 names.
+- n: 6
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-18T17:13:28Z"
+  attempt: 1
+  claim: |-
+    no adapter exposes its capabilities on a port, so there is no existing shape for the declared half to copy; each plane's declaration is a module constant read inside its own renderer
+  evidence: src/forze_postgres/kernel/sql/query/render.py:61
+  action: decided
+  proposal: |-
+    ASSUMED — an adapter publishes storage guarantees as a port attribute, and a port declaring none is read as enforcing none. Fail-closed per D-4, and inert today because no spec carries a guarantee. This is a new surface, not the existing convention's shape; §5.3's claim that it is does not hold. see .telltale/specs/0066-storage-guarantees/phases/p1.yaml (unlisted, attempt 1)
+- n: 7
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-18T17:13:28Z"
+  attempt: 1
+  claim: |-
+    the mock document store has no single write choke point — _insert writes the store dict directly and create_many, ensure, ensure_many, upsert, upsert_many, update and update_many are separate paths, so enforcing on one leaves the guarantee unenforced on the rest
+  evidence: src/forze_mock/adapters/_document_command.py:148-172
+  action: decided
+  proposal: |-
+    ASSUMED — mock enforcement attaches at the narrowest point every write routes through, under the state lock, and the coverage is proven by sabotaging each path rather than by reading. D-5's "the mock enforces every guarantee" is a per-path obligation, not a per-guarantee one. see .telltale/specs/0066-storage-guarantees/phases/p1.yaml (unlisted, attempt 1)
+- n: 8
+  note: |-
+    ## Self-audit — 2026-09-18
+
+    Scope: 8 commits, 29 files, ~1900 lines (`audit_scope.py scope --base main`). Ten passes walked;
+    what they turned up, and what remains.
+
+    **Fixed during the audit**
+
+    1. **`skip_null` was untested and the class name said otherwise.** The legs used `label=""`, an
+       empty string, so a sabotage applying `skip_null` unconditionally passed the whole class. Both
+       directions now run against a nullable field, plus the partly-null tuple that distinguishes
+       `any` from `all` — the second surviving mutation. (`819f645b6`)
+    2. **No DST leg, which §6 requires.** Added, with the ungoverned contrast §6 asks for: the same
+       racing workload against the same spec minus the guarantee must produce two current rows, or
+       the governed run is green because nothing collided. (`c70d14107`)
+    3. **The mock's unenforced-member arm was unreachable and unproven.** Reached by declaring a
+       capability the store does not implement; it refuses the write rather than storing the row.
+    4. **Two validators' skip branches were dead.** The `isinstance` filter is what makes the P3
+       transition safe, and nothing exercised it. Covered by driving the hook directly.
+    5. **My first census of the mock's write paths missed five of nine.** `grep 'store\['` found four;
+       `self._store()[pk] = ` forms hid the rest — `touch`, `delete` ×2, `restore` ×2. All nine route
+       through `_write_row` now, proven by a grep showing one direct assignment left, the helper's own.
+
+    **Evidence**
+
+    - 14682 passed / 7 skipped; `just quality` 19/19.
+    - Patch coverage **99.49%** (197/198) with the integration suites in the profile. Unit-only
+      reported 84.85%, which is the misleading number §9 warns about — every uncovered line was in
+      the Postgres files the unit run never executes.
+    - 11 sabotages, each killed by exactly the legs that should kill it: 5 on the mock (enforcement
+      removed, self-exclusion dropped, filter ignored, `skip_null` unconditional, `any`→`all`),
+      3 on Postgres (never refuses, filtered-as-unfiltered, partial-index query inverted), 3 on Mongo
+      (never refuses, sparse not counted, partiality ignored). One earlier survivor was finding 1.
+
+    **Residue**
+
+    - `partial_unique_index_exists`' empty-columns guard is unreachable (construction refuses an empty
+      `fields`) and kept for symmetry with the sibling beside it. The one uncovered added line.
+    - **Neither validator compares what an index's predicate *says*** against the guarantee's `where`.
+      That is deciding whether two boolean expressions agree, which is the database's job — so a
+      partial unique index whose predicate disagrees with the declaration passes validation and then
+      refuses rows the guarantee meant to allow. Stated in both docstrings and in the docs.
+    - **No Mongo parity leg.** §6 names Postgres for parity and that exists; the mock-versus-Mongo
+      comparison does not.
+    - **`ExclusionViolation` maps to `precondition`, not `conflict`** (`forze_postgres/kernel/client/errors.py:114`).
+      P3 maps `NonOverlapping` to an exclusion constraint, so Postgres would refuse with a different
+      kind than the in-memory store's `conflict` — a parity break waiting for P3, found here and not
+      fixed here because nothing maps that member yet.
+
+    ## Review round 1 — 2026-09-18
+
+    Five reviewers read the branch. Four findings were the same one seen from different angles, and
+    two forced a decision the RFC had not settled.
+- n: 9
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-18T19:40:00Z"
+  attempt: 1
+  claim: |-
+    Mongo has no mechanism for `skip_null`; sparse indexes do something else, so declaring the capability would reconcile and not enforce
+  evidence: src/forze_mongo/adapters/document.py:56-72
+  action: decided
+  proposal: |-
+    ASSUMED — a backend maps only the axes it has a mechanism for; `skip_null` is Postgres-only until Mongo grows one
+- n: 10
+  note: |-
+    The adapter claimed `unique_together_skip_null` on the strength of sparse indexes. A sparse index
+    skips a document only when *every* indexed field is missing and still indexes an explicit null, so
+    it exempts neither a tuple holding a null nor a compound tuple with one null member; a
+    `partialFilterExpression` cannot close the gap either, since its admitted operators cannot say "not
+    null". The claim would have reconciled at wiring and then not enforced — the exact failure the
+    capability convention exists to prevent, and a break of D-5's parity requirement rather than a
+    narrowing of it. Reconciliation now refuses the declaration on Mongo.
+- n: 11
+  decision: 9
+  grade: OPEN
+  class: spec-gap
+  at: "2026-09-18T19:55:00Z"
+  attempt: 1
+  claim: |-
+    an isolated transaction's guarantee check cannot see a concurrent transaction's rows, so two commit
+  evidence: src/forze_mock/adapters/_mvcc.py:298-330
+  action: decided
+  proposal: |-
+    ASSUMED — a guarantee is re-checked against the committed store at commit, because a unique index is not snapshot-scoped
+- n: 12
+  note: |-
+    §5.2 puts enforcement at write time and says nothing about transactions. In the in-memory store a
+    write inside a transaction is checked against that transaction's own view, which by construction
+    excludes a concurrent transaction's uncommitted rows — so two transactions inserting different ids
+    carrying the same guaranteed tuple both passed and both committed. A real unique index is not
+    snapshot-scoped: the second inserter blocks on the first and then fails. Each buffered write now
+    re-runs its own check against the committed store at commit, raising `conflict` before the
+    serialization checks, for the same reason a duplicate id does.
+
+    **Drift count: 0**
+
+    ## Review rounds 2 and 3 — 2026-09-18
+
+    Five findings, all valid, none contradicting a decision — every one is a place the round-1 work
+    was right in principle and too coarse in practice.
+
+    1. **The guarantee's `where` fields were not validated, only the tuple's.** The worse half of the
+       same mistake: a filter over a name no row carries selects nothing, so the uniqueness holds over
+       the empty set and every duplicate it was declared to refuse is accepted. A guarantee that never
+       fires and never fails. The filter's field roots are checked with the tuple's now.
+    2. **The commit-time recheck queued every write, not the final value of each key.** A transaction
+       that wrote a tuple and then moved the row off it was judged against the tuple it had abandoned,
+       so a concurrent committer holding that tuple rejected it although its final overlay did not
+       conflict. One entry per key, read from the overlay at commit — which also drops a key deleted
+       within the transaction, since nothing lands for it.
+    3. **Both predicate comparisons were substring tests.** `status` was satisfied by an index filtered
+       on `status_code`, and `deleted` by `(deleted_at IS NULL)` or by `(label <> 'deleted')`. Mongo
+       walks the filter document now; Postgres strips string literals and matches on identifier
+       boundaries. Not a SQL lexer, deliberately: the comparison decides whether the predicate mentions
+       the right column at all, and buying exactness on unusual quoted identifiers does not change what
+       the check can conclude.
+    4. The changelog entry broke the house concision rule in `CONTRIBUTING.md`. Trimmed.
+
+    **Residue after three rounds**
+
+    - Predicate *equivalence* is still not decided, on either backend, and will not be: an index on the
+      right column restricted to the wrong value passes. Stated in both docstrings and on the docs page.
+    - The Postgres identifier match does not decode quoted identifiers with unusual casing. A column
+      that can only be named as `"Is Current"` would not match the guarantee's field name; no spec in
+      the repository has one, and the failure mode is a refusal at startup rather than an acceptance.
+
+    ## Review rounds 4 to 6 — 2026-09-18
+
+    Three more findings, all on the scope comparison rounds 2 and 3 introduced, each one tightening it
+    in a direction the last had missed. Worth recording as a run rather than three entries: the
+    comparison was rewritten three times and only the third reading is sound.
+
+    1. **The filter walk descended into a field key's value.** `{metadata: {deleted: true}}` matches
+       documents whose whole `metadata` equals that document and says nothing about a top-level
+       `deleted`, but both names were collected — so a guarantee filtered on `deleted` passed against an
+       index that does not restrict it. Only a key names a field now.
+    2. **Five detection branches had no leg behind them**, found by reading the patch coverage rather
+       than the review: the commit-time recheck's skip for a key deleted inside the transaction — which
+       a round-3 reply had *claimed* was handled — plus a Mongo index over other fields or of a special
+       type, a malformed filter reaching the walk's leaf, and a Postgres partial index offered for an
+       unfiltered guarantee. Two guards beside them were dead rather than uncovered and were deleted.
+    3. **Comparing the filter's *fields* was still not enough.** An index filtered `{is_current: false}`
+       satisfied a guarantee about current documents: right field, opposite value, so every document the
+       guarantee covers sat outside the index. Both filters are reduced to their equality constraints
+       and must agree, and what does not reduce that way is refused rather than guessed at.
+
+    **This supersedes the residue line above.** "Predicate equivalence is not decided, on either
+    backend, and will not be" was true when written and is now wrong for Mongo, which stores a
+    `partialFilterExpression` as a document and can simply be read. The asymmetry is in the data, not
+    the effort: Postgres returns deparsed SQL from `pg_get_expr`, so comparing values there means
+    parsing a dialect. What stands:
+
+    - **Postgres** compares only the columns a predicate restricts on. An index on the right column and
+      the wrong value passes, and the docs page says so.
+    - **Mongo** compares the documents selected, and refuses any filter that is not a conjunction of
+      equalities on either side — including an index covering *more* documents, which is sound for the
+      guarantee and wrong for the aggregate, in the way a plain unique index is.
+    - Four legs written in rounds 3 and 4 flipped from "accepts" to "refuses" at round 6. They were
+      pinning the weaker semantics as if it were the contract, and passing the whole time — which is
+      the cost of testing a comparison against what it currently does rather than against the property
+      it exists to keep.
+
+    **Drift count: 0**
+
+    ## The follow-up PR — 2026-09-19
+
+    The Mongo filter comparison shipped one commit short of #444 and was carried on its own branch.
+    Five review rounds, twelve findings, all valid, all in code written during the rounds before them.
+    Recorded as a run because the shape repeats and the shape is the finding.
+
+    **What kept happening.** Each round I fixed a comparison defect and pinned it with a test narrower
+    than the property, and the next round found the same class through a value the test did not carry:
+
+    1. The reduction read two filters as one — a field constrained twice collapsing to the later value,
+       `True == 1`, an explicit `$and` refused, a `{f: null}` refused.
+    2. Normalising numbers through `float` to make widths comparable undid the point, since
+       `9007199254740993` and `9007199254740992.0` are values one double cannot tell apart. The fix was
+       to delete the cast: Python compares int to float exactly.
+    3. The printed migration did not create what it asked for — `int()` on a `NaN` raised out of the
+       diagnostic path, a bare literal past 2**53 rounded, a `Decimal` stored a double, a `UUID` and a
+       `Decimal` were keyed in domain spellings the adapter does not store, and index key names were
+       unquoted beside filter names that were.
+    4. The `date` rendering added in round 3 printed a statement creating an index Mongo returns as a
+       `datetime`, so the migration succeeded and the next startup refused it.
+    5. A datetime was compared at the declaration's precision rather than BSON's milliseconds, and every
+       NaN was a distinct value to Python where Mongo has one.
+
+    **The rule.** *A round-trip test pinned against one value type is pinned against nothing.* The leg
+    that runs the printed statement against a real server and validates again existed from round 1 and
+    passed through three rendering defects, because it only ever carried a boolean — and a boolean
+    survives almost any rendering. Parametrised over every value type a filter admits (string, int,
+    unsafe int, Decimal, date, naive and aware datetime, microseconds, UUID, null) it fails on all of
+    them. The same mistake in miniature repeated inside that fix: the first parametrised version used
+    `12:30` with no sub-second part, which is what let the precision defect through one more round.
+
+    **Residue**
+
+    - Postgres still compares only the columns a predicate restricts on, not their values. The
+      asymmetry is in the data — `pg_get_expr` returns deparsed SQL — and it is stated in the docstring
+      and on the docs page rather than implied.
+    - A Mongo filter that is not a conjunction of equalities is refused rather than analysed, in both
+      the declaration and the index. An implication between predicates is not something a startup check
+      decides, and refusing what cannot be proven is the fail-closed half of the doctrine.
+
+
+    ## P3 — `NonOverlapping` — 2026-09-19
+
+    Executed on `feat/temporal-validity`, ahead of [RFC 0053](../../../../rfcs/0053-temporal-validity.md),
+    whose LOCKED decisions 1 and 2 rest on a guarantee no backend could satisfy until now.
+- n: 13
+  decision: 5
+  grade: LOCKED
+  kind: resolved
+  at: "2026-09-19T14:45:00Z"
+  attempt: 1
+  claim: |-
+    the mock enforces the second member, and the parity battery compares its refusal with the backend's — which is what turned up a divergence in the kind each store reports
+  evidence: src/forze_mock/adapters/_document_command.py:174-232
+  action: decided
+  proposal: |-
+    ASSUMED — the in-memory check is `Period.overlaps`, never a hand-written pair of inequalities, so the store refusing a write and a caller asking the same question cannot drift apart over a boundary or an open end
+- n: 14
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-19T14:50:00Z"
+  attempt: 1
+  claim: |-
+    the validation pass was written with a `NOT VALID` guard mirroring the invalid-index trap, and Postgres refuses to create that state at all — `EXCLUDE constraints cannot be marked NOT VALID`, and there is no concurrent build for one
+  evidence: |-
+    `ALTER TABLE t ADD EXCLUDE USING gist (k WITH =, daterange(a, b, '[]') WITH &&) NOT VALID;` against a live server returns `FeatureNotSupported: EXCLUDE constraints cannot be marked NOT VALID`
+  action: decided
+  proposal: |-
+    ASSUMED — the guard and the `validated` field are gone rather than kept unreachable. Why the uniqueness pass needs one and this pass does not is recorded where a reader would otherwise re-add it.
+- n: 15
+  note: "**Drift count: 0**"

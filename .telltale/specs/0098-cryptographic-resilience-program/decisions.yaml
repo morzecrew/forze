@@ -1,0 +1,118 @@
+# telltale: the graded decision rows of spec 0098. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 98
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Security is purpose-specific. AEAD, deterministic encryption, key wrap, KEM, signature, MAC, KDF, password hashing, commitments, bearer secrets and transport are distinct capabilities. There is no `encrypt_with_any_algorithm`, no universal numeric strength level, and no global `pq=true`. Locked because RFC 0100's closed `CryptoPurpose` and every RFC that builds on it assume it; reversing it would invalidate the vocabulary.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Security-sensitive algorithm selection comes from trusted policy and key metadata, never solely from attacker-controlled headers. Unknown identifiers and unsupported combinations fail. A suite id names immutable wire semantics; a new construction needs a new id. Locked because envelope dispatch (0104) and verification (0107) are built on it.
+- id: 3
+  grade: LOCKED
+  text: |-
+    Use mature native implementations; forze owns orchestration, never cryptographic arithmetic. No arbitrary plugin loading, no global monkey-patching. Experimental code is isolated from production policy. A second native library (for example PyCryptodome for SLH-DSA) is an optional extra, never a core dependency. Locked because RFC 0101 (its row 1), RFC 0106 and RFC 0107 build on pyca as the one native provider in core.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    A classical/PQ hybrid KEM uses a reviewed combiner or protocol with a documented security claim. Parallel encryption to a classical and a PQ recipient is an OR, not a hybrid, and every independent decryption path must meet confidentiality policy. Multi-family signature assurance means AND across families with separate custody; accepting either signature does not provide it.
+- id: 5
+  grade: LOCKED
+  text: |-
+    Policy applies on issue and on acceptance, across every ingress, storage and egress path. Read-old/write-new is a migration mode, never a permanent fallback. Nothing retries with a weaker algorithm after a verification or authentication failure. An unknown format is not plaintext. Locked because 0103, 0104 and 0105 depend on it.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Key identity is scoped by provider namespace, purpose, tenant or trust domain, immutable version, algorithm and key id. Authorization happens before any key operation or cache lookup. Keys are separate per purpose, and a signing key is never a KEM key. RFC 0100 owns the exact shape of `KeyIdentity`.
+- id: 7
+  grade: LOCKED
+  text: |-
+    Freshness and anti-rollback are independent of signature validity: a valid old signature proves neither a current release nor a current policy. A monotonic security epoch persists independently of the application version, and an emergency rollback never lowers the floor automatically. Locked because RFC 0108's design and RFC 0107's keyset epochs rest on it.
+- id: 8
+  grade: LOCKED
+  text: |-
+    Configured, supported, negotiated and verified are distinct evidence levels. `unknown` is never `pass`, and a strict policy refuses `unknown` on a required path. No forze artifact, doc or finding claims FIPS validation because a FIPS algorithm is implemented. Findings are never aggregated into a score. Locked because every evidence-producing RFC (0100, 0101, 0111, 0112) depends on the distinction.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    Recovery and emergency rotation stay testable, offline where possible. Every legacy path is recorded with an expiry and an owner. No irreversible cutover happens without restoration proof. No secret, tenant id, key id or ciphertext appears in an inventory, log, metric label or debug artifact; RFC 0099 enforces this for the inventory over every value forze holds, and exports a static route name as the application wrote it (0099 §5.6).
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Key compromise invalidates old protection. Re-wrapping a compromised DEK does not restore secrecy, and re-encryption does not undo prior capture. A signature under a compromised key is not rehabilitated by re-signing it blindly; recovery starts from independent trusted evidence.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    This RFC is a program: it ships no code and designs no type. Each design lives in its own RFC (§5.5), and a program phase closes when the RFC phases it names land.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    The rollout is compatible-first (§5.6). No stored byte changes before readers for the new bytes have shipped. No default changes silently: each default change is its own changelog entry, marked breaking where it is.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    The threat model (§5.1) separates application-process compromise from infrastructure compromise. The program's constructions target the second. For the first it limits blast radius and protects successors' policy, and it never claims more.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Other repositories are coordination dependencies only. Forze's CI never depends on the deployment's runtime images or on the release and distribution tooling. What they share is an evidence schema version and stable suite ids.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    Standards and library claims come from the dated ledger (§5.4) and nowhere else. An RFC that depends on a draft re-verifies its status before the phase that needs it, and pins a draft revision only for an explicitly reviewed experiment.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    Performance follows §5.10: benchmarks before any crypto hot-path change; the existing `perf_gate` A/B threshold as the meaning of "material regression" on the symmetric path; separate budgets and rate limits for PQ paths.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    A security review of each new wire format and combiner is mandatory before the format freezes (0104 v2, 0106, 0113). An independent external review precedes any high-assurance claim.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    The portfolio (§5.3) promises only what was verified. There is no SLH-DSA in pyca, and no custom SLH-DSA. AWS ML-KEM is out of reach until forze's SDK chain can call `Encapsulate`. TLS group enforcement and observation exist on Python 3.15 only, so strict transport evidence elsewhere is `unknown`. No preset requires SecP384r1MLKEM1024 while RFC 10024 marks it Recommended N and default peers lack it.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    The incident playbook is a capability list (§5.9). Forze ships no incident orchestrator, and each capability is built and tested in its owning RFC.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    The operator runbook (§5.8) becomes `running-in-prod/crypto-strict-mode.md` when the first strict capability lands, not before, so the page never documents commands that do not exist. A step whose tool has not landed (0099 P3's CBOM and `doctor`) gives its stand-in from §5.8 instead.
+- id: 21
+  grade: OPEN
+  text: |-
+    When, if ever, a default profile changes (00 §7). The package's order is compatible readers first, then secure defaults for new deployments, then explicit opt-in strict enforcement for migrated ones. Settled by release B's conformance results and a release decision recorded in its changelog.
+- id: 22
+  grade: OPEN
+  text: |-
+    Retention and regulatory requirements are per deployment, and FIPS validation is a distinct deliverable (00 §7). Open: whether forze documents a validated-module configuration at all. Settled by a deployment that names the requirement; until then, row 8's no-claim rule stands.
+- id: 23
+  grade: OPEN
+  text: |-
+    PQ signing custody, and the provider of an independent hash-based root (00 §7): PyCryptodome ≥4.6 in process, Vault Enterprise, or GCP at 128s only. Settled in RFCs 0107 and 0101 by an independent test of the chosen provider and a deployment that needs a diverse root. No custom implementation is written to meet a milestone.
+- id: 24
+  grade: OPEN
+  text: |-
+    Whether private formats (envelope v2, signed manifests, keyset records) need cross-language interoperability (00 §7). Settled by a named non-Python consumer. Until then, anything that leaves the process favours a standard (JOSE/COSE, age), and private envelopes stay minimal and versioned.
+- id: 25
+  grade: OPEN
+  text: |-
+    Who owns cutover, exception expiry, recovery proof, the policy signing root and break-glass authorization (00 §7). Forze provides the fields: an owner and `legacy allowed until` (0100), and the recovery grant (0108). It cannot name the people. Settled per deployment before any production default changes.
+- id: 26
+  grade: OPEN
+  text: |-
+    The high-profile budgets and exact API names (F4 review): design choices, not measurements. Settled by the baseline of §5.10 and by each owning RFC's implementation, logged as departures where they differ.
+- id: 27
+  grade: OPEN
+  text: |-
+    TLS visibility through each actual driver (F4 review). A release blocker for 0112's per-leg promises only. Settled by 0112's driver matrix on a 3.15 runtime.
+- id: 28
+  grade: OPEN
+  text: |-
+    A standardized or reviewed recipient-encryption construction, and whether pyca's draft-codepoint PQ HPKE suites are acceptable (F4 review). A release blocker for 0106 only. Settled by an external review of the construction, or by draft-ietf-hpke-pq becoming an RFC.

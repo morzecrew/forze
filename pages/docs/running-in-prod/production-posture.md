@@ -12,7 +12,8 @@ their values**, because a boot failure ends up in logs, collectors and tickets.
 
 **An unset environment is production.** You name the environments that are not — `dev`, `test`,
 `staging` — and every other value, including none at all, gets every rule. The dangerous default
-is the strict one.
+is the strict one. A blank or padded name in `non_production` is refused at construction, so an
+empty environment cannot be declared non-production.
 
 ## Declaring a posture
 

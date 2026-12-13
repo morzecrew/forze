@@ -10,5 +10,8 @@
       "Bash(just quality:*)",
       "mcp__plugin_mempalace_mempalace__mempalace_status"
     ]
+  },
+  "enabledPlugins": {
+    "telltale@telltale": true
   }
 }

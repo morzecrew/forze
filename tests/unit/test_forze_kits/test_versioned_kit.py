@@ -10,10 +10,11 @@ while the read mapper is unattached would pass a unit test and fail a deployment
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any
+from typing import Any, Self
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import ValidationError, model_validator
 
 from forze import build_runtime
 from forze.application.contracts.audit import AuditSpec
@@ -28,6 +29,7 @@ from forze.base.exceptions import CoreException, ExceptionKind
 from forze.base.primitives import utcnow
 from forze.domain.models import Document, ReadDocument
 from forze_kits.aggregates import AggregateKit
+from forze_kits.aggregates.document import build_document_registry
 from forze_kits.aggregates.document.dto import (
     DocumentIdDTO,
     DocumentIdRevDTO,
@@ -46,6 +48,7 @@ from forze_kits.aggregates.versioned import (
     VersionedPolicy,
     build_versioned_registry,
     versioned_facade,
+    versioned_wiring,
 )
 from forze_kits.domain.soft_deletion import SoftDeletionMixin
 from forze_kits.domain.versioned import (
@@ -328,6 +331,44 @@ class TestACorrectionSupersedes:
 
         assert caught.value.kind is ExceptionKind.CONFLICT
         assert caught.value.details.get("reason") == "not_current"
+
+
+# ....................... #
+
+
+class _RefusedCorrection(CorrectionDoc):
+    @model_validator(mode="after")
+    def _refuse(self) -> Self:
+        raise ValueError("the correction record is refused")
+
+
+REFUSING_POLICY = VersionedPolicy(
+    corrections=DocumentSpec(
+        name="refused_corrections",
+        read=CorrectionRead,
+        write=DocumentWriteTypes(domain=_RefusedCorrection, create_cmd=CreateCorrectionCmd),
+    ),
+)
+
+
+class TestTheWiringAloneCorrectsInOneTransaction:
+    async def test_a_refused_correction_record_leaves_the_fact_as_it_was(self) -> None:
+        # The record is the last of the writes: outside one transaction the retired predecessor
+        # and the successor stay behind with no record of why.
+        wiring = versioned_wiring(READINGS, REFUSING_POLICY)
+        reg = wiring.bind(build_document_registry(READINGS, mappers=wiring.mappers())).freeze()
+        runtime = build_runtime(MockDepsModule())
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            first = await _create(reg, ctx, "m-1", 100)
+
+            with pytest.raises(ValidationError, match="the correction record is refused"):
+                await _correct(reg, ctx, first, kwh=120)
+
+            rows = (await ctx.doc.query(READINGS).find_many()).hits
+
+        assert [(row.id, row.is_current) for row in rows] == [(first.id, True)]
 
 
 # ....................... #

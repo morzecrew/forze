@@ -1,0 +1,22 @@
+# telltale: the log of spec 0086 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 86
+phase: 0
+entries:
+- n: 1
+  decision: 16
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:22:14Z"
+  attempt: 1
+  claim: |-
+    A passkey first factor hands complete_login the passkey's own lockout key (webauthn_lockout_key), so second-factor failures after a usernameless passkey count on that key, never the principal key; row 75 (ASSUMED, D-428, accepted 2026-12-02) records the departure but row 16 was not amended
+  evidence: src/forze_kits/aggregates/authn/handlers/webauthn.py:176
+  action: halted
+  proposal: |-
+    With a mode other than off, a first factor's success neither resets the lockout window nor emits LOGIN_SUCCEEDED; the step that completes the login does both. Second-factor failures count on the ticket's key: the first factor's login digest, or the passkey's own lockout key after a passkey (row 75)
+- n: 2
+  at: "2026-12-13T19:22:14Z"
+  audit: "4 LOCKED rows: 3 hold, 0 not built, 0 superseded, 1 contradict (p0#1)"

@@ -1,0 +1,118 @@
+# telltale: the graded decision rows of spec 0092. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 92
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **The store serves the existing `document` and `counter` contracts from `forze_sqlite`, with no contract change.** The identity specs and kits run on it unchanged. Changing a contract for it would touch every backend.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **A row is one keyring envelope of the whole stored document**, under the AAD `forze/sqlite/v1/{file}/doc/{spec}/{id}` (counters: `…/counter/{spec}/{ref}`). No document field is a column, and no SQL reads one. Every stored file depends on this layout, and a change needs AAD `v2` with a read path for `v1`.
+- id: 3
+  grade: LOCKED
+  text: |-
+    **Two files per store: `<store>.db` for documents and `<store>.counters.db` for counters.** Documents of every spec share one file, so one transaction spans them (the ticket spend and the passkey). Counters run on their own connection and never join the caller's transaction (`stores.md:91-95`). The transaction manager and the file layout depend on it.
+- id: 4
+  grade: LOCKED
+  text: |-
+    **The format version is `PRAGMA user_version`.** Migrations run at open, in one transaction with the bump. A newer file is refused (`sqlite_store_newer`) and never touched. Every later release's upgrade path reads this number.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    **No unsealed mode.** A port built with no keyring is refused (`core.crypto.payload_cipher_missing`). One on-disk form, half the test matrix. Every row sealed is the store's reason to exist.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    **Queries run in process:** open every row of the spec, filter with core's `compile_filter`, sort and page with helpers moved from `forze_mock` to core. Only the primary key reaches SQL (`get`, `get_many`, a top-level `id` equality). It costs about 7 µs a row (§5.4). Moving the helpers in P1 confirmed by the maintainer, 2026-12-03.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    **Row keys are HMAC-SHA256 tokens under a per-file key**, made at creation and sealed in the file. Plain uuid7 ids would date every row, and lockout suffixes carry an unpeppered login digest. The key never changes, so re-sealing keeps every `ref`.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    **Keyed lookup tokens for `required_indexes` are P2, demand-gated.** They narrow a scan and never decide a match, take only `str` and `UUID` fields, are rebuilt from the sealed rows when the index set changes, and turn unique entries into constraints. The trigger is a store whose scan still shows with the session purge in place (§9). Kept at P2 by the maintainer, 2026-12-03.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    **Unique `required_indexes` entries are enforced in P1** by a check over the spec's opened rows inside the write's transaction. A duplicate raises `conflict`, and `skip_null` is honoured.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    **Revisions live in the sealed payload.** A stale `update` or `touch` raises `revision_mismatch` with no driver error in its cause chain, so `detected_stale` reads it. Batch writes are one transaction each.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    **Transactions run one at a time** on one asyncio lock per documents file. The root is `BEGIN IMMEDIATE`, a nested scope a `SAVEPOINT`. The manager reports every isolation level and savepoints, and a read-only root runs under `query_only`. Ownership is the open transaction, checked against the file's current one.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    **The manager is not `TxLockCapable`;** the `tx_lock` plane takes a waiver. Every transaction already excludes every other, and the identity plane asks for no lock.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    **Durability: the default rollback journal with `synchronous=FULL`,** one transaction per write outside a caller's. WAL was not chosen: its `-wal` file holds committed pages every copy must carry, and one connection gains nothing from it.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    **One process: `locking_mode=EXCLUSIVE`, taken at open.** A second process is refused with `sqlite_store_busy`.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    **Locked keys refuse through the keyring's own `core.crypto.locked`**, from a probe that opens the sealed token key once per unlock. `on_lock` drops the key and re-arms the probe, as series does.
+- id: 16
+  grade: LOCKED
+  text: |-
+    **A store that does not open is refused (`sqlite_store_unopenable`) and left untouched, never set aside**, unlike series. Setting identity aside would erase every enrolled factor, and could reopen first-run enrolment. Settled by the maintainer, 2026-12-03.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    **A row that does not open fails the read (`sqlite_row_unreadable`) and is never skipped.** An operator quarantine is P2.
+- id: 18
+  grade: OPEN
+  text: |-
+    **The gate that keeps payload migrations honest.** It pins the stored fields of every framework spec per format, so a model change without a migration fails CI. The lean is a field-name and type manifest with an explicit decodes-as-is list (§10).
+- id: 19
+  grade: ASSUMED
+  text: |-
+    **Counters: a sealed `{suffix, value}`, with `expires_at` in clear** so lapsed rows are deleted without opening them. The clock is `utcnow()`, `capabilities().expiry` is true, and int64 bounds are refused before a write. A lapsed row is deleted when touched, plus a bounded sweep inside writes, whose batch is open with a lean of 100 (§10).
+- id: 20
+  grade: ASSUMED
+  text: |-
+    **Every route is deployment-wide (`tenant=None`).** Tenant-scoped rows need AAD `v2` and a tenant in each `ref` (§8).
+- id: 21
+  grade: ASSUMED
+  text: |-
+    **Refused at port build:** history, storage guarantees and field encryption. Aggregates are refused at call time (`query_feature_unsupported`), and query parameters by the adapter's default.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    **Conformance:** legs for `counter`, `owned_reads`, `tx_rollback_only`, the second-factor and passkey scenarios, and the document parity suites. Waivers for `isolation` (serial transactions wedge the conductor, so a direct test pins serial execution), `field_encryption` and `tx_lock`.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    **`SqliteDepsModule` gains `store`, `documents`, `counters` and `tx`** beside `series`, bound with `routed_constant`. There is no encryption floor field: the store is always at the `envelope` tier.
+- id: 24
+  grade: OPEN
+  text: |-
+    **Where a scan opens its rows:** on the event loop (the lean for P1), or on the client's worker thread through `decrypt_sync`. Settle it by measuring the loop stall on the identity scenarios (§10).
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **The mock enforcing unique `required_indexes` is a separate change, not part of this RFC's P1.** Until it lands, a test that inserts a duplicate passes on the mock and fails here (§9). Settled by the maintainer, 2026-12-03.
+- id: 26
+  grade: ASSUMED
+  text: |-
+    **`reencrypt` is P2, demand-gated.** Until it ships, the docs say never to remove a master key the store was sealed under. A passphrase change and a backend rotation need nothing, as for series.
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **A SQLite store, not a sealed `MockState` snapshot per commit.** A snapshot's cost per commit grows with the whole state, and a format stable across releases is the same work without SQLite's atomic commit (§5.13).
+- id: 28
+  grade: LOCKED
+  text: |-
+    **A purge of expired sessions ships in `forze_identity`, for every backend, as its own change before or with P1.** It bounds the scan this store pays (§5.4), which is why lookup tokens can stay P2 (row 8); without it they would move into P1. Its design must settle one constraint: a replayed rotated refresh token is caught as reuse, and revokes its family, even after it expired, because the reuse check runs before the expiry check (`token_lifecycle.py:361-391`). Deleting an expired rotated row turns that replay into an unknown token. So the purge keeps rows past expiry for a retention it states, or carries the family another way, and documents its detection horizon. Settled by the maintainer, 2026-12-03.

@@ -1,0 +1,82 @@
+# telltale: the graded decision rows of spec 0113. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 113
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Format 3 is opt-in: an exporter writes it only when given signers, and format 2 stays byte-identical. Locked because every existing archive and importer depends on format 2 being unchanged. Which format is the default is row 18.
+- id: 2
+  grade: LOCKED
+  text: |-
+    The signature covers the exact `manifest.json` bytes, framed as `signed_message("forze.portability.manifest/v3", bytes)`, in a detached `manifest.sig`. The verifier checks bytes, then parses; nothing is re-serialized. Locked because every signed archive's validity depends on this rule.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    Format detection comes from the signature file: with `manifest.sig` the manifest must be format 3 (verified when the importer has `trust`, else `unverified`); without, format 2, and a format-3 manifest without a signature is refused.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    Format 3 adds `export_id`, `created_at`, `files[].size`, `files[].digest` (`sha384:<hex>`), `encryption.suite` (replacing `algorithm`), `signature_policy {trust_domain, epoch}` and `support_files[] {path, size, digest}` (the spec shapes and the object lists), keeps every format-2 field, and refuses unknown fields and duplicate members.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    SHA-384 is the security digest. `sha256` stays as the content address and for comparison tooling, never as a format-3 integrity check. `content_digest` stays a reproducibility signal. The digest string names its algorithm, checked against the policy.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Storage index rows keep their format-2 shape. Each storage route gets a plaintext, never-sealed object list (`sha256`, `size`, `sha384` per stored object) committed in `support_files`, so every blob verifies before any key is unwrapped, sealed or not. After the unwrap and before the first write, the index rows and the object list must name the same objects. Blob paths resolve only as `objects/<sha256>` from such a row.
+- id: 7
+  grade: LOCKED
+  text: |-
+    For format 3, no write reaches the target until bounds, authenticity, strict parsing, claims, existing anchors, paths, the size and digest of every file and blob, and then the index check have passed, in that order, and no DEK is unwrapped before every byte has verified. Locked because a partial import cannot be undone by the plane.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    Format-3 path rules: relative POSIX, no empty, `.` or `..` components, no NUL or backslash, under the section prefix (or `specs/`), unique case-insensitively, no symlink in any component (`lstat`, `O_NOFOLLOW`), and no regular file anywhere in the archive outside `files`, `support_files` and the verified object lists.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    An importer given a sealer refuses a format-3 archive with no encryption record. An encryption suite outside the policy is refused before any unwrap, and unwrap happens only after every file and blob digest has verified.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    `ArchiveTrust(keyset, pinned=None, allow_legacy_unsigned=False, max_age=None)` on the importer. With trust, format 3 must verify and format 2 is refused unless allowed. Without trust, format 3 is `unverified` and format 2 `legacy_unsigned`. `ImportReport` gains `authenticity`, `export_id` and `signed_by`.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    A crypto policy (RFC 0100) that requires signed archives refuses unsigned exports, trust-less imports and format-2 imports with `core.crypto.policy_denied`. `allow_legacy_unsigned` cannot override it: the flag relaxes the importer's own trust settings, never the policy.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    `verify_archive(src, trust)` is an async library function in `forze_kits.integrations.portability`: no context, registry, KMS or network, no decryption. It verifies every byte of a format-3 archive. It reports `unknown`, never a pass, for what it cannot check: step 5's match with a target always, the index check for a sealed archive, and blob completeness for a sealed format-2 one. Not a `forze` command while `forze_cli` may not import `forze_kits`.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    Sealed files are byte-identical to format 2's. Recipient encryption (RFC 0106) is a later format version.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    A field added to the signed manifest after format 3 ships is a new format version, RFC 0065's included: if RFC 0065 ships first its fields are in format 3 from the start; otherwise they reach signed archives as format `"4"`. An older reader refuses a newer archive by its version check. RFC 0065's format-2 change needs no bump.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    Errors: `core.crypto.signature_invalid` (RFC 0107), and the proposed `archive_signature_missing`, `archive_unsigned_refused` and `archive_rejected` (`precondition`), naming the check and path, never content.
+- id: 16
+  grade: OPEN
+  text: |-
+    Default bounds for the manifest size, the signature file size, the file count and the object-list size. Settled against the largest real archive a deployment reports; configuration until then.
+- id: 17
+  grade: OPEN
+  text: |-
+    Whether format 3 also carries a per-source sequence number beside `created_at` for replay refusal. Settled by the first deployment that imports repeated exports from one source.
+- id: 18
+  grade: OPEN
+  text: |-
+    Whether format 2 stays the export default once format 3 ships, or a release makes signed export the default. A release decision the package leaves to maintainers (00 §7); settled at the release that ships P1, and format 2 stays the default until then.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Signatures verify under `trust.pinned` when the operator pins an older keyset for a restore, else under `trust.keyset`, the importer's current keyset, and a key the current keyset lists as revoked is refused under either. The archive's `signature_policy` claim is checked, never trusted: another trust domain or an epoch above the keyset's is refused, a lower epoch selects nothing, and a revoked key is refused whatever the archive claims (RFC 0107 §5.5–§5.6).

@@ -1,0 +1,82 @@
+# telltale: the graded decision rows of spec 0059. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 59
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    The posture lives in the **shared envelope**, not the FastAPI adapter. Every transport renders `error_envelope`, so an adapter-level fix leaves the others leaking — and the source proposal's version would have.
+- id: 2
+  grade: LOCKED
+  text: |-
+    A collapsed denial matches the not-found answer in **status, body and error code**. `X-Error-Code` is on every response, so a kept code is still an oracle.
+- id: 3
+  grade: LOCKED
+  text: |-
+    Handlers keep raising `authz`; the collapse happens at egress. The server-side record must retain the real kind, or logs and metrics can no longer distinguish a denial from a miss.
+- id: 4
+  grade: LOCKED
+  text: |-
+    Default is **off**. Enabling it changes what clients see, and doing that on upgrade would break every client that branches on 403.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    Ownership belongs in the lookup (`owned_by`), so a foreign row is not-found by construction rather than by a policy applied after the row was read. **Narrowed for batches by row 15.**
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The posture keys on **resource type**, not route, so every route over that type inherits it and partial adoption is harder to get wrong.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    `authz` without a resource still renders 403: an action-level denial reveals nothing about an object, and collapsing it would cost clarity for nothing.
+- id: 8
+  grade: OPEN
+  text: |-
+    How the envelope learns the resource type (a `details` convention versus a typed field on `CoreException`), and whether `owned_by` is a value object or a filter expression. **Decided by row 9.**
+- id: 9
+  grade: ASSUMED
+  text: |-
+    Decides row 8, departing from §5.1's "whose details name a covered resource type": the resource type is a typed optional `CoreException.resource_type` (a `details` convention a handler forgets fails open), and `owned_by` is a narrow `OwnedBy(field, value)` value object (a filter expression invites an ownership rule the post-cache check cannot evaluate). One namespace: document spec names; the authz hook copies `AuthzResource.resource_type`, so an app names its resources after its specs — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:32` (D-8, attempt 1).
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Departs from §5.1, which changes only a covered `AUTHORIZATION` error, to keep row 2: the backends' not-found texts differ and embed the id, so for a covered type a denial **and** a real not-found both render one fixed canonical envelope — `404`, `core.not_found`, `"Not found"`, no context, kind `NOT_FOUND` (the Socket.IO ack and the WS frame render the kind). A covered not-found no longer names its id — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:44` (D-2, attempt 1).
+- id: 11
+  grade: ASSUMED
+  text: |-
+    Departs from §5.1's "bound once at runtime construction": the posture is **process-wide** (a request task does not inherit a context variable set in the lifespan task), held by runtime scopes through a counted, locked binding: an overlapping scope asking for a different posture is refused, identical holders share it, and the posture in force before the first holder returns when the last one exits — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:303` (unlisted, attempt 2).
+- id: 12
+  grade: ASSUMED
+  text: |-
+    Elaborates row 7: only a denial carrying an `AuthzResource` names a type (`permission_denied`, `delegate_denied`); `scope_denied` (a whole-type policy denial) and `delegation_not_granted` (about two principals) stay 403 — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:80` (D-7, attempt 1).
+- id: 13
+  grade: ASSUMED
+  text: |-
+    The document cache stays keyed by pk; a row served through it is checked against `owned_by` before it is returned. Departs from §5.3's cache-key participation, which would have every write invalidate every owner's entry — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:92` (unlisted, attempt 1).
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Departs from §5.2, where the plural form filters: a foreign id in `get_many` fails the call as a missing id does (every backend's `get_many` raises on a missing id rather than returning a short list), and an owned batch fails with **one summary naming no id**: a list of only the missing ids would tell the caller the others exist — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:315` (D-5, attempt 2).
+- id: 15
+  grade: ASSUMED
+  text: |-
+    Narrows row 5 for batches: `get` puts the owner in the database predicate (it can lock, and a foreign row is neither returned nor locked); `get_many` checks the rows it read, since it takes no lock and a predicate would hide nothing more — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:152` (D-5, attempt 1).
+- id: 16
+  grade: ASSUMED
+  text: |-
+    Both document adapters tag a `NOT_FOUND` escaping any public coroutine method with their spec name, at one base class whose `__init_subclass__` also tags a subclass's overrides; a not-found that already names a type keeps it. A handler's own not-found is untagged unless it passes `resource_type=` — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:116` (unlisted, attempt 1).
+- id: 17
+  grade: ASSUMED
+  text: |-
+    `OwnedBy.check(spec)` refuses, before either read path runs, a field the database predicate cannot evaluate — missing from the read model, randomized-encrypted, or a lenient read field — as `configuration`, so the answer never depends on whether the row was cached — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:327` (unlisted, attempt 2).
+- id: 18
+  grade: ASSUMED
+  text: |-
+    Departs from §6's invariant per covered resource type: the history invariant is `denial_bodies_identical(*ops)`, grouped **by operation** (grouping by the exception's own type would miss the untagged not-found it exists to catch); the operation's error terminal records the rendered status and an envelope digest in the trace, never the text — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:164` (unlisted, attempt 1).
+- id: 19
+  grade: ASSUMED
+  text: |-
+    A locking read (`for_update`) always goes to the database, past the read cache: a cached copy cannot hold a row lock, and before this a cached spec's locking read locked nothing — see `.telltale/specs/0059-non-disclosing-denials/phases/p1.yaml:339` (unlisted, attempt 2).
