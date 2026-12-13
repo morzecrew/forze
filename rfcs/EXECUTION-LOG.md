@@ -23627,3 +23627,11 @@ registration per module call, read once per freeze.
   authn and needs its extra; tests pin the two equal."
 
 **Drift count: 0.** Four entries, D-2050 to D-2053, all `spec-gap`; D-2052 is flagged for P3.
+
+## Correction — row 5's close-out citation
+
+The row 5 close-out above cites `test_lifecycle_contributors.py::
+test_each_contributor_receives_the_framework_specs_beside_the_registry`. The test sits in a
+class, so its node id is `test_lifecycle_contributors.py::TestContributedSteps::
+test_each_contributor_receives_the_framework_specs_beside_the_registry`. Nothing else in the
+close-out changes.
