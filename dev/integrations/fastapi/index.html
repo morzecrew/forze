@@ -4141,6 +4141,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#refuse-requests-that-did-not-arrive-over-tls" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Refuse requests that did not arrive over TLS
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#map-errors-to-http" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7298,6 +7309,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#refuse-requests-that-did-not-arrive-over-tls" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Refuse requests that did not arrive over TLS
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#map-errors-to-http" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -8022,6 +8044,62 @@ carries the cookie, and it stays the defence for an app without the guard. Give 
 <p><strong>The docs page.</strong> The Scalar page <code>register_scalar_docs</code> serves sends its own
 <code>Content-Security-Policy</code>, naming the CDN it loads from and the hash of its inline script. A
 strict <code>content_security_policy</code> on the guard leaves it working.</p>
+<h2 id="refuse-requests-that-did-not-arrive-over-tls">Refuse requests that did not arrive over TLS<a class="headerlink" href="#refuse-requests-that-did-not-arrive-over-tls" title="Permanent link">&para;</a></h2>
+<p>A credential sent over plain HTTP can be read by anyone on the path. Where TLS ends is a
+deployment fact: the server itself, or a proxy in front. <code>InboundTransportGuard</code> takes that
+fact as a declaration, refuses a request that did not arrive over TLS by it, and caps the size
+of the headers that carry credentials:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi.middlewares</span><span class="w"> </span><span class="kn">import</span> <span class="n">Direct</span><span class="p">,</span> <span class="n">Gateway</span><span class="p">,</span> <span class="n">InboundTransportGuard</span><span class="p">,</span> <span class="n">TrustedProxies</span>
+
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">SecurityContextMiddleware</span><span class="p">,</span> <span class="n">ctx_dep</span><span class="o">=</span><span class="n">runtime</span><span class="o">.</span><span class="n">get_context</span><span class="p">,</span> <span class="n">authn</span><span class="o">=</span><span class="n">authn</span><span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">LoggingMiddleware</span><span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span>
+    <span class="n">InboundTransportGuard</span><span class="p">,</span>
+    <span class="n">termination</span><span class="o">=</span><span class="n">Gateway</span><span class="p">(</span><span class="n">trusted</span><span class="o">=</span><span class="n">TrustedProxies</span><span class="o">.</span><span class="n">parse</span><span class="p">([</span><span class="s2">"10.0.0.0/8"</span><span class="p">])),</span>
+    <span class="n">ctx_dep</span><span class="o">=</span><span class="n">runtime</span><span class="o">.</span><span class="n">get_context</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">EdgeGuardMiddleware</span><span class="p">,</span> <span class="n">origins</span><span class="o">=</span><span class="p">{</span><span class="s2">"https://app.example"</span><span class="p">})</span>
+</code></pre></div>
+<ul>
+<li><strong>Where TLS ends.</strong> <code>Direct()</code> says the ASGI server terminates TLS: a request arrived over TLS
+  when its scheme is <code>https</code> or <code>wss</code>. <code>Gateway(trusted=...)</code> says a proxy does: a request
+  arrived over TLS when the proxy connected over TLS, or when the peer is one of <code>trusted</code> and
+  the rightmost <code>X-Forwarded-Proto</code> value is <code>https</code> (<code>proto_header</code> names another header).
+  <code>trusted</code> holds the same kind of networks as the client address's <code>trusted_proxies</code>. Every
+  other forwarded header is ignored, and so is the proto header from any other peer. uvicorn's
+  own proxy-header handling (<code>--proxy-headers</code>, on by default for a peer at <code>127.0.0.1</code>) sets
+  the scheme before the guard reads it, so the peers it trusts count too. Trust the proxy in one
+  place: <code>trusted</code>, or the server's <code>--forwarded-allow-ips</code>.</li>
+<li><strong>Report, then enforce.</strong> A plaintext request is judged by the runtime's
+  <a href="../../running-in-prod/production-posture/#transport-floor">transport floor</a>, read through
+  <code>ctx_dep</code>, under the target <code>forze_fastapi:InboundTransportGuard</code> and the rule
+  <code>plaintext transport</code>. By default it is logged once per process, as
+  <code>transport.leg.below_floor</code>, and served. With <code>TransportPolicy(enforce=True)</code> in production it
+  answers <code>403 inbound_plaintext_refused</code> before the app runs. Outside production it is only
+  logged, and an <code>Exempt</code> naming the target serves it in production too.</li>
+<li><strong>Credential headers.</strong> <code>Authorization</code>, <code>Cookie</code> and <code>Sec-WebSocket-Protocol</code> are each capped
+  at <code>max_credential_bytes</code>, every instance of one header counted together. A request over the
+  cap answers <code>431 inbound_credential_too_large</code>, with the cap in its <code>context</code> as <code>max_bytes</code>,
+  in every environment. The default, 12,288 bytes, admits an access token at its largest
+  (8,192 bytes, with <code>Bearer</code>). uvicorn's httptools parser puts no limit on a header, so the
+  cap is the bound the app keeps; a proxy in front keeps its own, which may be lower (nginx
+  refuses a header line over 8 KiB by default).</li>
+<li><strong>HSTS.</strong> <code>Direct(hsts_max_age=31536000)</code> sends <code>Strict-Transport-Security</code> on every response
+  to a TLS request, unless the response already carries one. Under <code>Gateway</code> the gateway sends
+  it, since that is where TLS ends.</li>
+</ul>
+<p>A refused WebSocket upgrade is closed with 1008 before it is accepted. Refusals render in the
+app's <a href="#problem-documents-and-statuses-per-code"><code>ErrorRendering</code></a>, carry
+<code>Cache-Control: no-store</code>, and are logged at <code>info</code> on the <code>fastapi.transport</code> logger without
+the header that was refused. The runtime's guard is read only for a request that did not arrive
+over TLS.</p>
+<p><strong>Order.</strong> Add it after every forze middleware that reads a credential and before
+<code>EdgeGuardMiddleware</code>, so it runs inside the edge guard and before anything reads
+<code>Authorization</code> or a cookie. <code>check_edge_guard</code> refuses it outside the edge guard, as it refuses
+any forze middleware there. Without the edge guard, add it after every other forze middleware
+but <code>AllowlistCORSMiddleware</code>. A Socket.IO or <abbr title="Model Context Protocol">MCP</abbr> app served
+on its own is wrapped instead; see <a href="../socketio/#refuse-plaintext-connections">Socket.IO</a> and
+<a href="../mcp/#refuse-plaintext-requests"><abbr title="Model Context Protocol">MCP</abbr></a>.</p>
 <h2 id="map-errors-to-http">Map errors to HTTP<a class="headerlink" href="#map-errors-to-http" title="Permanent link">&para;</a></h2>
 <p><code>register_exception_handlers</code> turns a <code>CoreException</code> into a response — the kind
 decides the status, the <code>code</code> rides both the body and the <code>X-Error-Code</code> header, and
@@ -8630,6 +8708,10 @@ runs them. The surface, at a glance:</p>
 <tr>
 <td><code>EdgeGuardMiddleware</code> / <code>SecureHeaders</code></td>
 <td>refuse a request for a host the app does not serve, an unsafe one from an origin it does not accept, and a body over its route's cap; security headers on every response</td>
+</tr>
+<tr>
+<td><code>InboundTransportGuard</code> / <code>Direct</code> / <code>Gateway</code></td>
+<td>refuse a request that did not arrive over TLS under the transport floor, and a credential header over its cap; HSTS where the app terminates TLS</td>
 </tr>
 <tr>
 <td><code>CustomHeadersMiddleware</code> / <code>LoggingMiddleware</code></td>

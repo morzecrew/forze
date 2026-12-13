@@ -7455,6 +7455,10 @@ it is:</p>
 own leg upstream, and forze cannot see it. Name the upstream arrangement in the local leg's
 <code>attested_by</code>; a remote proxy is judged as a normal leg to the proxy. The guard also reads each
 leg's configuration, not the wire: a clean log means every leg is configured to encrypt and verify.</p>
+<p><strong>Inbound requests.</strong> The same floor decides whether <code>InboundTransportGuard</code> refuses a request
+that did not arrive over TLS, under the target <code>forze_fastapi:InboundTransportGuard</code>; see
+<a href="../../integrations/fastapi/#refuse-requests-that-did-not-arrive-over-tls">FastAPI → Refuse requests that did not arrive over
+TLS</a>.</p>
 <p><a href="../transport-security/">Transport security</a> lists what each driver's leg reads and how it passes.</p>
 <h2 id="crypto-assurance">Crypto assurance<a class="headerlink" href="#crypto-assurance" title="Permanent link">&para;</a></h2>
 <p>A crypto policy says what the deployment requires of its cryptography, purpose by purpose:

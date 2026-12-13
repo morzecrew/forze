@@ -7399,6 +7399,11 @@ leg is read from, the settings it treats as verification off, and how to make it
 <td>the Redis backplane, each time it connects</td>
 <td><code>forze_socketio:FanoutRedisManager</code></td>
 </tr>
+<tr>
+<td><code>forze_fastapi</code></td>
+<td>each inbound request that did not arrive over TLS, through <code>InboundTransportGuard</code> (<a href="../../integrations/fastapi/#refuse-requests-that-did-not-arrive-over-tls">FastAPI</a>)</td>
+<td><code>forze_fastapi:InboundTransportGuard</code></td>
+</tr>
 </tbody>
 </table>
 <p>A tenant-routed client in any other package reports <code>transport not judged</code>. A static client in

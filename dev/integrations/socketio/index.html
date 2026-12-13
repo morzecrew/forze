@@ -4100,6 +4100,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Build the server">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#refuse-plaintext-connections" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Refuse plaintext connections
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7116,6 +7133,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Build the server">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#refuse-plaintext-connections" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Refuse plaintext connections
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7412,6 +7446,23 @@ socket, and at a few thousand sockets in a room scheduling them costs more than 
 send that does wait carries on beside the others, as the library's would, and the same
 packets reach the same sockets. Pass <code>client_manager=AsyncManager()</code> to keep the library's
 manager.</p>
+<h3 id="refuse-plaintext-connections">Refuse plaintext connections<a class="headerlink" href="#refuse-plaintext-connections" title="Permanent link">&para;</a></h3>
+<p>Wrap the ASGI app in FastAPI's <code>InboundTransportGuard</code> (the <code>fastapi</code> extra) to refuse a polling
+request or an upgrade that did not arrive over TLS, in production under an enforcing transport
+floor, and to cap its credential headers:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi.middlewares</span><span class="w"> </span><span class="kn">import</span> <span class="n">Direct</span><span class="p">,</span> <span class="n">InboundTransportGuard</span>
+
+<span class="n">asgi</span> <span class="o">=</span> <span class="n">InboundTransportGuard</span><span class="p">(</span>
+    <span class="n">build_socketio_asgi_app</span><span class="p">(</span><span class="n">sio</span><span class="p">),</span>
+    <span class="n">termination</span><span class="o">=</span><span class="n">Direct</span><span class="p">(</span><span class="n">hsts_max_age</span><span class="o">=</span><span class="mi">31536000</span><span class="p">),</span>  <span class="c1"># or Gateway(trusted=...) behind a proxy</span>
+    <span class="n">ctx_dep</span><span class="o">=</span><span class="n">runtime</span><span class="o">.</span><span class="n">get_context</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>It behaves as on a FastAPI app; <a href="../fastapi/#refuse-requests-that-did-not-arrive-over-tls">FastAPI → Refuse requests that did not arrive over
+TLS</a> has the rules. Mounted on a FastAPI
+app that already has the guard, the Socket.IO app is covered. The guard reads headers only: a
+token in the Socket.IO <code>auth</code> payload travels inside the connection, and the cap does not reach
+it.</p>
 <h2 id="route-commands-to-operations">Route commands to operations<a class="headerlink" href="#route-commands-to-operations" title="Permanent link">&para;</a></h2>
 <p>Declare commands on a namespace router — each maps an event to an operation, with
 typed payload and optional ack — then bind them through the adapter:</p>

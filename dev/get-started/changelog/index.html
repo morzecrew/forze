@@ -12234,6 +12234,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>GCS and the Socket.IO Redis backplane meet the transport floor.</strong> A GCS client runs on an HTTP session built on the policy's context where the policy asks for one. The backplane is judged each time it connects; the realtime gateway step binds the runtime's guard, so a refused backplane stops the boot.</p>
 </li>
 <li>
+<p><strong><code>InboundTransportGuard</code> refuses plaintext requests and caps credential headers.</strong> For FastAPI, Socket.IO and <abbr title="Model Context Protocol">MCP</abbr> apps; <code>Direct()</code> or <code>Gateway(trusted=...)</code> says where TLS ends. Plaintext follows the transport floor via <code>ctx_dep</code>; a credential header over <code>max_credential_bytes</code> (12,288) gets 431.</p>
+</li>
+<li>
 <p><strong>Each transport leg reports its key-exchange group, in report mode.</strong> With a posture and <code>CryptoDepsModule(required_crypto=...)</code>, the runtime records one <code>transport</code> record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new <code>HttpClient</code> connection reports its group. Other legs read <code>unknown</code>. Nothing is refused.</p>
 </li>
 <li>
