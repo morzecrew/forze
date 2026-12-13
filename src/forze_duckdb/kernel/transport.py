@@ -210,16 +210,24 @@ def _is_socket(name: str) -> bool:
     return not name or name.startswith(("/", "@"))
 
 
-def _pg_channel(hosts: str, addresses: str | None) -> tuple[Channel, bool]:
+def _pg_channel(hosts: str, addresses: str | None, service: bool) -> tuple[Channel | None, bool]:
     """``(channel, mixed)`` for the hosts libpq tries in turn, each with its own
     ``hostaddr`` entry: a set address is a TCP connection to it, else an empty host, a path or
     ``@name`` is a Unix socket, and a name a network host. ``mixed`` is a list holding a Unix
-    socket and a network host, which no single local-leg declaration covers."""
+    socket and a network host, which no single local-leg declaration covers.
+
+    Under a *service*, whose file may set ``hostaddr``, the channel is ``tcp`` where every host
+    is a network host, and ``None``, undetermined, where one may be a Unix socket."""
+
+    names = hosts.split(",")
+
+    if service:
+        return (None if any(map(_is_socket, names)) else "tcp"), False
 
     channels: set[Channel] = {
         channel_of(address) if address else "unix" if _is_socket(name) else channel_of(name)
         for address, name in zip_longest(
-            addresses.split(",") if addresses else [], hosts.split(","), fillvalue=""
+            addresses.split(",") if addresses else [], names, fillvalue=""
         )
     }
 
@@ -236,15 +244,18 @@ def metadata_leg(host: str, port: int, *, target: str) -> TransportLeg:
     from ``PGSSLMINPROTOCOLVERSION``, else TLS 1.2. It sets no ``hostaddr`` either, so libpq
     connects to ``PGHOSTADDR`` where it is set, over TCP, whatever *host* names. A *host* list
     is tried in turn: one holding a Unix socket and a network host may connect in plaintext.
+
+    libpq reads each of these settings from the service file ``PGSERVICE`` names before its
+    variable. That file is not read here, so under a service each is undetermined.
     """
 
-    channel, mixed = _pg_channel(host, os.environ.get("PGHOSTADDR"))
-    encrypted, chain, hostname = _PG_MODES.get(
-        os.environ.get("PGSSLMODE") or "prefer", (None, None, None)
-    )
+    service = bool(os.environ.get("PGSERVICE"))
+    channel, mixed = _pg_channel(host, os.environ.get("PGHOSTADDR"), service)
+    mode = None if service else os.environ.get("PGSSLMODE") or "prefer"
+    encrypted, chain, hostname = _PG_MODES.get(mode or "", (None, None, None))
 
     version = os.environ.get("PGSSLMINPROTOCOLVERSION")
-    floor = TlsFloor.TLS1_2 if version is None else _PG_VERSIONS.get(version)
+    floor = None if service else TlsFloor.TLS1_2 if version is None else _PG_VERSIONS.get(version)
 
     if channel == "unix" or mixed:
         # libpq never encrypts a Unix socket, which a mixed list may connect over.
@@ -254,7 +265,7 @@ def metadata_leg(host: str, port: int, *, target: str) -> TransportLeg:
         target=target,
         kind="database",
         host=host,
-        channel=channel,
+        channel=channel or "tcp",
         encrypted=encrypted,
         verifies_chain=chain,
         verifies_hostname=hostname,

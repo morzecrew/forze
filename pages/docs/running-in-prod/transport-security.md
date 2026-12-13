@@ -295,8 +295,9 @@ runs in. Either one refusing halts the run.
     reads `PGSSLMODE` and `PGSSLMINPROTOCOLVERSION`, and connects to `PGHOSTADDR` where it is
     set. The default, `prefer`, verifies nothing and may fall back to plaintext; `verify-full`
     passes. A host that is a path or starts with `@` is a Unix socket. libpq tries a host list in
-    turn, so a list holding a Unix socket and a network host is plaintext. An `s3://` data path
-    adds its store's leg.
+    turn, so a list holding a Unix socket and a network host is plaintext. A service file
+    (`PGSERVICE`) comes before those variables and is not read, so under one the leg is
+    undetermined. An `s3://` data path adds its store's leg.
 - **Not judged:** a destination only a statement names: a URL in a query, a raw scan
   expression, a raw `CREATE SECRET`, a bootstrap statement. The same holds for the store an
   `s3://` or `gs://` path reaches through a raw secret. A `DeltaSource` over `http(s)` is read by

@@ -64,7 +64,7 @@ _PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy
 
 @pytest.fixture(autouse=True)
 def _no_ambient_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (*_PROXIES, "PGSSLMODE", "PGSSLMINPROTOCOLVERSION", "PGHOSTADDR"):
+    for name in (*_PROXIES, "PGSSLMODE", "PGSSLMINPROTOCOLVERSION", "PGHOSTADDR", "PGSERVICE"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -373,6 +373,19 @@ class TestTheLeg:
                 ("@pg-meta", "unix", *_CLEAR, None),
                 (LOCAL_UNDECLARED,),
             ),
+            # A service file comes before the variables, and may set any of them.
+            (
+                {"PGSERVICE": "lake", "PGSSLMODE": "verify-full"},
+                "meta.example",
+                ("meta.example", "tcp", None, None, None, None, 5432),
+                (UNDETERMINED,),
+            ),
+            (
+                {"PGSERVICE": "lake", "PGSSLMODE": "disable"},
+                "/var/run/postgresql",
+                ("/var/run/postgresql", "tcp", None, None, None, None, 5432),
+                (UNDETERMINED,),
+            ),
         ],
         ids=[
             "prefer",
@@ -386,6 +399,8 @@ class TestTheLeg:
             "hostaddr-list",
             "network-list",
             "abstract-socket",
+            "service",
+            "service-socket",
         ],
     )
     def test_a_ducklake_metadata_database(
