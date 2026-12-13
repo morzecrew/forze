@@ -12343,6 +12343,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong>A Postgres document route unchecked without a spec registry names the fix:</strong> wire <code>PostgresLifecycleModule(documents=, specs=)</code>, which reconciles no inventory, with <code>forze_identity.spec_contributions()</code> for identity routes (<code>second_factors=True</code> or <code>webauthn=True</code> for second-factor or passkey ones).</p>
 </li>
+<li>
+<p><strong>An <code>Aead</code> outside the suite catalogue is refused.</strong> <strong>Breaking:</strong> building a <code>Keyring</code> or <code>EnvelopeCipher</code> over one, or wiring a <code>CryptoDepsModule</code> with one, raises <code>configuration</code> (<code>core.crypto.aead_uncatalogued</code>) instead of warning. Re-seal its values under <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code> before upgrading.</p>
+</li>
 </ul>
 <h3 id="deprecated">Deprecated<a class="headerlink" href="#deprecated" title="Permanent link">&para;</a></h3>
 <ul>

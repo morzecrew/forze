@@ -7391,6 +7391,11 @@ primitives:</p>
 <td><code>suite()</code>, <code>suite_by_code()</code>, <code>v1_suite()</code> and <code>CryptoPolicy.require</code>, for a suite id, wire code or label outside the catalogue</td>
 </tr>
 <tr>
+<td><code>core.crypto.aead_uncatalogued</code></td>
+<td><code>configuration</code></td>
+<td>building a <code>Keyring</code> or an <code>EnvelopeCipher</code>, or calling a <code>CryptoDepsModule</code>, over an AEAD whose name no catalogued suite carries; the message names the class and says to wire <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code> (<a href="../../identity-tenancy-enc/encryption/#reading-more-than-one-aead">Reading more than one AEAD</a>)</td>
+</tr>
+<tr>
 <td><code>core.crypto.policy_denied</code></td>
 <td><code>validation</code></td>
 <td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite; <code>ensure_evidence()</code> in enforce mode, when the component's current evidence fails a requirement</td>

@@ -7643,9 +7643,11 @@ never retried under another suite.</p>
 <p>Writes always seal under the wired AEAD, so the bytes a keyring writes do not depend on the
 policy. <code>parse_envelope</code> returns a <code>ParsedEnvelope</code> that names the suite, for code that reads
 envelopes itself.</p>
-<p>An AEAD of your own, whose name the table does not know, keeps opening only values that carry
-its own name, and a keyring or <code>EnvelopeCipher</code> built over it logs a warning: a later release
-refuses it at wiring. Wire <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code> instead.</p>
+<p>An AEAD of your own, whose name the table does not know, is refused. Building a keyring or an
+<code>EnvelopeCipher</code> over it, or calling a <code>CryptoDepsModule</code> wired with it, raises <code>configuration</code>
+(<code>core.crypto.aead_uncatalogued</code>). Wire <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code> instead, or
+propose the construction upstream. No reader opens the values such an AEAD sealed, so re-seal
+them under a framework AEAD before you upgrade.</p>
 <h2 id="wiring-the-keyring">Wiring the keyring<a class="headerlink" href="#wiring-the-keyring" title="Permanent link">&para;</a></h2>
 <p><code>CryptoDepsModule</code> composes the whole stack from a key backend and a directory
 that maps a tenant to its KEK reference:</p>
