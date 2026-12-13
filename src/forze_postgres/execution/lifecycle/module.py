@@ -90,10 +90,10 @@ class PostgresLifecycleModule(LifecycleModule):
     so one boot names every table that needs a migration. A bound route :attr:`specs` omits is
     left to the deps module, which sees the framework specs the deps registry collected: it
     covers a framework-owned route with its own step and refuses any other route with
-    ``postgres_schema_spec_uncatalogued`` when the runtime is built, if it is one of the
-    runtime's deps modules: wiring passed as built ``Deps`` gets neither. Behind a partitioned
-    introspector the step covers no route, since startup binds no tenant to read a catalog for.
-    Not with :attr:`schema_specs`."""
+    ``postgres_schema_spec_uncatalogued`` when the runtime is built, whether the runtime is given
+    it as a module or as the ``Deps`` it builds. Behind a partitioned introspector the step
+    covers no route, since startup binds no tenant to read a catalog for. Not with
+    :attr:`schema_specs`."""
 
     specs: SpecRegistry | FrozenSpecRegistry | None = None
     """The spec registry describing :attr:`documents`: the one the runtime is built with, if
