@@ -1,0 +1,42 @@
+# telltale: the graded decision rows of spec 0090. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 90
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    The registry refuses to build unless a guard declares authorization (`durable_admin_guards_unauthorized`), with `trust_guards=True` for guards forze cannot inspect. These routes change runs; an unguarded build must not be possible by accident.
+- id: 2
+  grade: ASSUMED
+  text: |-
+    Five operations: `list_runs`, `get_run`, `cancel_run`, `requeue_failed`, `requeue_quarantined`. No purge route; the retention step deletes finished runs.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    `DurableRunAdminPort` gains `get_run(run_id) -> DurableRunRecord \| None`, tenant-scoped and decrypting as `list_runs` does. **Breaking** for implementers outside forze.
+- id: 4
+  grade: LOCKED
+  text: |-
+    Responses leave out run input and output unless the registry is built with `payloads="included"`. They are often personal data, decrypted on the way out.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    `idempotency_key` and `tenant_id` are never in a response; `error` always is.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    `list_runs` is a GET with query parameters, `limit` capped at 200; the cursor is the port's, forward only.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    `cancel_run` on a backend without cancel raises `precondition`, code `durable_cancel_unsupported`.
+- id: 8
+  grade: LOCKED
+  text: |-
+    The routes act within the bound tenant. With `tenant_required=True`, the default, a call with no tenant bound is refused (`tenant_required`) before the port, which would otherwise act on every tenant's runs; a single-tenant deployment passes `False`.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    The routes sit under `/durable/runs`; `path_overrides` changes them. Single-run routes use `{id}`, as `id_endpoint` requires.

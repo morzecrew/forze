@@ -1,0 +1,206 @@
+# telltale: the graded decision rows of spec 0080. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 80
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Forze never executes DDL against an owned table: not at startup, not from the CLI, and not during tenant provisioning. It prints SQL, and the consumer's migration tool applies it. Applying from forze would split the migration history and take unscheduled production locks. Reversing this reopens RFC 0066 §5.4.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Accepted by the maintainer, 2026-11-04 (§10 Q1): the beta rule is amended, not dropped. Forze still ships no runtime migration code: no dual reads, no transition shims, no DDL it runs. What changes: every change to an owned table's shape lands as an edit to its declaration in the same PR, and a stored-format change ships a guarded rewrite statement in its CHANGELOG entry. The declaration edit replaces the docstring edit made today.
+- id: 3
+  grade: LOCKED
+  text: |-
+    The delta is computed against the live catalog, never as fixed text between two forze versions. Surveyed databases name one index three ways and span 0.15.1 to 0.21.0, and nothing records which forze version a database is at.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    Indexes are identified by shape and created unnamed. A declared index matches a b-tree over the same keys in the same order and direction, with the same uniqueness and predicate, default operator classes and collations, and nulls compared as declared: distinct, as Postgres has them, unless the declaration says `NULLS NOT DISTINCT`. `INCLUDE` columns do not count against it, and a unique one matches only when immediate. A retired index is dropped under the name the catalog reports, and only on a retired match: a b-tree with a forze-declared retired shape's keys, not unique, backing no constraint, with exactly the retired predicate, no `INCLUDE` columns, and default operator classes and collations. Any other index with the retired keys gets a refusal comment. Amended by the maintainer on 2026-11-24 and 2026-11-25. (D-315, D-319, D-367)
+- id: 5
+  grade: ASSUMED
+  text: |-
+    One declaration per owned table, built from the adapter's config, is the only copy. Docstrings point at it, reference-page SQL is tested against its render, and integration tests create tables from it.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The diff prints only safe statements: `CREATE TABLE`, `ADD COLUMN` (nullable or with a constant default, checked as it prints), and `CREATE`/`DROP INDEX CONCURRENTLY`. A type change, a tightened nullability, a column drop, an unsafe added column or an ambiguous retired index comes out as a commented refusal. Undeclared columns and indexes are never touched.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    The diff's guarantee against writing is a read-only database role, which the how-to and `--help` require. Its `READ ONLY` transaction guards only against forze's own mistakes, since the session can switch it back. It takes its DSN only from `FORZE_SCHEMA_DSN` (a flag would leak it to shell history and `ps`), and loads relation names from a `--deps module:attr` naming a `PostgresDepsModule`. It does not reuse `OpsApp`, which needs a registry and an identity this command does not use.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    P1 covers only the three durable tables, where the observed 0.18 pain was. It ships `sql` and `diff` over table, column, index and retired shapes, with free-text comments in place of `since`. P2 adds the other eight store tables (outbox, delivery log, HLC checkpoint, inbox, idempotency, counters, principal epochs, rotating credentials), structured `since`/`retired_in`, `--keep-retired`, repeated `--tenant`, the startup step, and framework-owned document specs, whose verify half already exists.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    Postgres only. Mongo is demand-gated: none of the five surveyed consumers wires `forze_mongo`, and its schema-free delta reduces to indexes.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Declared keys and predicates are matched against the catalog as normalized text, with `AND`/`OR` compared as a tree. Every cast is kept except two kinds: a cast on a literal whose type has no modifier, and, in a predicate, a cast to plain `text` on a `text` or `varchar` column, which is dropped with the parentheses around the lone column. A declared literal carries no cast, and a declaration that casts one is refused when it is built. Accepted by the maintainer on 2026-11-24, amended on 2026-11-25. (D-307, D-319, D-326, D-328, D-339)
+- id: 11
+  grade: ASSUMED
+  text: |-
+    A repeated `--tenant UUID` binds each tenant-scoped relation once per tenant, through its resolver, awaited where it returns an awaitable; tenants whose resolver names one table bind it once. There is no tenant source. Without `--tenant`, such a relation is skipped with a warning. Accepted by the maintainer on 2026-11-25. (D-350)
+- id: 12
+  grade: ASSUMED
+  text: |-
+    `forze schema diff` exits `0` with nothing to apply, `10` with statements to apply, and `11` on a refusal, a warning or a skipped relation, which wins over `10`. `1`, `2`, `75` and `78` keep RFC 0077's meanings. A refused login, a missing grant and a configuration error while `--deps` loads exit `78`. Accepted by the maintainer on 2026-11-24. (D-308, D-321)
+- id: 13
+  grade: ASSUMED
+  text: |-
+    The opt-in is `PostgresLifecycleModule(owned_schema=owned_relations(deps))`, with `owned_schema_step_name` defaulting to `postgres_owned_schema_validate`, mirroring `schema_specs`. A tenant-scoped relation is skipped with a warning. Accepted by the maintainer on 2026-11-25. (D-351)
+- id: 14
+  grade: ASSUMED
+  text: |-
+    The P2 startup step refuses whatever makes the adapter's reads or writes fail: a missing table, required column or required index; a type of another family; a primary key on other columns, or a deferrable one; a unique index that breaks a conflict target; a column `NOT NULL` where the adapter writes `NULL`; a relation that is not a table; or a partitioned table with no partition. It warns on everything else and leaves the lazy probes in place. Amended by the maintainer on 2026-11-25. (D-352)
+- id: 15
+  grade: ASSUMED
+  text: |-
+    Data rewrites are not detected until P3. Until then they ship as guarded **Migration:** SQL in the CHANGELOG, and every diff header says the output covers shape only.
+- id: 16
+  grade: LOCKED
+  text: |-
+    Nothing read from the catalog reaches the printed SQL raw. Every identifier (schema, table, index, column, type) is quoted with `quote_ident` semantics, and comment text has CR and LF stripped. The consumer applies the file with migration privileges, so a departure here is an injection.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    An invalid index, declared or a retired match, is dropped only when no `CREATE INDEX` may be in progress on its table (`pg_stat_progress_create_index`). Otherwise the diff warns and prints nothing for it, because `indisvalid = false` is also the state of another session's running `CONCURRENTLY` build. A build whose table the role cannot see counts as one on every table. An invalid declared index beside a valid match is only dropped, not recreated. While a declared index on the table may still be building, no retired index on it is dropped. Amended by the maintainer on 2026-11-24 and 2026-11-25. (D-316, D-327, D-344)
+- id: 18
+  grade: ASSUMED
+  text: |-
+    The declaration types and `owned_relations` are exported from `forze_postgres`. `owned_relations` returns the bound relations and the skipped routes, and both commands print each skipped route on stderr. Accepted by the maintainer on 2026-11-24. (D-309)
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Forze quotes identifiers with its own copy of `quote_ident`'s rule and Postgres 18's keyword list, tested against the server's. Comments replace every control character and line separator. Accepted by the maintainer on 2026-11-24. (D-310)
+- id: 20
+  grade: ASSUMED
+  text: |-
+    A tenant-aware table's shape adds the `tenant_id`-leading scan indexes beside the plain ones. The switch stands for "scans here run bound": a deployment that binds tenants without it creates the variants itself, and the diff leaves them alone. Accepted by the maintainer on 2026-11-24. (D-311, D-322)
+- id: 21
+  grade: ASSUMED
+  text: |-
+    A unique table constraint is declared as a required unique index, which an existing constraint's index matches by shape. Accepted by the maintainer on 2026-11-24. (D-312)
+- id: 22
+  grade: ASSUMED
+  text: |-
+    Snapshots before this release are transcribed from the reference page at each tag; each release then adds its own from `forze schema sql`. Accepted by the maintainer on 2026-11-24. (D-313)
+- id: 23
+  grade: ASSUMED
+  text: |-
+    Column types compare by family: `text`, `varchar`, `char` and `citext` are one, the integer widths are one, and every other type is its own. Within a family, a column narrower than declared is refused: a smaller integer, or a length-limited text type, `name` included. Accepted by the maintainer on 2026-11-24. (D-314, D-323, D-327)
+- id: 24
+  grade: ASSUMED
+  text: |-
+    The primary key compares as a set of columns. In another order it is a note suggesting an index on the declared leading column, unless a valid, full b-tree already leads with it. A deferrable primary key is refused. A relation that is not a plain table is refused, unless forze declares it partitioned (row 40). A new table's indexes are built without `CONCURRENTLY`, and one diff reads one snapshot. Accepted by the maintainer on 2026-11-24, amended on 2026-11-25. (D-317, D-319, D-330, D-331, D-333)
+- id: 25
+  grade: ASSUMED
+  text: |-
+    A column declared nullable and found `NOT NULL` is refused, since the adapter writes `NULL` to it. Accepted by the maintainer on 2026-11-24. (D-320)
+- id: 26
+  grade: ASSUMED
+  text: |-
+    Every conflict target the adapter writes to, each declared unique index and the primary key, is checked for a unique index that breaks it. A deferrable one the target infers is refused. A `NULLS NOT DISTINCT` one on the target's nullable keys is refused whether or not it is inferred, unless its predicate has `<key> IS NOT NULL` for every nullable key. The refusal comments `DROP CONSTRAINT` for an owning constraint and `DROP INDEX` otherwise, and suggests no drop when a foreign key depends on the index. Accepted by the maintainer on 2026-11-24. (D-324, D-325, D-329, D-331)
+- id: 27
+  grade: ASSUMED
+  text: |-
+    Framework-owned document tables are derived from their `DocumentSpec` and the route's `PostgresDocumentConfig` by one renderer in `forze_postgres`, over core contracts only. They are not declared by hand, since `forze_postgres` may import neither `forze_identity` nor `forze_kits`. A unit test runs the startup validator's column, type and nullability checks over every rendered framework spec. Amendment of 2026-11-24 (§5.7).
+- id: 28
+  grade: ASSUMED
+  text: |-
+    A document route is owned when it is bound read-write and the spec registry catalogues its spec as `FRAMEWORK`. `KIT` is not enough, since `AggregateKit` registers the application's spec as `KIT`. `forze_kits` registers its progress, audit, realtime mailbox and cursor, and stored-file specs as `FRAMEWORK`, progress moving from `KIT`. Read-only routes, and a read relation other than the write relation, are not rendered. A `FRAMEWORK` registration replaces another source's for an equal spec, whatever the merge order. Amendment of 2026-11-24 (§5.7), extended by the maintainer on 2026-11-25. (D-374)
+- id: 29
+  grade: ASSUMED
+  text: |-
+    The CLI takes the registry as `--specs MODULE:ATTR`, naming a `SpecRegistry` or a `FrozenSpecRegistry`. Without it both commands cover the store tables only. Row 7's refusal of `OpsApp` stands. Amendment of 2026-11-24 (§5.7).
+- id: 30
+  grade: ASSUMED
+  text: |-
+    Every document table has the base columns `id uuid`, `rev integer`, `created_at timestamptz` and `last_update_at timestamptz`, all `NOT NULL`, keyed on `(id)`. A tenant-aware route adds `tenant_id uuid NOT NULL`, and the key stays `(id)`. Amendment of 2026-11-24 (§5.7).
+- id: 31
+  grade: ASSUMED
+  text: |-
+    Each annotation emits one type, per §5.7's table. `T \| None` is nullable and anything else `NOT NULL`. A literal default or an empty collection factory renders as `DEFAULT`, as JSON on a `jsonb` column. A sealed field is `text` whatever its annotation, with no default, and startup accepts a text or JSON column for it. Any other annotation outside the table is refused at render. Amendment of 2026-11-24 (§5.7), narrowed by the maintainer on 2026-11-25. (D-364, D-372, D-375)
+- id: 32
+  grade: ASSUMED
+  text: |-
+    `int` emits `integer`, as every published page prints it. A field that may hold a 64-bit value is annotated with a backend-neutral width marker in `forze.base.primitives`, `Int64`, an `Annotated[int, …]` alias, and emits `bigint`. The realtime mailbox's packed HLC adopts it, and a test requires it of every field holding a packed HLC. A size in bytes adopts it too, as the stored-file `size` does. Accepted by the maintainer on 2026-11-25 (§10 Q6), and extended the same day. (D-365)
+- id: 33
+  grade: ASSUMED
+  text: |-
+    An unfiltered `UniqueTogether` guarantee that holds after every write, declared or implied, renders as a required unique index, led by `tenant_id` on a tenant-aware route, and `NULLS NOT DISTINCT` where a nullable key counts `NULL` as one value. Any other guarantee is refused at render in P2c. Amendment of 2026-11-24 (§5.7), narrowed by the maintainer on 2026-11-25. (D-367, D-368)
+- id: 34
+  grade: ASSUMED
+  text: |-
+    A spec declares the indexes its correctness relies on but that are not storage guarantees, such as identity's unique `username`, in a backend-neutral field on `DocumentSpec`. A store that can keep such an index keeps it, and one that cannot ignores it. The renderer prints each as a required index, and the validator may report one missing. A required index may name a materialized field. Accepted by the maintainer on 2026-11-25 (§10 Q7), and extended the same day. (D-366, D-376)
+- id: 35
+  grade: ASSUMED
+  text: |-
+    P2c renders no triggers, functions or history tables. A route with `bookkeeping_strategy="database"` gets a note that its trigger is the application's. Amendment of 2026-11-24 (§5.7).
+- id: 36
+  grade: ASSUMED
+  text: |-
+    The P2b startup step covers the store tables only; document tables stay with the existing document schema step. Amendment of 2026-11-24 (§5.7).
+- id: 37
+  grade: ASSUMED
+  text: |-
+    The published DDL of framework specs (the identity recipe's tables, the audit and progress pages) is checked against the render, and the recipe names the session table for its spec. Amendment of 2026-11-24 (§5.7).
+- id: 38
+  grade: ASSUMED
+  text: |-
+    P2 ships as three PRs: P2a the store tables, P2b repeated `--tenant` and the startup step, and P2c the framework-owned document tables. Accepted by the maintainer on 2026-11-24, with the P2 plan.
+- id: 39
+  grade: ASSUMED
+  text: |-
+    Routes that name one table bind it once. Its shape is the union of theirs: a column one route's switch leaves out stays while another declares it, and a column or index either side requires is required. Two different stores on one table are refused as `postgres_owned_relation_shared`. Accepted by the maintainer on 2026-11-25. (D-332)
+- id: 40
+  grade: ASSUMED
+  text: |-
+    The outbox's delivery log is a table forze declares partitioned on `published_at`, with no primary key. `sql` prints it and its `DEFAULT` partition. That partition's name fits 63 bytes, keeps a hash of the full name when shortened, and is never another bound table's or partition's. `diff` compares it partitioned or plain. On a partitioned table every index statement is a warning, a table with no partition is a warning, and one with no `DEFAULT` a note. Accepted by the maintainer on 2026-11-25. (D-333, D-340, D-342, D-343, D-346, D-348, D-349)
+- id: 41
+  grade: ASSUMED
+  text: |-
+    `storage="consume"` leaves out `published_at` and keeps `processing_at`, which the relay's reclaim reads in either mode. Accepted by the maintainer on 2026-11-25. (D-334)
+- id: 42
+  grade: ASSUMED
+  text: |-
+    The outbox claim index is `(outbox_route, status, created_at)`, or `(outbox_route, status, hlc, created_at, id)` with `hlc_ordering`, with a `tenant_id`-led twin on a tagged table. The shapes the page and the docstring printed are retired in 0.25.0. Accepted by the maintainer on 2026-11-25. (D-335)
+- id: 43
+  grade: ASSUMED
+  text: |-
+    A column only an opt-in feature reads, with no config switch, such as the idempotency `owner` and the counter `expires_at`, is declared nullable and not required on every config. The lazy probes stay. Accepted by the maintainer on 2026-11-25. (D-336)
+- id: 44
+  grade: ASSUMED
+  text: |-
+    A shape names its table's first release, and a column or index added later its own `since`; a `Retired` names `retired_in`. A shape that adds a column after its first release as `NOT NULL` with no literal default, or that gives a `NOT NULL` column the default `NULL`, is refused when it is built. Accepted by the maintainer on 2026-11-25. (D-337, D-345)
+- id: 45
+  grade: ASSUMED
+  text: |-
+    `--keep-retired` prints nothing for any index with a retired shape's keys: no drop, refusal or warning. A retired column's note still prints. Accepted by the maintainer on 2026-11-25. (D-338)
+- id: 46
+  grade: ASSUMED
+  text: |-
+    The diff's file is applied by a tool that stops at its first error. The diff's preamble and the how-to say so, since a retired drop follows the create that replaces it. Accepted by the maintainer on 2026-11-25. (D-347)
+- id: 47
+  grade: ASSUMED
+  text: |-
+    The startup step and the diff share one comparison. The step grades the diff's blocks by a finding code, not by their text. Accepted by the maintainer on 2026-11-25. (D-353)
+- id: 48
+  grade: ASSUMED
+  text: |-
+    `owned_relations(deps, specs=...)` binds the framework document tables into `OwnedRelations.documents`, apart from the store tables, and tells them apart by the table they name, however many routes or tenants name it. The startup step reads only the store tables. A tenant-scoped document route binds per tenant, as a store relation does. Accepted by the maintainer on 2026-11-25. (D-361, D-373)
+- id: 49
+  grade: ASSUMED
+  text: |-
+    The startup step also refuses an integer column smaller than declared: a packed HLC or an epoch in milliseconds overflows it on every write, so it is a column with which the adapter's writes fail (row 14). A length-limited text column still only warns, since a short value fits it. Narrows row 14; the maintainer's, 2026-11-26. (see EXECUTION-LOG.md, D-393)
+- id: 50
+  grade: ASSUMED
+  text: |-
+    A column narrower than declared refuses startup when it changes a value the adapter writes without an error, and only warns when it refuses one with an error. So the step refuses a `name` column where forze declares text, which cuts a value past 63 bytes, ciphertext included, and makes two keys sharing a prefix one row; a `char(n)`, which pads a value and ignores its trailing spaces, so a key reads back changed; a time column with fewer fractional digits than declared, which rounds every write (`timestamptz(0)` read as in sync on Postgres until this row); and a `numeric` with a smaller scale, or one where forze declares none. A `varchar(n)`, or a `numeric` with fewer integer digits only, still warns. The diff's finding codes carry the same split. Narrows row 49; accepted by the maintainer on 2026-11-29. (see EXECUTION-LOG.md, D-395)

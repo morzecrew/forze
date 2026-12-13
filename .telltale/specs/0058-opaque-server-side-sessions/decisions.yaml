@@ -1,0 +1,38 @@
+# telltale: the graded decision rows of spec 0058. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 58
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    The JWT path is **untouched and stays the default**. This is a mode for browser-only deployments that need revocation to be immediate, not a direction for authn.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Only a **digest** of the session id is stored, as with `refresh_digest`. A readable session table is a credential dump.
+- id: 3
+  grade: LOCKED
+  text: |-
+    Unknown, revoked, idle-expired and absolutely-expired resolve to **one** message and code. Distinguishing them tells the holder of a stolen cookie which kind they hold.
+- id: 4
+  grade: LOCKED
+  text: |-
+    A session is invalidated when the principal's external subject mapping changes. A remapped row must not be reachable through a cookie minted for the previous identity.
+- id: 5
+  grade: LOCKED
+  text: |-
+    One ingress surface accepts **one** mode; declaring both is a wiring refusal, or a revoked session holder falls back to a still-valid JWT.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The fields are additive on the existing `session_spec` rather than a second document. The refresh family keeps working with them null, so adopting the mode is wiring, not migration.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    The per-session CSRF token is offered **beside** `CookieCsrf`, not instead of it: the Origin check needs nothing from the client and is the better default where the header survives.
+- id: 8
+  grade: OPEN
+  text: |-
+    Whether the subject binding is mandatory in this mode, what the slide threshold defaults to, and which store is recommended.

@@ -1,0 +1,50 @@
+# telltale: the graded decision rows of spec 0018. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 18
+decisions:
+- id: 1
+  text: |-
+    Reverse the "query-only / not a domain port" non-goal for *tables as application state*; engines/optimizers/CDC stay out — the reversal is scoped, not total
+  state: locked
+- id: 2
+  text: |-
+    Iceberg-first, REST-catalog-first; `contracts/lake` is format-neutral, `forze_iceberg` is the backend package; Delta/Lance are RFC 0020 territory
+  state: locked
+- id: 3
+  text: |-
+    Arrow is the bulk currency (new `iceberg` extra); typed rows are convenience; control plane stays JSON-trivial for durable journaling — the portability plane's Parquet rejection unaffected
+  state: locked
+- id: 4
+  text: |-
+    Filters are a compiled subset of the querying DSL, fail-closed; no engine strings on any port
+  state: locked
+- id: 5
+  text: |-
+    `overwrite_partition` is the blessed pipeline write primitive (idempotent re-runs); appends auto-retry commit conflicts, overwrites never silently do
+  state: locked
+- id: 6
+  text: |-
+    `commit_ref` snapshot-property dedup = bounded-lookback defense-in-depth; durable journaling stays primary
+  state: locked
+- id: 7
+  text: |-
+    Tagged tier **allowed** — adapter-stamped writes + injected scan filters are verifiable; the 0015 refusal criterion was verifiability, and this plane meets it
+  state: locked
+- id: 8
+  text: |-
+    No field encryption v1 (engine-readable by design; bucket SSE + catalog authz is the tiering); Parquet modular encryption recorded, unpromised
+  state: locked
+- id: 9
+  text: |-
+    Compaction honesty: rewrite-by-overwrite ships; manifest-rewrite is operator territory; upsert capability-gated with the growth warning attached
+  state: locked
+- id: 10
+  text: |-
+    Differential leg (Lakekeeper + MinIO) is part of P1's definition of done — the plane is born inside the conformance battery
+  state: locked
+- id: 11
+  text: |-
+    Named consumers: Linecust Silver/Gold post-MVP (converts gap-analysis D2 into staged adoption); any heavy-data tenant-scoped analytics product
+  state: recorded

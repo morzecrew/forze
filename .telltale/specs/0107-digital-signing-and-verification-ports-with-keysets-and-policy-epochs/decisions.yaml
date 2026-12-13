@@ -1,0 +1,138 @@
+# telltale: the graded decision rows of spec 0107. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 107
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    Signing is new segregated ports in core contracts (`DigitalSigningPort`, `ExternalMuSigningPort`, `DigitalVerificationPort`), independent of `KeyManagementPort`, which stays two methods. Core contracts import base only and never identity, JOSE or a cloud SDK. Locked because every signed format in RFCs 0113, 0114 and 0109 builds on these contracts and their placement.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Every signature uses the empty FIPS 204/205 context and no port takes a context. Formats forze owns separate domains in the message: `"FZSG" \| 0x01 \| u8 len \| domain \| payload`. Standard protocols (JWS, COSE) sign their exact input, unframed. Locked because it is part of every forze signature's wire semantics; changing it invalidates every stored signature's meaning.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    External mu is a separate typed operation (`sign_mu(ExternalMu)`) on a separate protocol, and `ExternalMu` has no public constructor: only `mu_for` and `MuHasher` build it, from the public key and the message. No `prehashed` flag, no HashML-DSA. A digest of the caller's choosing never reaches a signer as a message representative through the public API; the type guards against mistakes, not against code that holds a signer and can sign any bytes through `sign`.
+- id: 4
+  grade: LOCKED
+  text: |-
+    The verifier takes keys and policy only from its own keyset. A signature's provider, key id and version are a lookup hint, and its suite must equal the entry's. An artifact's claimed trust domain or epoch is never trusted: it can only be refused (another domain, an epoch above the keyset's), never used to select keys or lower the policy, and a revoked key is refused whatever epoch the artifact claims. Verification uses the current keyset; an older epoch's keys or policy apply only under an operator-pinned keyset or with trusted time evidence (§5.6).
+- id: 5
+  grade: LOCKED
+  text: |-
+    A policy is an AND of requirements, one per distinct family, each met by exactly one signature from a distinct key. An any-of across families cannot be expressed, and unknown or extra signatures fail the set. Stripping or adding a signature never satisfies a policy that the full set would fail.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    `Signature(suite, provider, key_id, key_version, value)`, where the suite fixes encoding and length and the verifier resolves `(provider, key_id, key_version)`. A keyset holds each such triple, and each public key, at most once. A local key's id is the full lowercase hex SHA-256 of `suite ‖ 0x00 ‖ raw public key`; provider ids stay opaque.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    Suites (names proposed; RFC 0100's catalogue owns them): `fzsig1/ml-dsa-65` (default), `fzsig1/ml-dsa-87` (high), `fzsig1/slh-dsa-sha2-128s`, `fzsig1/slh-dsa-sha2-256s`, `fzsig1/ed25519` (COMPATIBLE, or a classical AND partner; never satisfies a PQ family). No custom hybrid id. **Amended by row 27.**
+- id: 8
+  grade: ASSUMED
+  text: |-
+    A signer is pinned to one immutable key version. An alias in configuration resolves once at startup. Rotation is a new signer and a keyset that already lists the new key.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    `sign_payload` frames, picks `sign` or `sign_mu` by `max_message_bytes`, runs every signer, returns all or nothing, and verifies each fresh signature against the keyset before returning it.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Exact signature and key lengths per suite are checked before decoding and before any native call. Every native sign and verify runs through `run_cpu` under a semaphore (`max_concurrent`, default 4).
+- id: 11
+  grade: OPEN
+  text: |-
+    The local signing-key file: a typed FZKF version 2 (Argon2id floor, AES-256-GCM, header as AAD, seeds only, separate from the master-key file) or encrypted PKCS#8 (interoperable, but PBKDF2 as the locked library writes it). Leaning FZKF v2 for the shared floor and code. In v2 the header's purpose field is a closed `CryptoPurpose` value admitting `signature` (this RFC's keys) and `kem` (RFC 0106's recipient keys), and a reader refuses a file whose purpose differs from the port it is loaded into. Settled before P1's local signer. **Settled by row 29.**
+- id: 12
+  grade: ASSUMED
+  text: |-
+    `LocalSigner` lives in `forze_kms.local`, generates keys from `secure_random_bytes` seeds, has a synchronous `lock()` that plugs into `on_lock`, raises `core.crypto.locked` while locked, and reports `custody="software"`. No private key in any domain model, document or log; no zeroization promise.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    Keyset entries are `active`, `verify_only` or `revoked`. A revoked key verifies nothing, its old signatures are not rehabilitated by re-signing, and revocation is monotonic: every record carries every earlier revocation forward, a record that drops one is refused, and no later record, pinned keyset or historical walk readmits it. `not_before` and `not_after` bound issuance; at verification, by the verifier's clock, an entry past `not_after` verifies as `verify_only`.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    P2 keyset records: JSON stored as signed bytes, with `trust_domain`, `epoch`, `previous` (SHA-384 of the previous record), `issued_at`, optional `expires_at`, `policy` and `entries`, signed by the trust domain's root under the root policy. Accepted only at `current + 1` with a matching link and an `issued_at` after the current record's and not ahead of the verifier's clock, or, by a verifier holding no record, at exactly its persisted floor; rollback, unknown fields, broken links and a record that readmits a revoked key are refused. `expires_at` bounds a record's use as the current keyset, by the verifier's clock. An older record applies only under an operator-pinned keyset or with trusted time evidence (an RFC 0114 anchor or an independent timestamp) that the artifact predates the next record's `issued_at`.
+- id: 15
+  grade: LOCKED
+  text: |-
+    A record never changes the root. A new root is installed out of band, through deployment configuration. A transition signed only by a possibly compromised root is not recovery.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    The accepted keyset epoch is persisted in RFC 0108's trusted floor store once it exists, per trust domain. Until then it is `min_epoch` in configuration. The keyset epoch is distinct from RFC 0108's security epoch.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    Signed documents are stored and moved as the exact bytes signed. Verifiers check bytes, then parse with duplicate members and unknown fields refused. No canonical JSON for documents.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    No dep key in P1. Consumers take signers and verifiers as arguments, like `ArchiveSealer`. The first registry-resolved consumer adds the dep key, its conformance plane and its `contracts.md` row.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Cloud adapters land one at a time after an SDK spike: AWS (ML-DSA, RAW ≤4096 B or `EXTERNAL_MU`), GCP (ML-DSA, SLH-DSA-128s; custody `remote-software`), Vault Enterprise (ML-DSA, SLH-DSA, Ed25519; keys created by the operator). None for Yandex. Each validates the returned version, algorithm and length, never falls back on failure, and verification never calls a provider.
+- id: 20
+  grade: OPEN
+  text: |-
+    Whether forze-owned signed formats also need a cross-language serialization (COSE or JWS JSON general). Settled by the first consumer that must verify outside Python; until then the detached list over framed bytes is the only form.
+- id: 21
+  grade: OPEN
+  text: |-
+    Which provider supplies SLH-DSA-SHA2-256s for diverse roots: Vault Enterprise, GCP's 128s as a lower-parameter substitute, or PyCryptodome ≥4.6.0 as an optional extra. A maintainer choice in the package; settled by the first deployment that needs a diverse root. No forze SLH implementation in any case.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    `SignerPort` and every JWS signer stay unchanged. RFC 0109 may wrap a `DigitalSigningPort` for ML-DSA JWS. `Hs256Signer` is not a digital signer, and the general port refuses symmetric suites.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    Errors: `core.crypto.signature_invalid` (`authentication`) for every verification failure at a boundary, with the reason only in logs and offline tools; `core.crypto.keyset_rollback` and `core.crypto.keyset_expired` (`precondition`); RFC 0100's `unknown_suite` and `policy_denied`; the existing `core.crypto.locked`. **Amended by row 31.**
+- id: 24
+  grade: ASSUMED
+  text: |-
+    Signed cross-domain messages (§5.11) are demand-gated. When built, they sign a canonical message id, topic, tenant, producer, schema, SHA-384 payload digest, issued, expiry and sequence; replay and dedup stay the inbox's.
+- id: 25
+  grade: OPEN
+  text: |-
+    The public names (`DigitalSigningPort`, `ExternalMuSigningPort`, `DigitalVerificationPort`, `Signature`, `Keyset`, `SignaturePolicy`, the `fzsig1/` suite prefix) are proposals; the package leaves public API names to maintainers. Settled at P1's review, before the first release that exports them.
+- id: 26
+  grade: OPEN
+  text: |-
+    Who holds each trust domain's root keyset, how it is provisioned out of band, and who may authorize a break-glass root replacement. The package lists the policy signing root and break-glass authorization as maintainer decisions; forze ships the mechanism only. Settled per deployment before P2's records are used in production.
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **The `fzsig1/` suites are codes 13 to 15, purpose `signature`, framing `detached`, transcript `domain+payload`, key role `signing_keypair`, with `public_key`, `signature`, `seed` and `context` parameters.** SLH-DSA suites are catalogued with their implementation in P4. Amends §5.2 and row 7. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1350 (Unit 86).
+- id: 28
+  grade: ASSUMED
+  text: |-
+    **`VerificationKey` takes the raw public key; `VerificationKey.from_spki` takes an SPKI.** Amends §5.5. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1353 (Unit 86).
+- id: 29
+  grade: ASSUMED
+  text: |-
+    **Settled by the maintainer on 2026-12-08: FZKF v2.** The local signing-key file is `magic "FZKF" \| version 2 \| purpose \| kdf \| params \| salt \| nonce \| AES-256-GCM(entries)`, with v1's Argon2id floor, the header as AAD and seeds only, separate from the master-key file. The purpose byte is a closed `CryptoPurpose` value admitting `signature` and `kem`, and a reader refuses a file whose purpose differs from the port it is loaded into. It is `PrivateKeyFile` in `forze_kms.local`, on `PassphraseKeyFile`'s code. Closes row 11. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1354 (Unit 86).
+- id: 30
+  grade: ASSUMED
+  text: |-
+    **A v2 entry is `u8 len \| suite`, `u8 len \| key id`, `u8 len \| version`, `u8 len \| seed`; the key id is row 6's content address and the version an operator label unique in the file, which a signer pins.** Purpose codes: 1 `signature`, 2 `kem`. A signing-key file may be emptied. Amends §5.8. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1355 (Unit 86).
+- id: 31
+  grade: ASSUMED
+  text: |-
+    **P1's codes: `signature_invalid` for every verification failure; `signature_domain_invalid`, `signer_refused` and `key_file_purpose_mismatch` (`configuration`), `private_key_exists` (`conflict`), `private_key_unknown` (`not_found`); declarations raise `policy_declaration`.** `unknown_suite` and `policy_denied` arrive with a policy check, and the keyset codes with P2. Amends row 23 and §5.12. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1356 (Unit 86).
+- id: 32
+  grade: ASSUMED
+  text: |-
+    **The verifier checks claims, bounds, resolution and the policy before any native verification.** Amends §5.5. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1357 (Unit 86).
+- id: 33
+  grade: ASSUMED
+  text: |-
+    **A `LocalSigner` is never unlocked again: `lock()` drops its key for good and unlocking builds a new signer, so the fence is the dropped reference.** Amends §5.8. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1360 (Unit 86).

@@ -1,0 +1,37 @@
+# telltale: the graded decision rows of spec 0044. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 44
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    No new `contracts/retrieval` family. The request's core proposal duplicates `contracts/search` (capabilities, fusion vocabulary, filtered-ANN honesty, scored pages, admin/command ports all exist and are implemented by two backends). LanceDB validates the existing abstraction; a parallel family would fork the vocabulary and every future adapter would have to choose.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Dependency direction: `forze_lancedb -> forze` only, shipped as the `lancedb` extra; core and other integrations never import it. Reversing this breaks the packaging model every integration shares.
+- id: 3
+  grade: LOCKED
+  text: |-
+    Unsupported filters and capability gaps refuse with stable forze errors; nothing is silently ignored or emulated. This is the plane's existing honesty contract extended, not new policy.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    V1 slice = vector `SearchQueryPort` adapter only (spaces, dimensions, distance mapping, filter allowlist, tenant invariant). FTS/hybrid/admin/document coverage are later phases, each gated on its own evidence.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    Embedder placement follows the shipped adapter convention (adapter-held embedder, bring-your-own vector supported) rather than the request's stricter "retrieval never encodes" rule — matching pgvector/Mongo keeps the plane uniform.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Advertised `filtered_ann` is set by measurement (§6), defaulting to the weaker claim when ambiguous.
+- id: 7
+  grade: OPEN
+  text: |-
+    Index lifecycle surface: minimal `ensure_indexes`-style hook vs fuller admin, pending the repo-wide `SearchManagementPort` question. Executor aligns with whatever that port settles into and logs the choice.
+- id: 8
+  grade: OPEN
+  text: "Q1–Q3 above are delegated to execution with their settlement criteria."

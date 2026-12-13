@@ -1,0 +1,23 @@
+# telltale: the log of spec 0006 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 6
+phase: 0
+entries:
+- n: 1
+  decision: 16
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:18:47Z"
+  attempt: 1
+  claim: |-
+    A structured route can choose structured_output json_object, which sends response_format json_object with no strict constraint, puts the schema in the system message, skips the strict-mode wiring refusals and enforces the shape by validating the reply
+  evidence: src/forze_inference/http/protocols/openai_chat.py:291
+  action: halted
+  proposal: |-
+    Structured mode sends strict: true and refuses at wiring every schema feature strict mode rejects, unless the route opts into json_object for a host that refuses the strict format; then the schema goes in the system message and the reply is validated
+- n: 2
+  at: "2026-12-13T19:18:47Z"
+  audit: |-
+    17 LOCKED rows: 14 hold, 1 not built, 1 superseded (row 3, by row 22 of this spec), 1 contradict (p0#1)

@@ -1,0 +1,124 @@
+# telltale: the graded decision rows of spec 0077. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 77
+decisions:
+- id: 1
+  grade: ASSUMED
+  text: |-
+    A `forze ops` group in `forze_cli` under the existing `cli` extra, not a new package.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Every call goes through `run_operation` on the runtime's scope context, after validation and identity binding. There is no direct handler path.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    The boundary sequence moves to `forze.application.execution.ingress` before the CLI is built, and `forze_mcp` moves onto it in the same phase with no behaviour change.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    The identity choice is a required declaration field with no default: a verified API key, anonymous, or a static identity that is refused unless its acknowledgement is `True`.
+- id: 5
+  grade: LOCKED
+  text: "No run-time choice of principal (`--as`), and no API key on argv."
+- id: 6
+  grade: LOCKED
+  text: |-
+    `--tenant` is a requested tenant validated by the resolver, never trusted raw, and refused wherever there is nothing to validate it against.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    Exposure is MCP's policy: queries by default, `include_writes` opt-in, an optional allowlist checked like a grant, sensitive operations refused.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    After loading, stdout carries exactly one JSON document, the result or the masked error object, and the CLI redirects everything else the application writes to stderr. Metadata is minted before the first fallible step. Exit codes follow §5.5 and are derived from the envelope, except an interrupt's, which comes from the signal.
+- id: 9
+  grade: LOCKED
+  text: |-
+    Exit 75 means safe to repeat as is. A retryable failure of a command called without an idempotency key exits 69 instead.
+- id: 10
+  grade: LOCKED
+  text: |-
+    An interrupted call is never reported as safe when its commit may have landed. The first signal waits up to `--grace`; a cancel after the commit point reports `commit_ambiguous`.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    A command runs only on a `SERVERLESS` runtime, the profile that hosts no long-running step. The runtime is built lazily, so `list` and `describe` never build one.
+- id: 12
+  grade: LOCKED
+  text: |-
+    An idempotency key is refused for an operation that does not support one.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    Inline `--input` is refused for a DTO declaring `SecretStr` or `SecretBytes` fields.
+- id: 14
+  grade: LOCKED
+  text: |-
+    One-shot processes reuse `DeploymentProfile.SERVERLESS`, and no new profile is added. Its docstring is extended to cover them (§10 Q1).
+- id: 15
+  grade: ASSUMED
+  text: No typed flags, JSONL batch, remote mode, or surface field in this RFC.
+- id: 16
+  grade: LOCKED
+  text: |-
+    P2 does not wait for a surface field in `InvocationMetadata`, the log fields or `AuditEntry`. That field is its own RFC (§10 Q2).
+- id: 17
+  grade: LOCKED
+  text: |-
+    A static identity raises no production-posture finding. The required acknowledgement is the whole gate (§10 Q3).
+- id: 18
+  grade: ASSUMED
+  text: |-
+    HTTP keeps its own tenant ladder. The ingress refusal of an unverifiable requested tenant applies where the caller names the tenant explicitly, and an advisory `X-Tenant-Id` stays dropped, not refused. (D-079)
+- id: 19
+  grade: ASSUMED
+  text: |-
+    Every governed invocation runs with its own `InvocationMetadata`, a duplex command frame included. A connection is not an invocation. (D-083)
+- id: 20
+  grade: ASSUMED
+  text: |-
+    Socket.IO moves onto `invoke_at_ingress` only with a registry-backed adapter, on a named consumer, as the rest of P3 is. Until then it mints each event's metadata as the WS route does. (D-086)
+- id: 21
+  grade: ASSUMED
+  text: |-
+    A duplex command binds the identity and the tenant its connection resolved, on every transport. (D-087)
+- id: 22
+  grade: ASSUMED
+  text: |-
+    Amends decision 15: no remote mode or surface field in this RFC. Typed flags for flat scalar inputs, the JSONL batch and shell completion shipped in P3 on a named demand. (D-088)
+- id: 23
+  grade: ASSUMED
+  text: |-
+    An input takes typed flags only when every field is a scalar or an optional one, it declares no secret, and no flag shares a spelling with a call option or another flag. Otherwise it takes none. The flags build the raw object for the shared validation, read by field name. (D-089)
+- id: 24
+  grade: ASSUMED
+  text: |-
+    An option `call` does not have is read as a typed flag, and its refusal is an error object with exit 2. (D-090)
+- id: 25
+  grade: ASSUMED
+  text: |-
+    With `--batch`, stdout carries one JSON line per call that ran, numbered by its input line, its value under `result` or `error`. A refusal of the whole batch is one error object without a line number. (D-091)
+- id: 26
+  grade: ASSUMED
+  text: |-
+    A batch validates every line before building the runtime and stops at the first failure with that line's exit code. It refuses `--idempotency-key` and `--pretty`. (D-092)
+- id: 27
+  grade: ASSUMED
+  text: |-
+    A signal stops a batch after the line in flight, which gets one call's grace and cancellation. With lines left unrun, the batch exits 128 plus the signal number. (D-093)
+- id: 28
+  grade: ASSUMED
+  text: |-
+    Completion loads the declaration as `list` does, builds no runtime, and offers nothing, silently, when the declaration cannot load. (D-094)
+- id: 29
+  grade: LOCKED
+  text: |-
+    A cancel after the commit point is converted to `commit_ambiguous` only by a boundary that owns its process and result channel (the CLI) or its journal (the saga executors). Every other boundary records it at the top-level operation boundary, with a warning log and a span event, and re-raises the cancel. (D-095)
+- id: 30
+  grade: ASSUMED
+  text: |-
+    A read-only root marks no commit point only when its manager implements `ReadOnlyAware` and answers exactly `True` for the transaction it actually opened, no nested scope on another route finished its body, no after-commit callback is queued, and, on Postgres, no `detached()` statement, autocommit statement, `bound_connection()` or other write-capable root ran beside it. Every other root marks one. A manager may answer `True` only if its own store refuses every write to that transaction on every path. (D-097)

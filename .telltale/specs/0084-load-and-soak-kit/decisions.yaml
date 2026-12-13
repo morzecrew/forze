@@ -1,0 +1,314 @@
+# telltale: the graded decision rows of spec 0084. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 84
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **The kit belongs in forze as a thin `forze_load` library** (option B), accepted by the maintainer on 2026-11-05 over (A) a recipe only, (C) a locust plugin, (D) a k6 extension and (E) a module inside `forze_dst` (§5.1). Two consumers rebuilt the same core and kept the rest app-specific; both chose Python, asyncio and httpx. C and D fight the app's toolchain and cannot read forze's registry; E's loop refuses sockets. A stays the fallback if no consumer ports onto P1. Every other row builds on this one.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **A new `forze_load` package under a `load` extra** (`httpx` only), accepted by the maintainer on 2026-11-05 over a home inside `forze_dst` or `forze_cli`. `forze_dst` is simulation-only and protected; `forze_cli` would pull Typer into a library import. The package and extra names are public; renaming them later breaks every install line.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    **Both entry points**, accepted by the maintainer on 2026-11-05. The Python API is the contract, because plans hold callables. `forze load run module:plan` and `forze load compare` are thin wrappers using `load_object`, as `forze dst` and `forze ops` do.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    **Both load models**, accepted by the maintainer on 2026-11-05 over closed only or open only. Closed for the concurrency ramp the issue asks for, which finds capacity. Open for latency and for soak, where coordinated omission matters. Closed-model rows are labelled `latency: closed`.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    Open-model latency runs from the intended send time. Late sends are counted as `behind_schedule`. In-flight requests are capped at the 1 − 10⁻⁶ quantile of a Poisson count with mean rate × request timeout, one cap per `open_ramp` step from that step's offered rate and the longest timeout any scenario can have; rate × timeout itself refuses 9 % of sends to a healthy server at a mean of 1. A send refused at the cap counts as a call and as `transport`.
+- id: 6
+  grade: LOCKED
+  text: |-
+    **The catalog source is the OpenAPI document** (URL or file) **plus a new `x-forze-kind` vendor key**, accepted by the maintainer on 2026-11-05 over reading the registry in-process through `forze_cli`. It is what a client sees, works against any deployment, needs no app import, and the forze change is one line in `_route_openapi_extra`. `x-forze-kind` becomes part of every app's OpenAPI document; removing it later breaks clients that read it.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    An operation reference that is missing from OpenAPI, or whose `x-forze-kind` contradicts the scenario's declared `writes`, stops the run before any load. An absent or unknown `x-forze-kind` counts as `command`. Generated scenarios are `query` routes whose input is empty, paginated or id/rev. Other inputs are listed as skipped. There is no schema faking.
+- id: 8
+  grade: LOCKED
+  text: |-
+    **Writes are off by default and fail closed.** Generated scenarios are never `command`s. A `Scenario.call` must state `writes` (no default). A write scenario is refused at validation unless `allow_writes=True`. The kit points at shared environments. Relaxing this later cannot undo data already written, and every plan written against the relaxed default would change meaning.
+- id: 9
+  grade: LOCKED
+  text: |-
+    **A write-enabled run needs the flag and an exact host allowlist**: loopback, `localhost`, the plan's `write_hosts`, or `FORZE_LOAD_WRITE_HOSTS`, compared exactly after `urlsplit`. Accepted by the maintainer on 2026-11-05 over the flag alone. A target-side opt-in stays demand-gated. Relaxing this guard fails open against shared environments.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    One session per principal, shared by its workers. Refresh runs under a per-principal lock, ahead of `access_expires_in`. No refresh token is ever presented twice: with `reuse_grace=0`, a second presentation revokes the family (`token_lifecycle.py:318-346`).
+- id: 11
+  grade: ASSUMED
+  text: |-
+    Logins are staggered to at most 4 at once by default (forze's `hashing_concurrency`) and are not measured. The first failed login stops the run before load, which keeps a wrong password from tripping the lockout.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    **Credentials come from built-in helpers and from an app callable**, accepted by the maintainer on 2026-11-05. The helpers are `password_login` (forze `POST /login` and `/refresh`), `api_key` and `bearer`; any async callable returning headers also works, for cookies, OIDC and anything app-specific. Credentials come from environment variables only, never from the plan's source.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    `X-Tenant-Id` is sent only when a principal names a tenant. `tenant_conflict` or `tenant_mismatch` stops the run.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    Ids are sampled per principal through list operations, once, before the first measured step, bounded by `size`. A sampled id answering 404 is `not_found` and leaves the sample. An empty sample stops the run before load; a sample emptied by 404s retires the scenario for that principal, recorded as `sample_exhausted`.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    Output holds counts, latencies and outcome classes only: no bodies, headers, tokens, credentials or ids. `target` is written as scheme, host and port only: no userinfo, path, query or fragment.
+- id: 16
+  grade: ASSUMED
+  text: |-
+    Knee rule: the first closed-model step whose goodput is under 5 % above the previous step's, confirmed by the next step. Never a `client_saturated` or `misconfigured` step, as the knee or as its confirmation. Open model: the first rate where p99 more than doubles, or where goodput falls more than 5 % below the offered rate less its `conflict` and `not_found` answers. Thresholds may be tuned during P1 against the served mock; log the values chosen.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    A step where `forbidden` plus `client_error` exceed 5 % is `misconfigured`, stops a ramp, and is never a knee. Goodput counts 2xx only.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    Percentiles come from core's `DDSketch` (1 % relative accuracy), per step and per scenario. Rows store quantiles and counts, not sketches, because no serialization exists.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    **Realtime latency is measured on the one process's monotonic clock**: send → delivery and answer → delivery. Accepted by the maintainer on 2026-11-05 over the uuid7 event id's embedded time with an estimated offset, and over a new server timestamp in frames. No clock alignment is needed, and it is what erp measures. The docs call send → delivery an upper bound.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    Frame matching is app-supplied (`match(frame)`, `key_of(response)`, `None` when the write emits no event, and `audience(response)` for principal-addressed events). The first arrival per subscriber is timed. Duplicates and `missing` keys after a timeout are counted, `missing` only at subscribers the write addresses.
+- id: 21
+  grade: ASSUMED
+  text: |-
+    The storm resumes each subscriber from its last durable id: `Last-Event-ID` on SSE, the `last_event_id` query on WS. Writes continue during it. Gaps and duplicates are counted. Cursor fallbacks are not: the server sends no signal for one. Draining answers (SSE 200 + `retry:` + `X-Error-Code: realtime_draining`, WS 1012) are reconnects, not errors. A live-only route records `resume: "none"`.
+- id: 22
+  grade: LOCKED
+  text: |-
+    **Gauge drift is computed only from scrapes of one process.** If consecutive `/metrics` scrapes name different `service.instance.id`s, every gauge series is marked `interleaved` and no drift is computed. Under a pre-fork server this depends on RFC 0083 (#838). Computing drift from interleaved scrapes produces confident false findings that later work would build on.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    **Gauges are read from the app's `/metrics` first** (single process now, pre-fork after RFC 0083), accepted by the maintainer on 2026-11-05. It matches RFC 0083's audience of compose stacks with no collector. A Prometheus-compatible query API over the run window stays demand-gated, for apps that push OTLP.
+- id: 24
+  grade: ASSUMED
+  text: |-
+    **Server RSS and CPU come from forze process gauges** exported through forze's meter (stdlib `/proc/self/statm` and `time.process_time`, a new `instrument_process`) and read with the other gauges. Accepted by the maintainer on 2026-11-05 over reading `/proc/<pid>`, reading cgroup files, or leaving it to the user's monitoring. It lands as its own small change, which P4 depends on.
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **The missing gauges are separate issues**, accepted by the maintainer on 2026-11-05 over adding them in this RFC's P4: connection pool checked-out and idle per backend, SSE/WS hub subscribers and dropped, mailbox depth, bulkhead in-use. Each is production observability first, and the kit reads whatever `/metrics` serves.
+- id: 26
+  grade: ASSUMED
+  text: |-
+    Drift: after two warm-up windows, an OLS slope and a first- against last-quarter mean per series. Counters, CPU seconds included, are fitted as per-second rates. Flagged when the fitted change over the run (slope × duration) exceeds 10 % of the first-quarter mean and the last quarter is higher. Not flagged once a gauge reaches its capacity gauge. Flags never fail the run.
+- id: 27
+  grade: ASSUMED
+  text: |-
+    Output is JSONL: a meta line, rows, a summary, with `schema: 1`, following `forze_dst.campaign`'s convention. It is not pytest-benchmark's format, and `gate_compare.py` is not reused.
+- id: 28
+  grade: ASSUMED
+  text: |-
+    **`compare` reports by default, with an opt-in `--fail-on p95:15%,goodput:10%`**, accepted by the maintainer on 2026-11-05 over report only or failing on default thresholds. Load runs are far noisier than the micro-benchmarks `perf-check` gates at 10 %, so a default failure would make every consumer's CI flaky.
+- id: 29
+  grade: ASSUMED
+  text: |-
+    One `httpx.AsyncClient` for requests with `Limits(max_connections=...)` set to the worker count or in-flight cap, and a separate client for streams. httpx's default of 100 connections would queue in the client above 100 workers.
+- id: 30
+  grade: ASSUMED
+  text: |-
+    Client self-report: `time.process_time()` over wall time per step, and a 50 ms loop-lag probe. `client_saturated` at ≥ 0.85 cores, loop lag p99 > 25 ms, or `behind_schedule` > 1 %.
+- id: 31
+  grade: ASSUMED
+  text: |-
+    `forze_load` imports `forze` core and `httpx` only. It restates the wire names it uses as constants pinned by a test to `forze_fastapi`'s. It joins import-linter's protected list with `forze_cli` as an allowed importer.
+- id: 32
+  grade: ASSUMED
+  text: |-
+    **Several client processes are demand-gated**, accepted by the maintainer on 2026-11-05 over building a process pool in P1. P1 is one process, flagged when saturated. Merging needs `DDSketch` serialization in core, and P1 first measures the single-process ceiling against the served mock.
+- id: 33
+  grade: ASSUMED
+  text: |-
+    The kit's own tests use injected clocks, `httpx.MockTransport` and the served mock (`forze_mock.server`). No real backends. Timing-band assertions run only under `-m perf`.
+- id: 34
+  grade: ASSUMED
+  text: |-
+    A row's `client.saturated` reads the event loop's thread CPU (`time.thread_time()`), at ≥ 0.85 cores, except with an in-process transport, where the loop CPU is reported and not judged; process CPU is reported, not judged. Threads a scenario starts are not judged either, so a plateau they cause, such as blocking work in `asyncio.to_thread` capped by the executor's workers, can be named as the knee. (D-219)
+- id: 35
+  grade: ASSUMED
+  text: |-
+    The open-model p99 test is confirmed by the next rate and compares only steps with at least 100 answered calls. Row 41 amends it. (D-220)
+- id: 36
+  grade: ASSUMED
+  text: |-
+    `forze load` exits 0 on a finished run, its stop included, 1 when `--fail-on` is crossed, and 2 on a refusal, an unreadable run file or a usage error. (D-225)
+- id: 37
+  grade: ASSUMED
+  text: |-
+    `Call.request` takes a path relative to the base URL and refuses a URL with a scheme or a host before sending. (D-227)
+- id: 38
+  grade: ASSUMED
+  text: |-
+    Credentials resolve on their own connection pool, outside the latency clock, with refresh retried under backoff while the token is valid, and one session per run. (D-228)
+- id: 39
+  grade: ASSUMED
+  text: |-
+    A call counts in the step that sent it, rates use the measured window, and latency percentiles cover answered calls only. (D-229)
+- id: 40
+  grade: ASSUMED
+  text: |-
+    The run's clients store no cookies and refuse any request off the plan's origin; credential routes are paths on the target. (D-231)
+- id: 41
+  grade: ASSUMED
+  text: |-
+    Both open-model knee tests, p99 doubling and the goodput shortfall, are confirmed only when the next rate repeats them. It amends row 35. (D-232)
+- id: 42
+  grade: ASSUMED
+  text: |-
+    The OpenAPI document is read once per run, before sign-in and without a credential, from `LoadPlan.openapi`: a path on the target (default `/openapi.json`), a local file, or the parsed document. A plan with no operation reference reads none, and a guarded docs route is passed as a file. `openapi_sha256` digests the document as canonical JSON. (D-233)
+- id: 43
+  grade: ASSUMED
+  text: |-
+    `Scenario.op` defaults to `writes=False`; the route's `x-forze-kind`, absent or unknown counting as `command` (row 7), must confirm the declaration either way, and a mismatch stops the run before sign-in as `load_op_mismatch`. (D-234)
+- id: 44
+  grade: ASSUMED
+  text: |-
+    An operation reference stops the run before sign-in when its `path` keys are not exactly the path's placeholders, a `params` name is not a query parameter the route declares, a required query parameter or body is missing, a body goes to a route that takes no JSON, a body lacks a field its schema requires at the top level, or the document lists its key more than once. Header and cookie parameters and nested body fields are not checked. (D-235)
+- id: 45
+  grade: ASSUMED
+  text: |-
+    A sample reads a `query` operation that needs no input, sending `size` as the body's or the query's `size`, and keeps the field's string and integer values from `hits` or a bare array; a failed or unreadable answer stops the run before load, as an empty one does. (D-236)
+- id: 46
+  grade: ASSUMED
+  text: |-
+    Scenarios with an equal sample share it per principal. `sample_exhausted` lists `{principal, scenario}` in the step it happened in; a principal left with nothing ends that step and stops the run as finished, with `stopped.reason: "sample_exhausted"`. A step a stop cut short says `cut_short` and is never a knee. A 404 drops a sampled value only when the request carried one. (D-237, D-238)
+- id: 47
+  grade: ASSUMED
+  text: |-
+    A generated id route samples the `list` operation of its key's namespace (`orders.list` for `orders.get`) and is skipped without one; an empty sample stops the run for a generated route as for an explicit one. (D-239)
+- id: 48
+  grade: ASSUMED
+  text: |-
+    The read sweep generates a `query` route whose required parameters are at most `id` (path or query) and whose required JSON body, if it has one, accepts `{}`, its schema read only through an allowlist of keywords; every other `query` route the prefix matches is recorded as skipped with its reason. It amends row 7 and widens §5.5's input class. (D-240)
+- id: 49
+  grade: ASSUMED
+  text: |-
+    A read sweep is one mix entry whose weight is split evenly between its generated scenarios, named by operation key. Skipped routes are recorded in the meta line's `plan.skipped` and printed by the CLI; a sweep that generates nothing stops the run. (D-241)
+- id: 50
+  grade: ASSUMED
+  text: |-
+    Every request uses the plan's `timeout_s`. A per-operation timeout from `x-deadline-seconds` is demand-gated, since the in-flight cap and the drain wait would then be sized per scenario. (D-242)
+- id: 51
+  grade: ASSUMED
+  text: |-
+    A document whose first server is a path is refused unless the base URL ends with that path. (D-245)
+- id: 52
+  grade: ASSUMED
+  text: |-
+    A step that retired scenarios (`sample_exhausted`) is never the knee and never confirms one, and the search stops there. It amends row 16. (D-247)
+- id: 53
+  grade: ASSUMED
+  text: |-
+    `compare` reports a step either run cut short and never gates on it; a `--fail-on` with no whole step in both runs is refused. (D-248)
+- id: 54
+  grade: ASSUMED
+  text: |-
+    A realtime run is `run(plan, Realtime(...))`, a profile beside the ramps, checked against the plan before sign-in; it runs from Python only, and `forze load run` has no realtime model. (D-253)
+- id: 55
+  grade: ASSUMED
+  text: |-
+    A realtime run's writes are open-model arrivals at `rate` over its `writers`' mixes, by weight; send → delivery runs from the scenario's send. (D-254)
+- id: 56
+  grade: ASSUMED
+  text: |-
+    The WebSocket transport is a minimal read-only RFC 6455 client over httpx's HTTP/1.1 upgrade; it checks the handshake, answers pings, echoes the close, sends no message and closes on a protocol violation, so the `load` extra stays httpx only. (D-255)
+- id: 57
+  grade: ASSUMED
+  text: |-
+    A WebSocket is open once its first ping is answered. A refused stream (any answer below 500 but the SSE 200 or the upgrade 101, so a 3xx or a 4xx; a 200 that is not an event stream; WebSocket 1008 before that ping) stays closed. Draining answers, errors (transport failures, 5xx answers, broken handshakes) and open streams that end are reopened after the server's `retry:` or one second, doubled per failure in a row up to 30 s and jittered. A run with no stream open `timeout_s` after its opening, or after the replay's quiet, stops before its first write as `no_stream`. It extends row 21. (D-256, D-257)
+- id: 58
+  grade: ASSUMED
+  text: |-
+    A write expects the subscribers in its audience that opened before its send; `timeout_s` after its answer each that has not received it is a `gap` if it was down at the send and `missing` otherwise; a frame for a key a subscriber missed, arriving within ten `timeout_s` of that, counts once as `late`; every count of a write goes in its phase's row. On a live-only route (row 61) the same rule holds, so every write sent while a stream was down is a `gap`: nothing replays it, and the storm there measures reconnects and those gaps. (D-258)
+- id: 59
+  grade: ASSUMED
+  text: |-
+    A realtime run writes a `steady` row and, unless `storm=False`, a `storm` row, `"kind": "phase"`, each with the writes' step fields, `streams` and `delivery`, once the phase's keys have closed; the storm drops every stream at the start of its phase. (D-260)
+- id: 60
+  grade: ASSUMED
+  text: |-
+    `replayed` counts frames a reopened stream received for writes sent before it reopened; `back_in_s` runs from the drop until the last stream is back, `null` while one is away. (D-261)
+- id: 61
+  grade: ASSUMED
+  text: |-
+    The plan declares a live-only route with `resume=False`, which sends no id and records `resume: "none"`; `resumed` counts streams that sent one. (D-262)
+- id: 62
+  grade: ASSUMED
+  text: |-
+    A realtime run never acks, so it moves no cursor and trims nothing; each subscriber sends its own `device_id`. (D-263)
+- id: 63
+  grade: ASSUMED
+  text: |-
+    `compare` reads step and window rows only; comparing realtime phase rows is demand-gated. (D-264)
+- id: 64
+  grade: ASSUMED
+  text: |-
+    The meta line records a realtime profile's numbers, not its path, topics or callables. (D-265)
+- id: 65
+  grade: ASSUMED
+  text: |-
+    The first write waits until the streams have been quiet for 0.25 s, `timeout_s` at most, so the first opens' replay of the retained mailbox is not measured. (D-268)
+- id: 66
+  grade: ASSUMED
+  text: |-
+    A stream silent for `idle_s` (60 s by default, above forze's 15 s SSE keepalive and uvicorn's 20 s WebSocket ping) is cut and reopened; `None` turns it off. (D-269)
+- id: 67
+  grade: ASSUMED
+  text: |-
+    The soak fits the `forze_*` gauges and counters and `instrument_process`'s two series; histogram and summary families, `_created` samples and the union route's snapshot-age gauge are not fitted. (D-271)
+- id: 68
+  grade: ASSUMED
+  text: |-
+    A soak scrapes `LoadPlan.metrics`, a path on the target, without a credential: once before sign-in, where a route that cannot be read stops the run, and after every window, where a failed scrape is recorded and the soak goes on; `None` soaks on client numbers only. (D-272)
+- id: 69
+  grade: ASSUMED
+  text: |-
+    The one-process rule is applied per series: a series labelled `service_instance_id` is fitted on its own; any other series is fitted only when every scrape named one and the same instance, and is `interleaved` or `unattributed` otherwise, counters included. Row 22 holds. (D-274)
+- id: 70
+  grade: ASSUMED
+  text: |-
+    A soak is `Soak(duration_s, window_s, warm_windows ≥ 2, workers \| rate)`, needs at least four windows past the warm-up, writes `window` rows with `warm`, `t_s` and `server`, and runs from the CLI as `--soak-s` with one `--steps` value; the CLI refuses a ramp's options beside `--soak-s`, and `--window-s` without it. (D-275)
+- id: 71
+  grade: ASSUMED
+  text: |-
+    The run's duration is the last window's end; a quarter is `n // 4` of the windows past the warm-up; the threshold is 10 % of the first quarter's absolute mean; from a first quarter of zero a series is flagged only when its whole last quarter is above zero, and is `sparse` otherwise; points that leave no slope are `inconclusive`; the client's p50, p95 and p99 are fitted by the same rule, on full precision window ends, leaving out a window a stop cut short. It amends row 26. (D-276)
+- id: 72
+  grade: ASSUMED
+  text: |-
+    A gauge is exempt at capacity only against a listed pair at identical labels (cache and tenant pool `size`/`capacity`, connection pool `in_use` and `idle`/`max`, bulkhead `in_use`/`limit`), and is reported `at_capacity`. (D-277)
+- id: 73
+  grade: ASSUMED
+  text: |-
+    A soak stops at the first window past its warm-up that passes `stop_error_rate` or is misconfigured; `stopped` names the window, and drift covers the windows written. (D-278)
+- id: 74
+  grade: ASSUMED
+  text: |-
+    `compare` matches soak windows by number and never gates on a warm-up window. (D-279)
+- id: 75
+  grade: ASSUMED
+  text: |-
+    A soak's point is stamped when its scrape was sent; a series of a union worker is stamped at the worker's snapshot write (send time less its `forze_metrics_snapshot_age_seconds`), and a snapshot the previous point already read adds no point. (D-283)
+- id: 76
+  grade: ASSUMED
+  text: |-
+    The meta line records how the first scrape ties series to a process (`server.attribution`), and the CLI warns before load when it ties none (`none`) or names several instances (`interleaved`); the soak runs. A first scrape that names one instance draws no warning, so workers that later interleave show only in the summary. (D-284)
+- id: 77
+  grade: ASSUMED
+  text: |-
+    A soak's windows run back to back on a fixed schedule from the load's start, with one load and one arrival schedule throughout; each window's drain and scrape start at its close and run beside the windows after it, and rows and the stop rule follow in window order; nothing is sent after the last boundary or once a stop is known, and calls in flight drain into their window. (D-285)

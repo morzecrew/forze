@@ -1,0 +1,342 @@
+# telltale: the graded decision rows of spec 0086. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 86
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **The authentication context is `AuthnContext(amr, auth_time, session_id)` on `AuthnIdentity.context`** (default `None`, outside equality), set by verifiers on `VerifiedAssertion.context` and copied by the orchestrator. It beat a sibling `ContextVar` (a second binding in every transport) and a field on `AuthnResult` alone (handlers never see it). Every later phase reads or writes it. Boundaries that rebuild an identity drop it, and the guard reads that as no check.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **Only a factor check sets the context**: login, `mfa_verify` or `reauthenticate`. Refresh copies it from the presented token and the tenant switch from the caller's identity, so neither raises `amr` nor moves `auth_time` (#988).
+- id: 3
+  grade: ASSUMED
+  text: |-
+    **`amr` values**: `pwd`, `otp`, `hwk` or `swk` by the backup-eligible flag, `mfa` for a two-factor login or a UV passkey, and the private `recovery`. API keys carry no context. `auth_time` is when the **oldest** factor of the check passed, in whole seconds: a two-factor login takes the first factor's time from its ticket, so no method looks fresher than it is. It beat the second factor's time (stamped an old password fresh) and a time per method (changes P1's `AuthnContext`).
+- id: 4
+  grade: ASSUMED
+  text: |-
+    **A refresh finds the context inside the refresh token**, a second segment that its digest covers, so an altered segment misses the session row. It beat two nullable session columns, a migration for every Postgres app including policy-off ones. A pre-P1 token refreshes into tokens with no context. Both parts of the new format must be canonical unpadded base64url, the pre-P1 format keeps its lenient decode so its digests do not change, the segment drops `at` when there is no `auth_time`, and a malformed token answers `Invalid refresh token`, never a 500.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    **The access token carries `amr` whenever the identity has a context, and `auth_time` only when the context has one.** From P2, a session-id-only context is written as none. The verify cache holds any list-of-strings claim (`amr`, a list `aud`), returned as a fresh list per hit, since an array would otherwise turn caching off.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    **The step-up guard is `RecentAuthRequired(max_age, amr=…)`** in `forze.application.hooks.authn`. It refuses a missing, delegated, context-less, future-dated, stale or method-mismatched identity with `insufficient_user_authentication` (401; remappable through `status_by_code`). Its step runs at priority 20, between `AuthnRequired` (10) and authorization (50).
+- id: 7
+  grade: ASSUMED
+  text: |-
+    **`reauthenticate` replaces `amr` with the factor it checked and sets `auth_time` to now**, rather than merging: one `auth_time` cannot say which member of a merged set was recent.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    **Reauthentication rotates the current session through `TokenLifecyclePort.reissue_tokens(identity)`**, keyed by the context's session id, with refresh's reuse detection and grace. **Breaking** for third-party implementers. Without a session id it answers `reauthentication_unavailable`. P2 makes the JWT verifier build a session-id-only context for a token carrying `sid` alone, so a session minted before P1 can reauthenticate instead of being stuck until its next login (refreshes never add a context).
+- id: 9
+  grade: ASSUMED
+  text: |-
+    **Reauthentication factors are password, TOTP and passkeys, not recovery codes.** Failures count on a principal lockout key.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    **Nothing new registers under the default `MfaPolicy()`**: `reauthenticate` needs `reauthentication=True`, the TOTP and recovery ops need their factor in `factors`, the MFA ops need a mode other than `off`, and the passkey ops need `webauthn` enabled or offered. Existing apps' routes, response bodies and OpenAPI schemas do not change (row 17).
+- id: 11
+  grade: ASSUMED
+  text: |-
+    **`MfaPolicy` on `AuthnSpec`**: `mode`, `factors`, `reauthentication`, `passkey_uv_satisfies_mfa` (True), `ticket_ttl` (5 min) and `ticket_attempts` (3). There is no first-factor list, since `enabled_methods` is one (a departure from #988).
+- id: 12
+  grade: LOCKED
+  text: |-
+    **With mode `off`, the login never enters the MFA path**: no `MfaPort` is resolved and the handler runs today's code.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    **Tickets, ceremonies and pending TOTP enrolments share one tenant-unaware table, `authn_challenges`**, keyed by the peppered HMAC of a 256-bit token, with single use by a revision-checked `used_at`. It beat the cache (no atomic consume), an AEAD ticket with a counter marker (client-held content contrary to #986, a key and a counter route, no revocation) and a table per kind.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    **A ticket attempt is claimed before the factor is checked, and the ticket is consumed after it passes**, through the row `claim_attempt` returned, whose revision is current. A dead ticket answers `mfa_ticket_invalid` and a wrong factor `invalid_credentials`.
+- id: 15
+  grade: ASSUMED
+  text: |-
+    **`mfa_verify` checks outside the transaction and issues in the login's own `tx_scope`**, as `password_login` does. A failed issue after the consume costs a new login.
+- id: 16
+  grade: LOCKED
+  text: |-
+    **With a mode other than `off`, a first factor's success neither resets the lockout window nor emits `LOGIN_SUCCEEDED`; the step that completes the login does both.** Second-factor failures count on the ticket's key: the first factor's login digest, or the principal key after a usernameless passkey. Without this, a password holder resets the count between TOTP guesses.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    **A pending login answers `AuthnLoginResponseDTO`, a subclass of `AuthnTokenResponseDTO`** with optional `mfa_required`, `ticket`, `factors` and `enrolment_required`, declared only by `mfa_verify` and by login when the mode is not `off`. It beat a union (breaks generated clients) and optional fields on the base DTO (the body stays the same, but the login, refresh and tenant-switch schemas would change for every app).
+- id: 18
+  grade: ASSUMED
+  text: |-
+    **Enrolment under `required` rides an enrolment ticket**: `mfa_challenge` starts it, and `mfa_verify` confirms it and completes the login. There is no restricted session.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    **A second factor is asked only when the principal has a usable one**: offered by `MfaPolicy.factors`, held by the principal, and not the first factor's family. Under `optional`, no usable factor but recovery codes completes the login. Under `required`, it yields an enrolment ticket. A ticket always lists something the principal can complete.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    **A UV passkey carries `mfa`, and with `passkey_uv_satisfies_mfa` it completes the login alone.**
+- id: 21
+  grade: ASSUMED
+  text: |-
+    **TOTP uses the standard library**: SHA-1, SHA-256 or SHA-512; 6 to 8 digits; a 30 s period; a window of ±1, configurable from 0 to 2; a secret as long as the hash output; the RFC 6238 Appendix B vectors.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    **The TOTP last step is checked and updated by a revision-checked write on the credential row**, and a stale write is a refusal. It beat a counter, which cannot express "greater than".
+- id: 23
+  grade: ASSUMED
+  text: |-
+    **The TOTP secret is sealed through the keyring's `BytesCipherPort` with no tenant and a principal AAD**, not the `FieldEncryption` codec, which binds the invocation's tenant (a departure in mechanism from #987). Wiring refuses TOTP without a keyring unless `acknowledge_plaintext=True`.
+- id: 24
+  grade: ASSUMED
+  text: |-
+    **A `TotpCredential` exists only once confirmed, one per principal**; a pending enrolment is a challenge row (a departure from #987's confirmed flag). Disable and reset delete the row; deactivation sets `is_active=False`.
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **Disabling TOTP and generating recovery codes require `RecentAuthRequired`**, and the port methods take only the identity (a departure from #987's `disable(identity, code)`).
+- id: 26
+  grade: ASSUMED
+  text: |-
+    **Recovery codes**: ten codes of 50 bits in Crockford base32, HMAC-SHA-256 under `recovery_code_pepper`, one document per principal, compared against every unused entry, and marked used by a revision-checked write with one re-read. Generating replaces the set.
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **The WebAuthn library is `fido2` behind a new `webauthn` extra (`fido2>=2.2,<3`)**, confined to one adapter module. It brings no new transitive dependencies, and forze writes the verification order over its parsers. py_webauthn 3.0 is the close second (four new dependencies, including `pyOpenSSL`).
+- id: 28
+  grade: ASSUMED
+  text: |-
+    **Each ceremony is consumed before verification, and the order is forze's**: type, challenge by `compare_digest`, exact origin, `rpIdHash`, UP and UV, the credential, the signature, then the counter, so the regression event names only authentic assertions. **Narrowed by rows 83 and 84** for the kit's registrations.
+- id: 29
+  grade: ASSUMED
+  text: |-
+    **The counter rule is WebAuthn §7.2's "either non-zero"**, stricter than #986's "both non-zero", which would accept a stored 5 followed by a received 0.
+- id: 30
+  grade: ASSUMED
+  text: |-
+    **Relying-party config is validated when the adapter is built**, refusing the misconfigurations in §5.7. A public suffix as `rp_id` is not detected.
+- id: 31
+  grade: ASSUMED
+  text: |-
+    **Attestation is `none` only in this RFC**; any other value refuses startup.
+- id: 32
+  grade: ASSUMED
+  text: |-
+    **Hinted passkey login is opt-in (`login_hints=False`).** With it on, the hint resolves through the password-account login, and `allowCredentials` is padded with stable keyed decoys to `max_credentials` entries, of lengths from `decoy_id_lengths`. A real id of another length still shows a passkey exists, which is why it is off by default (a departure from #986, §5.10). It beat 16-byte decoys always on (any longer real id gave a passkey away) and decoy lengths drawn from the store (they change as authenticators register, which would single out the stable real ids).
+- id: 33
+  grade: ASSUMED
+  text: |-
+    **The user handle is 32 random bytes per principal**, kept on each credential row and reused from an active one.
+- id: 34
+  grade: ASSUMED
+  text: |-
+    **The software authenticator is `forze_identity.authn.testing.SoftwareAuthenticator`**, with its own CBOR encoder over `cryptography` and not `fido2`, so the verifier is checked by an independent encoder. `forze_mock` gains only the context and `reissue_tokens`, and refuses `webauthn` through the orchestrator's existing wiring error.
+- id: 35
+  grade: ASSUMED
+  text: |-
+    **Events reuse `LOGIN_FAILED` and `LOGIN_SUCCEEDED` with `details`**, and add `SECOND_FACTOR_REQUIRED`, `FACTOR_ENROLLED`, `FACTOR_REMOVED`, `RECOVERY_CODES_GENERATED`, `RECOVERY_CODE_USED`, `REAUTHENTICATED` and `WEBAUTHN_SIGN_COUNT_REGRESSION`.
+- id: 36
+  grade: ASSUMED
+  text: |-
+    **Two new secrets, `challenge_token_pepper` and `recovery_code_pepper`**, join `AuthnKernelConfig` and its reused-secret refusal.
+- id: 37
+  grade: ASSUMED
+  text: |-
+    **`authn_challenges.purge_expired` runs as a lifecycle background step on `BackgroundLoopControl`**, which P3 ships beside the table, as the mailbox and stored-file kits purge theirs. An app-scheduled operation lost: an app that forgot to schedule it would let the anonymous begin routes of P6 grow the table without bound.
+- id: 38
+  grade: ASSUMED
+  text: |-
+    **The adapter uses `fido2`'s parsers alone (`>=2.2,<3`, row 27), not `Fido2Server`.** forze then owns the check order (row 28) and the exact-origin allowlist outright, where `Fido2Server` brings its own origin check and ordering that the adapter would have to override and re-test on every `fido2` release.
+- id: 39
+  grade: ASSUMED
+  text: |-
+    **TOTP as the sole factor, attestation opt-in, two-factor step-up and an external IdP's `amr` are out of this RFC** and demand-gated (§8).
+- id: 40
+  grade: ASSUMED
+  text: |-
+    **Phasing as in §12, one PR per phase.** P4 and P5 run in parallel; P3 may be built alongside P2 but merges after it. Whichever of P4 and P5 merges second wires the passkey path to `completes_login`.
+- id: 41
+  grade: ASSUMED
+  text: |-
+    **The reauthentication and TOTP adapters refuse wiring without a `LoginLockoutGuard`** unless `acknowledge_no_lockout=True`: #987 makes the lockout mandatory for a 20-bit code, and a password re-check without one would repeat `change_password`'s gap.
+- id: 42
+  grade: ASSUMED
+  text: |-
+    **`mfa_verify` refuses a factor its ticket did not list, or the policy no longer offers, with `factor_unavailable`, before it claims an attempt or checks a credential.** A recovery code is never tried on a ticket that offered only TOTP.
+- id: 43
+  grade: ASSUMED
+  text: |-
+    **An unsatisfiable policy refuses construction** (`mfa_policy_unsatisfiable`): a mode other than `off` with nothing that can be asked (`totp`, `webauthn`, `password`); `required` with nothing that can be enrolled (`totp`, `webauthn` from P6); and `required` with a passkey first factor, `passkey_uv_satisfies_mfa=False` and no `totp`. The one case a spec cannot see (a WebAuthn config not requiring UV) is refused per login with `mfa_factor_unavailable`, not given a dead ticket.
+- id: 44
+  grade: ASSUMED
+  text: |-
+    **The per-principal lockout key is `principal_digest(id)` = `sha256("lockout-principal:" + id)`, a key space apart from the login's.** A key built with `login_digest` from a derived string equals the key of a password login typed as that string, and failed logins for unknown names count by design, so anyone could lock it. WebAuthn's keys take a separately prefixed digest for the same reason. Overrides §5.3 step 1 and §5.7's `login_digest("webauthn:" + rawId)`. Accepted by the maintainer on 2026-12-01. (see EXECUTION-LOG.md, D-397)
+- id: 45
+  grade: ASSUMED
+  text: |-
+    **A password re-check also counts on the account's logins**: on the principal key and on `login_digest` of its username and email; any locked key refuses, with the latest end as `retry_at`; a success resets them all. A stolen session then gets no password guesses beyond what logging in allows, as `change_password` counts. Widens row 9. Accepted by the maintainer on 2026-12-01. (D-398)
+- id: 46
+  grade: ASSUMED
+  text: |-
+    **`forze_mock` gains a re-check port** (`MockReauthenticationPort`), so mock-backed apps can register `reauthenticate` and the mock-coverage gate holds. Narrows row 34. Accepted by the maintainer on 2026-12-01. (D-399)
+- id: 47
+  grade: ASSUMED
+  text: |-
+    **`reauthentication_unavailable` is a 403; a reissue that loses its revision check answers `session_revoked`; a locked re-check emits `LOGIN_LOCKED` with `stage="reauthenticate"`; the request body is `{"password": ...}`, widened later by optional fields.** Accepted by the maintainer on 2026-12-01. (D-400)
+- id: 48
+  grade: ASSUMED
+  text: |-
+    **`recheck_window` lives on `MfaPolicy`**, since the kit that attaches `RecentAuthRequired` cannot import `forze_identity`. Overrides §5.5's `TotpConfig` field. Accepted by the maintainer on 2026-12-01. (D-401)
+- id: 49
+  grade: ASSUMED
+  text: |-
+    **The second-factor specs are opt-in for the inventory** (`SECOND_FACTOR_SPECS`, `spec_contributions(second_factors=True)`), since a catalogued spec nothing binds fails assembly. Holds row 10. Accepted by the maintainer on 2026-12-01. (D-402)
+- id: 50
+  grade: ASSUMED
+  text: |-
+    **A missing keyring refuses through the registry's requirement** (`dependency_requirement_unbound`, naming `acknowledge_plaintext`); the adapter raises `totp_keyring_missing` only when built directly without one. Fills in row 23. Accepted by the maintainer on 2026-12-01. (D-403)
+- id: 51
+  grade: ASSUMED
+  text: |-
+    **TOTP details:** a confirmation does not reset the principal key; a code matching two steps spends the later; the purge is a module function; P3 adds only `RECOVERY_CODE_USED`; no `TotpVerifierDepKey`; disabling or resetting nothing answers 204; the refusals are `totp_enrolment_invalid` (401), `totp_already_enrolled` (409), `totp_secret_unreadable` and `totp_lockout_missing`. Fills in rows 22, 35, 37 and 41. Accepted by the maintainer on 2026-12-01. (D-404)
+- id: 52
+  grade: ASSUMED
+  text: |-
+    **`SecondFactor` and `MfaPolicy` grow by phase**: P3 names `totp` and `recovery_code` with `factors` and `recheck_window`, P2 adds `reauthentication`, P4 `password` and the mode, P6 `webauthn`. Accepted by the maintainer on 2026-12-01. (D-405)
+- id: 53
+  grade: ASSUMED
+  text: |-
+    **A success resets only the keys of the factor that passed; the principal key, shared across factors, is never reset by a success and expires with its window**, so a right password never clears another factor's guessing run and §9's bound holds. Narrows row 45. Accepted by the maintainer on 2026-12-01. (see EXECUTION-LOG.md, D-406)
+- id: 54
+  grade: ASSUMED
+  text: |-
+    **A passkey's lockout key is `sha256("lockout-webauthn:" + rawId)`**, apart from the login's key space and with the id's case kept, since `login_digest` lowercases and base64url ids differ by case. Overrides §5.7's key, as row 44 foresaw. Accepted by the maintainer on 2026-12-01. (D-407)
+- id: 55
+  grade: ASSUMED
+  text: |-
+    **Flags and response shape are checked as registered:** `hwk`/`swk` follows the stored backup-eligible flag and an assertion that flips it is refused, as is backed-up without eligible; `crossOrigin: true` fails the origin step; `id` must equal `rawId`, binary fields are canonical unpadded base64url, and `rawId` is capped at 1,023 bytes on assertions too. Fills in rows 3 and 28. Accepted by the maintainer on 2026-12-01. (D-408)
+- id: 56
+  grade: ASSUMED
+  text: |-
+    **Startup also refuses** an `rp_id` that is not a lowercase host name, an origin with its scheme's default port or port 0, and a bare string as `origins`. Widens row 30. Accepted by the maintainer on 2026-12-01. (D-409)
+- id: 57
+  grade: ASSUMED
+  text: |-
+    **`webauthn_registration_failed` is a `validation` error (400)**, since a 401 would read as the session ending; labels are capped at 256 characters (`webauthn_label_invalid`). Accepted by the maintainer on 2026-12-01. (D-410)
+- id: 58
+  grade: ASSUMED
+  text: |-
+    **After a stale counter write the re-read applies the counter rule again**, so a lower count is never written; a race's loser may be refused as a regression. Fills in row 29. Accepted by the maintainer on 2026-12-01. (D-411)
+- id: 59
+  grade: ASSUMED
+  text: |-
+    **The passkey adapters emit `FACTOR_ENROLLED` and `FACTOR_REMOVED`** at registration finish and revoke; P5 adds those two kinds to `AuthnEventKind`, P6's operations do not emit them again, and TOTP joins with P4's events. Fills in row 35. Accepted by the maintainer on 2026-12-01. (D-412)
+- id: 60
+  grade: ASSUMED
+  text: |-
+    **An ineligible principal's valid assertion gets the eligibility gate's own error**, a deactivated principal's passkeys being inactive under the cascade; `excludeCredentials` lists only active passkeys; the unique `credential_id` is a `required_indexes` entry, enforced by Postgres, with a pre-check on every store. Accepted by the maintainer on 2026-12-01. (D-413)
+- id: 61
+  grade: ASSUMED
+  text: |-
+    **Hint decoys assume an exact login lookup**, as shipped; an app with a case-insensitive lookup that turns hints on can single out real ids, and the docs say so. Fills in row 32. Accepted by the maintainer on 2026-12-01. (D-414)
+- id: 62
+  grade: ASSUMED
+  text: |-
+    **An enrolment ticket's `enrolment_id` is the TOTP enrolment's own token**: `mfa_challenge` starts the enrolment for the ticket's principal, `mfa_verify` takes the id back with the first code and confirms it through `confirm_enrolment`, and a foreign, expired or missing enrolment fails like a wrong code. Fills in §5.6's `mfa_challenge`. Accepted by the maintainer on 2026-12-01. (D-415)
+- id: 63
+  grade: ASSUMED
+  text: |-
+    **Before P6, `mfa_challenge` answers a TOTP enrolment only**, with the TOTP enrolment body; the WebAuthn options join with P6. Accepted by the maintainer on 2026-12-01. (D-416)
+- id: 64
+  grade: ASSUMED
+  text: |-
+    **The verify body names its factor by its field**: `ticket` and exactly one of `totp_code` and `recovery_code`, plus `enrolment_id` on an enrolment ticket, as the reauthenticate body does, instead of `factor` with a code; no `password` field until a ticket can list it. Overrides §5.6's `mfa_verify(ticket, factor, …)` shape. Accepted by the maintainer on 2026-12-01. (D-417)
+- id: 65
+  grade: ASSUMED
+  text: |-
+    **A pending login's body also carries `"access_token_type": "Bearer"`**, the base response's non-null field, which `exclude_none` keeps; there is no ticket `expires_at`. Overrides §5.6's sample body. Accepted by the maintainer on 2026-12-01. (D-418)
+- id: 66
+  grade: ASSUMED
+  text: |-
+    **`factor_unavailable` is a `precondition` error (400)**, since the non-disclosing posture could render an `authorization` error as a 404 without its code; `mfa_ticket_invalid` and `invalid_credentials` are 401 and `login_locked` 429. Fills in row 42. Accepted by the maintainer on 2026-12-01. (D-419)
+- id: 67
+  grade: ASSUMED
+  text: |-
+    **A route whose policy offers `totp` or `recovery_code` without wiring it refuses construction** (`mfa_factor_unwired`), when the adapter is built, since the module does not see specs; otherwise `optional` would let every login through on the password. Widens row 43. Accepted by the maintainer on 2026-12-01. (D-420)
+- id: 68
+  grade: ASSUMED
+  text: |-
+    **A ticket's failures count on its key and on the principal key, and a completed login resets the ticket's key only, never the principal key, even when the two are one**: both keys are checked before an attempt; a first factor with no login string keys its ticket by the principal key; a TOTP enrolment's confirmation, which counts on the principal key itself, adds only the ticket's. A password re-check then resets the login keys (row 45) but not the run on the principal key (row 53). Overrides §5.6 steps 4, 7 and 9 and its lockout paragraph. Accepted by the maintainer on 2026-12-01. (D-421)
+- id: 69
+  grade: ASSUMED
+  text: |-
+    **A locked ticket emits `LOGIN_LOCKED` with `details={"stage": "second_factor"}`**, and `SECOND_FACTOR_REQUIRED` carries `factors` (comma-joined) and `enrol`; TOTP's confirmation emits `FACTOR_ENROLLED`, its disable and reset `FACTOR_REMOVED` with `revoked_by`, and recovery-code generation `RECOVERY_CODES_GENERATED` with `count`, the kinds row 51 and row 59 left to P4. P4 adds the three kinds, P5 the first two as well, and whichever merges second keeps one definition. Fills in row 35. Accepted by the maintainer on 2026-12-01. (D-422)
+- id: 70
+  grade: ASSUMED
+  text: |-
+    **P4 ships no passkey rule**: the `required` validation with `webauthn` and `passkey_uv_satisfies_mfa=False`, the `mfa_factor_unavailable` backstop, the UV-passkey shortcut in `begin`, `webauthn` as a factor and `password` after a passkey wait for P5 and P6; `passkey_uv_satisfies_mfa` exists and nothing reads it yet. Row 40 holds for wiring the passkey login. Accepted by the maintainer on 2026-12-01. (D-423)
+- id: 71
+  grade: ASSUMED
+  text: |-
+    **The user handle is the principal's first passkey's, revoked or not, and a principal without one gets an HMAC of the relying party id and the principal id under the challenge pepper**, so racing ceremonies, an enrolment after revoking every passkey or a pepper rotation once a passkey exists never name a second account on the authenticator; a rotation before the first passkey changes the keyed handle, so a registration abandoned on the authenticator can stay beside the next. The handle does not reveal the principal id, and it differs for each relying party. Overrides row 33 and §5.7's random handle. Accepted by the maintainer on 2026-12-01. (D-424)
+- id: 72
+  grade: ASSUMED
+  text: |-
+    **A response is held to its ceremony more strictly**: the client data's `challenge` must be the issued spelling, compared in constant time, and a non-ASCII one is refused; client data carrying `topOrigin` fails the origin step; a hinted ceremony stores the ids its options listed and accepts no other; a registration requires byte-string `authData` before the attestation object is parsed, and a public key a signature can be checked with. Overrides §5.7's step 3 and widens steps 4 and 7 and its registration checks. Accepted by the maintainer on 2026-12-01. (D-425)
+- id: 73
+  grade: ASSUMED
+  text: |-
+    **Startup also refuses** a non-integer `max_credentials` or decoy length, a `timeout` or `challenge_ttl` that is not a `timedelta`, an `rp_id` a browser reads as an IPv4 address (`127.1`), an origin whose host is not a lowercase host name, and passkey routes without both document ports of the ceremonies and the passkeys (`dependency_requirement_unbound`). Widens rows 30 and 56. Accepted by the maintainer on 2026-12-01. (D-426)
+- id: 74
+  grade: ASSUMED
+  text: |-
+    **A principal's passkeys are read a page at a time with no cap**, each page after the last id read, since revoked rows stay; **the count and the insert are separate writes**, so simultaneous registrations can overrun `max_credentials`, and a hinted login then lists only the oldest `max_credentials` real ids. Atomic enforcement waits for a per-principal lock. Fills in §5.7's registration cap and the lifecycle list. Accepted by the maintainer on 2026-12-01. (D-427) **Fulfilled by rows 81 and 84** on Postgres with `tx_route` set; elsewhere this row still holds.
+- id: 75
+  grade: ASSUMED
+  text: |-
+    **A passkey login's ticket counts on the passkey's own lockout key (row 54), not the principal key**, as `password_login` hands `mfa.begin` its login's key, so the step completing the login resets the passkey's failures as it does under `off`; with the principal key they would never reset, since a multi-factor mode leaves the reset to the completing step. Overrides row 68's principal key for a passkey first factor and §5.6's ticket carrying it. Accepted by the maintainer on 2026-12-02. (D-428)
+- id: 76
+  grade: ASSUMED
+  text: |-
+    **Registering a passkey, at its begin and at its finish, and revoking one need a factor check within `recheck_window`** (`RecentAuthRequired`) beside `AuthnRequired`: a passkey logs in alone, so a stolen session that registered its own would keep the account past every session revocation. The guard runs as each operation starts, so a finish that starts after the check lapsed is refused; the window can end only during the finish's own run. Overrides §5.8's guards on `webauthn_register_begin`, `webauthn_register_finish` and `revoke_webauthn_credential`. Accepted by the maintainer on 2026-12-02. (D-429)
+- id: 77
+  grade: ASSUMED
+  text: |-
+    **A passkey check after a first factor is bound to what began it**: the ceremony lists the principal's active passkeys and stores `mfa:<ticket id>` for a second factor or `reauthenticate:<session id>` for a re-check, and it is consumed before the binding is compared, so it answers no other check and gets one try. A principal with no active passkey gets `factor_unavailable`, and a re-check begun without a session `reauthentication_unavailable`. A registration begun for an enrolment ticket carries that ticket's binding and completes only it; one begun on the self-service route completes no ticket. Fills in §5.6's ceremony bound to the ticket and §5.8's bound to the principal. Accepted by the maintainer on 2026-12-02. (D-430)
+- id: 78
+  grade: ASSUMED
+  text: |-
+    **A password after a passkey also counts on the account's login keys**: before the password is checked, a locked `login_digest` of the account's username or email refuses it (`login_locked`) beside the ticket's key (the passkey's, row 75) and the principal key; a wrong one counts on each of them, and the step completing the login resets the login keys and the ticket's key but never the principal key (row 53), as a re-check does (row 45), so a passkey holder gets no password guesses beyond what logging in allows. Widens §5.6's lockout paragraph. Accepted by the maintainer on 2026-12-02. (D-431)
+- id: 79
+  grade: ASSUMED
+  text: |-
+    **The shapes of passkeys in the multi-factor login**: on a route offering `webauthn`, `mfa_challenge` declares `AuthnMfaChallengeDTO`, the TOTP enrolment's fields with `ceremony_id` and `options`, all optional; any other route keeps `AuthnTotpEnrolmentDTO`. `mfa_verify` takes `password`, and it and `reauthenticate` take `ceremony_id` with `credential`; an answer carrying an `attestationObject` is a registration, and the ticket decides which kind it accepts. A blank secret on either is malformed, never a wrong guess. A passkey rename requires `label`, and `null` clears it. `mfa_factor_unavailable` is a `precondition` (400). Overrides rows 63 and 64 and fills in row 43. Accepted by the maintainer on 2026-12-02. (D-432)
+- id: 80
+  grade: ASSUMED
+  text: |-
+    **P6 is breaking for port implementers**: `ReauthenticationPort` gains `begin_reauthentication`, `FactorCredentials` gains `WebAuthnAssertionCredentials`, and `MfaPort.challenge` and `verify` widen to passkey ceremonies and registrations; the changelog carries the **Breaking** note, as P2's and P5's do. Widens §5.10's P6 row, which names only the new routes. Accepted by the maintainer on 2026-12-02. (D-433)
+- id: 81
+  grade: ASSUMED
+  text: |-
+    **Creating a credential locks its principal's row**: a passkey registration and an API-key issue or rotation read the principal's policy row `for_update` before they write, a deactivation takes that row right after the password account, and a session issue takes it before its caller's API key, to match. The kit runs `webauthn_register_finish` and `issue_api_key` in a transaction on `tx_route`, so the lock lasts until the credential commits; a passkey registered while enrolling in the multi-factor login is stored by `mfa_verify` before its transaction opens, so its lock lasts only its own statement. It serializes on Postgres at read committed; Mongo, the mock store, `eligibility="allow_all"`, `tx_route=None` and a gate that ignores `for_update` take no lock. The lock row 74 waited for is the row an issue already locks. Fulfils row 74. Accepted by the maintainer on 2026-12-02. (D-442) **Widened by row 84.**
+- id: 82
+  grade: ASSUMED
+  text: |-
+    **An enrolment ticket is spent right before its passkey is stored**, by a revision-checked write, so two verifications racing on one ticket store one passkey on every store; if the store then fails, the ticket stays spent. Closes the race Unit 47 left open. Accepted by the maintainer on 2026-12-02. (D-443) **Narrowed by row 84.**
+- id: 83
+  grade: ASSUMED
+  text: |-
+    **The kit checks a standalone passkey registration's response inside its transaction**: on `webauthn_register_finish` a refused registration rolls back the ceremony's consumption, and the ceremony stays usable until it expires. With `tx_route=None` a refused one spends it, and so does a refused registration while enrolling in the multi-factor login, which `mfa_verify` checks before its transaction, as it does every factor. Narrows row 28 for that route. Accepted by the maintainer on 2026-12-02. (D-444) **Widened by row 84.**
+- id: 84
+  grade: ASSUMED
+  text: |-
+    **A passkey enrolled at login registers in the kit's transaction too**: `MfaPort.verify` takes `registration_tx`, which the kit sets to its `tx_route` transaction. The ceremony's consumption, the principal's row lock, the ticket's spend and the passkey commit or roll back together, and the ticket's attempt and a failure are counted outside it. So rows 81 and 83 hold at `mfa_verify` as on `webauthn_register_finish`, and there a store failing after the spend leaves the ticket live; row 82's spent ticket remains only under `tx_route=None`. Widens rows 81 and 83 and narrows row 82. Accepted by the maintainer on 2026-12-03. (D-445)

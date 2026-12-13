@@ -1,0 +1,30 @@
+# telltale: the graded decision rows of spec 0022. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 22
+decisions:
+- id: 1
+  text: |-
+    The "govern LLM calls" need reduces to a general `forze_http` egress-ack flag + a docs recipe; no LLM-named plane, no `ctx.llm_egress`
+  state: locked (08-01)
+- id: 2
+  text: |-
+    The egress-ack gate is **general** (any sensitive outbound hop), lifted out of the inference remote-configs into `forze_http` as two fields (`egress_sensitive` data-fact + `acknowledge_data_egress` operator-act) + a wiring guard (`http_egress_unacknowledged`) + a `forze.egress.sensitive` span tag. **Committed to ship** — no consumer gate (a compliance marker earns its place on the first sensitive route); inference configs later delegate to this one implementation
+  state: locked (08-01)
+- id: 3
+  text: |-
+    Usage/cost parsing stays app code (provider-shaped, best-effort) — the framework never models provider usage
+  state: locked
+- id: 4
+  text: |-
+    Doctrine locked: forze governs the four membrane edges (call/tools/context/lifecycle) and owns no loop; the review test is "would this exist if LLMs didn't?"
+  state: locked (08-01)
+- id: 5
+  text: |-
+    The bold LLM seam is the inference seam made real by RFC 0006 — the strategic move is execute + articulate, not build a new AI surface
+  state: locked (08-01)
+- id: 6
+  text: |-
+    Chat generation port fully withdrawn; any future re-entry is via 0006's inference lineage, never a chat/agent plane
+  state: locked (08-01)

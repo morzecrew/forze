@@ -1,0 +1,1025 @@
+# telltale: the log of phase 1 of spec 0023: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 23
+phase: 1
+migrated_from: logs/rfc-0023-p1.md
+entries:
+- n: 1
+  note: |-
+    # T-0023 · Operation-tool bridge
+
+    Executing RFC 0023 phase P1 against branch `feat/operation-tool-bridge`.
+
+    **Drift count: 0.**
+
+    Written before each action, never revised afterwards to agree with what was later settled,
+    and never folded back into the RFC's own text. The rows proposed below are put forward for
+    the author to accept or refuse.
+
+    ## Readiness: the gate does not trip
+
+    RFC 0023's decision log carries seven rows, all graded `locked`, and they settle the
+    load-bearing questions: where the bridge lives, that dispatch goes through
+    `run_operation`, how failures map, that the read/command split is a projection-time
+    property, that the allowlist is mandatory, and what the bridge deliberately is not. The
+    grades are lowercase rather than this skill's vocabulary, so every row is read as `LOCKED`
+    and any contradiction halts.
+
+    Six questions the RFC leaves open surfaced while planning. Four are settled below against
+    in-repo precedent or the RFC's own text and owe rows back; one is a battery-wording defect;
+    one is a scope reading reported to the author before execution. None of them is a design
+    choice the spec delegated without saying so, so the three-entry readiness threshold is not
+    reached.
+
+    Two of the entries below concern silences *beside* a `LOCKED` row rather than the row
+    itself, and are labelled `unlisted` for that reason: D-1 is honored (the bridge does reuse
+    the shared projection source), and D-4 is honored (the split happens at projection). What
+    neither row states is what reuse can mean under the layering contract, and which way an
+    unmarked toolset falls. Grading those as the locked rows would claim a contradiction that
+    did not happen; the close-outs for the locked rows themselves are appended after the code
+    exists, where their evidence can point at it.
+
+    ## What "reuses the projection `forze_mcp` already runs" can mean here
+
+    D-1 is `LOCKED` and says the bridge reuses the operation-to-schema projection that
+    `forze_mcp` and OpenAPI already run. A literal shared function is forbidden:
+    `forze_mcp` is an import-protected module whose only sanctioned importer is `forze_cli`,
+    so `forze_kits` cannot import it. The reuse that is available is the one the descriptor
+    was built for, and its own module docstring says so in as many words.
+- n: 2
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-12T18:55:00Z"
+  attempt: 1
+  claim: |-
+    D-1's "reuses the operation→schema projection forze_mcp/OpenAPI already run" cannot mean a shared import — forze_mcp is import-protected with allowed_importers = ["forze_cli"], so forze_kits importing it fails the layering contract. The reuse available is the shared source of truth: OperationDescriptor, which exists so that "a driving adapter (MCP, an auto-generated HTTP router, …) can build a tool/route catalog without re-deriving schemas"
+  evidence: src/forze/application/execution/operations/descriptors.py:6
+  action: decided
+  proposal: |-
+    ASSUMED — the bridge reuses the descriptor (input_type/description/sensitive) and the plan-derived OperationCatalogEntry, not any transport package's code. No decision row needs to change; this records the reading so a reviewer does not read the absent import as a missed reuse.
+- n: 3
+  note: "## Battery 1 asks for an equality that the MCP surface cannot produce"
+- n: 4
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-12T18:57:00Z"
+  attempt: 1
+  claim: |-
+    battery 1 requires a projected ToolDef.input_schema that "equals the operation's OpenAPI/MCP schema", but forze_mcp never projects model_json_schema() — it synthesizes a flat callable signature, one parameter per input-DTO field, and lets FastMCP derive the schema from it, so the two differ in titles and $defs placement even when they describe the same fields. The existing MCP test asserts only the property set for the same reason
+  evidence: src/forze_mcp/registration.py:52
+  action: decided
+  proposal: |-
+    ASSUMED — battery 1 and battery 8 are satisfied by schema *equivalence*, the word battery 8 already uses: same property names, same required set, same per-field type. That is what "the tool the agent sees can never drift from the operation it invokes" needs; byte equality against a FastMCP-derived schema would test FastMCP's schema generator, not the bridge.
+- n: 5
+  note: "## Read-only is the default, because it already is next door"
+- n: 6
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-12T18:58:00Z"
+  attempt: 1
+  claim: |-
+    D-4 requires the read/command split at projection but states no default, and §4 describes marking a toolset read-only without saying which way an unmarked one falls. The adjacent surface already answers it: MCP's tool exposure defaults to read-only and takes include_writes to opt into mutating operations
+  evidence: src/forze_mcp/auth.py:23
+  action: decided
+  proposal: |-
+    ASSUMED — `operation_tools(..., read_only: bool = True)`. The dangerous direction is not the default, matching both the MCP surface and D-5's posture that the unsafe option must not be the spellable one.
+- n: 7
+  note: "## §3's `ns` and `naming` parameters are dropped"
+- n: 8
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-12T18:59:00Z"
+  attempt: 1
+  claim: |-
+    §3's signature sketch takes `naming: ToolNaming` and `ns: StrKeyNamespace | None`, but §3's own bullet fixes the tool name to the operation id, so the naming hook contradicts the text beside it; and `ns` would only expand short names in the allowlist, which the caller never needs because the keys it must list are the keys of `registry.catalog`
+  evidence: ".telltale/specs/0023-operation-tool-bridge/design.md:59"
+  action: decided
+  proposal: |-
+    ASSUMED — neither parameter ships. `ToolDef.name` is `str(entry.op)`, the same name the MCP surface exposes, which is also what makes the battery-8 parity assertion meaningful. Consistent with §6's refusal of a description/authoring layer: a naming hook is that layer for names.
+- n: 9
+  note: |-
+    ## A sensitive operation named in the allowlist is refused, not skipped
+
+    The RFC settles this itself: §3 says such operations are excluded "exactly as they are from
+    route/MCP generation", and both of those surfaces raise rather than drop, on purpose and
+    before adding any tool.
+- n: 10
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-12T19:00:00Z"
+  attempt: 1
+  claim: |-
+    §3's "excluded from projection" is ambiguous between silently dropping a sensitive operation and refusing the projection, and the two differ in a way that matters: a silent drop lets an app believe it granted a capability it did not. §3's "exactly as they are from route/MCP generation" resolves it, because MCP refuses up front — before any tool is added — when an exposed operation projects a sensitive read model
+  evidence: src/forze_mcp/registration.py:249
+  action: decided
+  proposal: |-
+    ASSUMED — an allowlisted sensitive operation raises a CoreException at projection. The allowlist is explicit by D-5, so naming a sensitive op is an author error worth failing on, not a condition to absorb.
+- n: 11
+  note: |-
+    ## Battery 6's `mock ≡ real` against a bridge that contains no tenancy code
+
+    Reported to the author before execution rather than decided silently, because it changes
+    P1's size. Proceeding on the proposal below, as stated.
+- n: 12
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-12T19:01:00Z"
+  attempt: 1
+  claim: |-
+    battery 6 marks the tenancy leg `mock ≡ real`, but the bridge adds no tenancy logic at all — it dispatches through run_operation, whose tenancy is already covered against mock and real backends for every other caller. A real-backend leg here measures code this RFC does not write
+  evidence: |-
+    `git diff --stat main..HEAD -- src/forze_kits/integrations/agent_tools` (empty at this point; the claim is checked against the finished diff in the audit section below)
+  action: decided
+  proposal: |-
+    OPEN — P1 proves cross-tenant fails closed through `dispatch_tool_use` on the mock and asserts the diff contains no tenancy branch; the real-backend half stays with the existing run_operation tenancy conformance. If the author wants the leg regardless, it is additive and does not change the bridge.
+- n: 13
+  note: |-
+    ## §3 returns a tuple, §4 needs a toolset, and the difference is a security property
+- n: 14
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-12T19:20:00Z"
+  attempt: 1
+  claim: |-
+    §3 declares `operation_tools(...) -> tuple[ToolDef, ...]` while §4 takes `tools: OperationToolset  # the projection + its operation bindings`, and the two cannot both be the whole story — a bare tuple of ToolDefs carries no binding from tool name back to operation key, so a dispatch given only the registry would resolve any name in the catalog and D-5's mandatory allowlist would stop being enforced at the moment it matters, on the agent's actual call
+  evidence: ".telltale/specs/0023-operation-tool-bridge/design.md:59"
+  action: decided
+  proposal: |-
+    ASSUMED — `operation_tools` returns an `OperationToolset` that carries the bindings and exposes `.defs` as the `tuple[ToolDef, ...]` §3 promises, so the app still hands its SDK a tuple. Dispatch resolves the tool name against the toolset only: a name outside the palette is a ToolResult(is_error=True), never a catalog lookup. The allowlist is then a property of the dispatch path, not only of the projection.
+- n: 15
+  note: "## The allowlist type"
+- n: 16
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-12T19:45:00Z"
+  attempt: 1
+  claim: |-
+    §3's signature names `include: OperationSelector`, a type the RFC neither defines nor describes, and no such type exists in the codebase
+  evidence: ".telltale/specs/0023-operation-tool-bridge/design.md:57"
+  action: decided
+  proposal: |-
+    ASSUMED — `include: Iterable[StrKey]`, the operation keys themselves. The caller already holds them (they are the keys of `registry.catalog()`), a selector object would add a resolution step whose only failure mode is naming something that does not exist, and the projection already refuses that loudly.
+- n: 17
+  note: |-
+    ## Close-outs: the locked rows this diff touches
+
+    The line numbers in these six entries were corrected once, before the log was
+    committed: the first draft cited lines that resolve but do not carry the claim, which
+    `log_check.py` cannot detect — it checks that a citation *exists*, not that it points at
+    what the entry says. Claims, evidence files and proposals are untouched; only the ranges
+    moved. Recorded here rather than silently, because an entry whose evidence a reader cannot
+    follow counts as no entry at all.
+- n: 18
+  decision: 1
+  grade: LOCKED
+  kind: resolved
+  at: "2026-09-12T19:47:00Z"
+  attempt: 1
+  claim: |-
+    honored — the bridge lives in forze_kits with no contract change, and derives every tool fact from the operation descriptor rather than re-deriving a schema
+  evidence: src/forze_kits/integrations/agent_tools/projection.py:28-36
+  action: decided
+- n: 19
+  decision: 2
+  grade: LOCKED
+  kind: resolved
+  at: "2026-09-12T19:47:30Z"
+  attempt: 1
+  claim: |-
+    honored — dispatch calls run_operation on the caller's live context and enforces nothing itself; the diff contains no tenancy, permission or deadline logic
+  evidence: src/forze_kits/integrations/agent_tools/dispatch.py:161
+  action: decided
+- n: 20
+  decision: 3
+  grade: LOCKED
+  kind: resolved
+  at: "2026-09-12T19:48:00Z"
+  attempt: 1
+  claim: |-
+    honored — a caller-caused CoreException becomes ToolResult(is_error=True) carrying the egress-masked code, and a server-side one propagates to the app loop
+  evidence: src/forze_kits/integrations/agent_tools/dispatch.py:163-175
+  action: decided
+- n: 21
+  decision: 4
+  grade: LOCKED
+  kind: resolved
+  at: "2026-09-12T19:48:30Z"
+  attempt: 1
+  claim: |-
+    honored — the read/command split happens at projection: a command operation cannot enter a read-only palette at all, so it is absent rather than denied
+  evidence: src/forze_kits/integrations/agent_tools/projection.py:93-103
+  action: decided
+- n: 22
+  decision: 5
+  grade: LOCKED
+  kind: resolved
+  at: "2026-09-12T19:49:00Z"
+  attempt: 1
+  claim: |-
+    honored — `include` is required with no whole-registry convenience, an empty selection is refused, and the allowlist also bounds dispatch rather than only the projection
+  evidence: src/forze_kits/integrations/agent_tools/projection.py:66-70
+  action: decided
+- n: 23
+  decision: 6
+  grade: LOCKED
+  kind: resolved
+  at: "2026-09-12T19:49:30Z"
+  attempt: 1
+  claim: |-
+    honored — no loop, no tool runtime, no dynamic discovery and no description layer: the package exports exactly the projection, the dispatch and the three VOs
+  evidence: src/forze_kits/integrations/agent_tools/__init__.py:27-34
+  action: decided
+- n: 24
+  note: |-
+    ## Self-audit — 2026-09-12
+
+    Scope: the whole branch against merge base `b3410582b` — 3 commits, 5 source files
+    (+421), 4 test files (+736), 3 docs files (+256), 1 config line. Everything the branch
+    touched. Re-read RFC 0023 §§1–9 before reading the diff.
+
+    **Four findings, all fixed on the branch.** Ranked by what they would have cost.
+
+    **1. A server-side failure was absorbed into the agent's turn.** `dispatch_tool_use`
+    caught every `CoreException` and answered with `ToolResult(is_error=True)`, including the
+    500-class kinds. `error_envelope` masks those to a generic detail, so the model received
+    "an internal error occurred" with nothing to act on, the application loop saw a *handled*
+    tool call, and nothing was logged anywhere — an internal bug would disappear into a
+    conversation. D-3 is explicit that infrastructure failures propagate. Fixed: a
+    `server_error` envelope re-raises, carrying its traceback to the app's own handling.
+    Reproduced red first (`DID NOT RAISE`), and the sabotage that removes the re-raise kills
+    its test.
+
+    **2. A result the descriptor does not describe was handed to the model as a Python
+    repr.** `_content` fell through to `str(result)`, so a handler returning anything that is
+    not a `BaseModel` — a mapping, a list, a raw attrs `Page` — reached the agent as
+    `Page(hits=[...], page=1)`, which a model cannot parse and will confidently invent fields
+    around. §4 says the content is JSON-projected. Fixed: JSON projection under a `result`
+    key, a `str` passed through, and a value that is not JSON at all refused as a wiring
+    defect rather than stringified. *Worth recording why this was nearly missed:* the tenancy
+    test asserted `"a-only" in str(own.content)`, which passes on a repr as readily as on a
+    dict. The probe that settled it printed the real content type — the kits document `list`
+    returns a pydantic `Paginated`, so the production path was never affected, but the
+    fallback branch was wrong and untested.
+
+    **3. A test that passed by coincidence.** `test_the_palette_keeps_the_allowlists_order`
+    used `["calc.void", "calc.double"]`, whose order happens to equal reverse-alphabetical —
+    so an implementation that sorted the selection satisfied it. The sabotage
+    (`sorted(include, key=str, reverse=True)`) survived, and the *why* was the fixture, not a
+    second guard. Now parametrized over both directions, which no fixed ordering can satisfy;
+    both sabotage directions kill it.
+
+    **4. Two over-claims in the docs page.** It said a tool's description is "its operation's
+    docstring" (it is the descriptor's `description` field, which an app sets) and that the
+    palette "is wired at startup" (nothing enforces when it is built). Corrected to what the
+    code does. A third over-claim was introduced *by* the correction — "the same text the HTTP
+    and MCP surfaces show", when MCP appends its own auth and deadline sentences — and was
+    caught re-auditing the fix, which is the pass the first two would have escaped.
+
+    **Sabotage: 14 mutations, 13 killed immediately.** The palette bypass (resolve a name
+    from the registry instead of the toolset), the read-only filter, the sensitive refusal,
+    the empty-allowlist refusal, input validation, the error sanitization, the dedupe, the
+    void-result shape, the echoed `tool_use_id`, the description passthrough, the schema
+    source, and replacing the caller's context with a fresh one — that last one kills three
+    tests, which is what proves the tenancy test is not vacuous. The single survivor is
+    finding 3.
+
+    **Coverage after sabotage: 125/125 added source lines, 100% branch,** measured over the
+    kits-integration and MCP suites together. No uncovered detection branch.
+
+    **Suites run:** `tests/unit/test_forze_kits` + `tests/unit/test_forze_mcp` — 1316 passed
+    before the audit fixes; the new files 34 passed, then 308 passed across both directories
+    with coverage after them. `just quality` green on all 19 gates, including this branch's
+    own docs-snippet gate over the new page.
+
+    **Residue — what I would still distrust.**
+
+    - *Battery 6 has no real-backend leg*, by the reading logged above. If the author wants
+      it, it is additive.
+    - *A missing bound tenant reaches the model as an actionable error.* It is a 4xx kind by
+      the repo's egress classification, so the bridge reports it to the agent, which can only
+      retry it forever; the wiring, not the model, is at fault. Reclassifying it here would
+      mean disagreeing with the classification every other surface uses, so it stands.
+    - *`OperationToolset.bindings` is a plain mapping on a frozen class*, so in-process code
+      could mutate the palette after projection. Left alone: anyone who can do that can call
+      `run_operation` directly, so it defends nothing.
+    - *The three test files each define their own `_In`/`_Out`/`_Doubler`.* Deliberately not
+      extracted — the shapes are trivial, and the parity test needs to mirror the MCP test's
+      fixture rather than share one with the dispatch suite.
+
+    ## Self-audit round 2 — 2026-09-12
+
+    Re-entered after round 1's fixes, which are new code with the same defect rate. Three
+    more findings, all fixed.
+
+    **5. A hallucinated argument was silently obeyed.** Pydantic ignores a key it does not
+    know, so a model inventing `filter={...}` on an operation without such a field had the key
+    dropped, the operation ran unfiltered, and the answer came back as though the filter had
+    applied — a confidently wrong result with nothing recording that anything was discarded.
+    The MCP surface rejects the identical call, which its synthesized signature does for free
+    (`Unexpected keyword argument`), so this was also the point where the two surfaces quietly
+    stopped agreeing. Fixed: unknown argument names are refused and named, so the next turn
+    can correct them. Reproduced red, and pinned as a differential test that drives both
+    surfaces with the same invented key.
+
+    **6. The refusal introduced a failure mode of its own, and its guard was dead code.** An
+    input DTO that renames a field inbound would have had every tool call refused, so
+    `_accepted_names` collects aliases too — written, at first, with no test. The sabotage that
+    removed the `field.alias` branch survived, and the reason turned out to be the finding:
+    `Field(alias="count")` sets `validation_alias` as well, so the branch could never be the
+    one that mattered. Deleted, and both surviving branches now kill their sabotage. An
+    `AliasChoices`/`AliasPath` has no flat set of names, so the check steps aside there and
+    leaves validation to pydantic — declining to refuse is safe, declining to accept is not.
+
+    **7. Where the governed/infrastructure line actually falls was unpinned.** The bridge does
+    not classify; it follows the per-kind egress policy, under which a throttle (429) reaches
+    the agent and an exhausted deadline (504) propagates. Neither is predictable from reading
+    the bridge, and the deadline case matters: the framework's own MCP text tells agents not to
+    retry a call that ran out of budget, so ending the turn is right. Both are now tests, and
+    inverting the classification fails eight of them.
+
+    **Sabotage round 2: 7 more mutations** (split inverted, repr fallback restored,
+    unknown-argument refusal removed, both alias branches, the `AliasChoices` fallback, and
+    the earlier order sabotage in both directions) — all killed except the dead-code survivor
+    that became finding 6.
+
+    **Coverage: 140/140 lines, 100% branch,** over the kits-integration and MCP suites
+    together. 318 passed.
+
+    ## Battery 2's parity half, and what it is proven against
+- n: 25
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-12T20:35:00Z"
+  attempt: 1
+  claim: |-
+    battery 2 asks that "the identical op via HTTP is denied identically" and marks itself *(unit + parity)*, but the denial is performed by an authz hook in the operation's own plan, which every boundary reaches through the same run_operation; standing up an HTTP app to observe a 403 would measure forze_fastapi's route layer, not the bridge, and there is no generic route attacher for a bare operation to do it with
+  evidence: src/forze/application/hooks/authz/plans.py:162-167
+  action: decided
+  proposal: |-
+    OPEN — the parity half is proven against the shared layer instead of a second transport: the same denied operation is driven through `dispatch_tool_use` and through `run_operation` directly, asserting the same code, the same egress-masked detail, and no execution either way. Recorded rather than left silent, because reading "HTTP" literally would have produced a different test; if the author wants the transport leg, it is additive and needs a route attacher this RFC does not provide.
+- n: 26
+  note: |-
+    ## Self-audit round 3 — 2026-09-12
+
+    **One finding, fixed; two checks that came back clean with evidence.**
+
+    **8. Battery 2's parity half had been narrowed without a word.** Round 1 proved the
+    authorization refusal through dispatch and stopped there; the battery also asks that the
+    same operation be denied identically off this surface. That is now tested against the layer
+    every boundary shares, and logged above as the departure it is — the literal reading would
+    have stood up an HTTP app and measured the route layer instead of the bridge. The sabotage
+    that lets the bridge write its own denial detail (rather than the envelope's) kills it.
+
+    **Checked and clean:** a projected `input_schema` does not share state with pydantic's
+    schema machinery — `model_json_schema()` returns a fresh dict per call, and mutating one
+    leaves the next unaffected, so a caller cannot corrupt the model through a `ToolDef`. And a
+    command-capable palette still takes read operations, which nothing had covered; now it
+    does.
+
+    **The sabotage harness was itself checked.** A deliberate no-op mutation (binding the
+    envelope to an unused name) left all 26 tests green, which is what makes a *surviving*
+    sabotage meaningful rather than ambiguous: this suite does not fail on arbitrary edits, so
+    survival means no behaviour changed.
+
+    **Nothing else surfaced.** Round 3 walked the same ten passes: the round-2 fixes, the
+    palette's boundary cases, the failure paths including the cleanup-free dispatch path, the
+    prose in the diff against the code beside it, and the decision table row by row. Residue
+    unchanged from round 1, plus one entry: `ToolUse.input` is typed `JsonDict` and a non-dict
+    from an app's SDK adapter would raise a `ValueError` rather than an agent-correctable
+    error. Left as is — the adapter is app code constructing a typed value, and every provider
+    SDK hands over a mapping.
+
+    ## Self-audit round 4 — 2026-09-12
+
+    **No product defects.** Round 4 walked the boundary matrix pass 3 demands of a new helper
+    and closed the two cases nothing had exercised: a required argument the model omitted
+    (agent-correctable, no execution), and an input DTO with **no** fields — whose accepted-name
+    set is empty, so the question is whether emptiness means "accepts nothing" or is inherited
+    as "accepts anything". It is decided: an empty call runs, any name is refused. The sabotage
+    that turns the empty set falsy (`_accepted_names(...) or None`, the bug a careless
+    truthiness check would introduce) kills its test.
+
+    **One process finding, about how I work rather than about the code.** Three separate edits
+    this round silently did nothing because `ruff format` had reflowed the multi-line text I
+    was anchoring against — twice on a test and once on a sabotage patch, where a no-op patch
+    reads as a surviving mutant and nearly became a false "clean". Verified each time by
+    grepping for the mutation before trusting the run. The rule: after formatting, anchor edits
+    on a single line or re-read the file first; never trust a multi-line anchor across a format.
+
+    **Convergence.** Four rounds: 4 findings, then 3, then 1, then 0 product findings. 24
+    sabotage mutations across the rounds, 22 killed on contact, 2 survivors each of which was
+    the real finding (a coincidentally-ordered fixture, and a dead branch pydantic made
+    unreachable). One deliberate no-op control confirmed the suite does not fail on arbitrary
+    edits, which is what makes a survivor mean something.
+
+    ## Review round 1 — PR #427, 2026-09-12
+
+    Five threads from two bots, grouping to **four findings, all valid, all fixed**. Three of
+    them are one class, which is the honest reading: the unknown-argument refusal added in the
+    audit's round 2 covered the plain field list and had a hole on every other path into the
+    accepted-name set.
+
+    **R1-1 · `extra="allow"` DTOs were refused (codeant-ai).** A DTO configured to take
+    extension fields wants them, and the check rejected them before pydantic ever ran. Real,
+    and mine: the `None` fallback existed for exactly this shape of problem and I had only
+    wired it to unreadable aliases. `extra="allow"` now returns `None` — the DTO decides.
+
+    **R1-2 · `AliasChoices` skipped the check entirely (coderabbitai).** My fallback stepped
+    aside for any non-string alias, so those DTOs silently dropped invented keys. Closed
+    properly rather than by stepping aside: `AliasChoices.choices` and an `AliasPath`'s head
+    are both enumerable, so the check now runs for them too. `None` is left for the two cases
+    that genuinely cannot be enumerated.
+
+    **R1-3 · Input-less operations discarded whatever was supplied (coderabbitai, and
+    codeant-ai's nitpick body).** `_validated_args` returned `None` before looking at `raw`, so
+    a model could invent options, watch the operation succeed, and never learn they were
+    dropped — the same silence the refusal exists to end, one branch earlier. Now refused with
+    the same code and message shape.
+
+    **R1-4 · `bindings` was a mutable dict on a frozen toolset (both bots).** Fixed by copying
+    into a `MappingProxyType` at construction. The *security* framing is refuted and the reply
+    says so: in-process code that can mutate the mapping can call `run_operation` directly, and
+    CodeRabbit's own text concedes the same. What the copy buys is the value object keeping the
+    promise its docstring makes — a reviewed grant that cannot be edited after review, and that
+    does not alias a dict the caller still holds. It was in round 1's residue as "left alone";
+    two reviewers reading it as a defect is itself evidence the code and the prose disagreed.
+
+    **Sabotage of the five fixes: four killed, one survivor.** Removing the `AliasPath` head
+    left everything green, because the `None` fallback covers the same call — valid, but it
+    meant nothing proved the branch *enables* the check rather than merely permitting the call.
+    Pinned with an AliasPath DTO plus an invented key; the sabotage now kills it. This is the
+    second time in this task a fallback masked the branch above it.
+
+    `just quality` 19/19 after the round.
+
+    ## Review round 2 — PR #427, 2026-09-13
+
+    **No new findings from either reviewer.** Every bot comment on the new head is a
+    confirmation of a round-1 fix; CodeRabbit verified all four against `2ec652b5` by name and
+    agreed explicitly with the refutation on the `bindings` framing ("Your authorization
+    framing is correct"). All 5 threads resolved, 45 checks green, `rollup: SUCCESS`.
+
+    **One finding came from the coverage gate rather than a reviewer.** Codecov reported patch
+    coverage at 97.4% — 2 missing lines and 2 partials, all in `dispatch.py`, all introduced by
+    the round-1 fixes. They are the *detection branch* of the alias enumeration: the fall-through
+    in `_alias_names` for a shape it cannot read, and the `return None` in `_accepted_names`
+    that turns that into "do not check". Uncovered, that pair was exactly what pass 9 warns
+    about — code that only runs when the case it guards against is present, which is the code
+    that must not be dead.
+
+    Pinned at the helper level rather than through a dispatch, and the reason is worth keeping:
+    pydantic **refuses an index-first `AliasPath` as a field alias**, so the shapes that reach
+    this branch cannot be expressed as a DTO field at all. An end-to-end test of it would have
+    been a test of nothing. Four helper-level tests now cover an unreadable shape, an
+    index-first path, choices carrying only unreadable paths, and the contrast case where a
+    readable DTO is still checked. Both sabotages (dropping the step-aside, changing the
+    fall-through) kill their tests.
+
+    Module coverage back to **161/161 lines, 46/46 branches**. `just quality` 19/19.
+
+    The loop's own lesson from this round: a green local coverage number measured *before* a
+    round of review fixes says nothing about the code those fixes added. Re-measure after every
+    round, not once at the end.
+
+    ## Closing the two narrowed legs — 2026-09-13, branch `test/agent-tools-parity-legs`
+
+    The author asked for both legs the round-1 log recorded as narrowed. The entries below
+    close them, and the first correct a claim the earlier close-out made.
+- n: 27
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-13T11:05:00Z"
+  attempt: 2
+  claim: |-
+    the earlier entry said battery 2's HTTP leg needed a route attacher for a bare operation that does not exist. The conclusion was wrong: no attacher exists for a toy operation, but the leg does not need one — a kits document aggregate has `attach_document_routes` and takes the same AuthzBeforeAuthorize hook the bridge test already uses, so one operation can be denied over HTTP and through the bridge with machinery that already ships
+  evidence: tests/unit/test_forze_fastapi/test_catalog_projection.py:64-98
+  action: decided
+  proposal: |-
+    ASSUMED — battery 2's parity half is built on a document operation rather than on the bare `calc.guarded` op. The earlier narrowing stands as a record of what was believed at the time; it is superseded by this entry rather than edited.
+- n: 28
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-13T11:07:00Z"
+  attempt: 2
+  claim: |-
+    battery 6 marks its tenancy leg `mock ≡ real` but the repository's mock-equals-real instrument is the conformance manifest, which is keyed by plane with `dep_keys` and therefore censuses ports; the agent-tool bridge is not a port and holds no dep key, so it cannot appear there, and carrying `pytest.mark.conformance` without a manifest entry would put a marker in front of a census that cannot see it
+  evidence: pyproject.toml:532-536
+  action: decided
+  proposal: |-
+    ASSUMED — the equivalence is carried by a shared scenario in `tests/support/` that both engines drive, the way the search battery already does, and the real leg is an ordinary Postgres integration test in the existing shard. Two hand-written tests that happen to agree would not be a differential; one body driven twice is.
+- n: 29
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-13T11:09:00Z"
+  attempt: 2
+  claim: |-
+    battery 2 asks that an operation be "denied identically" over HTTP and through the bridge, but the two answer in different currencies — HTTP returns a status code and the bridge returns a ToolResult — so there is no field-for-field comparison to make
+  evidence: src/forze_kits/integrations/agent_tools/dispatch.py:163-175
+  action: decided
+  proposal: |-
+    ASSUMED — "identically" is asserted as the shared *cause*: the same error code, drawn from the same egress envelope, with no execution on either path. Comparing a 403 to a ToolResult as though they were one object would be a test of the transports rather than of the claim.
+- n: 30
+  note: |-
+    ## Self-audit — the parity legs, 2026-09-13
+
+    Scope: the whole branch against `de848d677` — 2 commits, **4 test files (+684/−83) and one
+    log file (+41), no source at all.** That shape decides which instruments mean anything:
+    patch coverage reports `n/a — 725 added lines, none of them in the report`, correctly, and
+    says so rather than printing a vacuous 100%. For a test-only branch the instrument is
+    sabotage of the *product* these tests claim to watch.
+
+    **Two findings, both vacuity, both fixed. One tidy.**
+
+    **1. An errored listing read as "nothing was created".** The parity leg's
+    "neither path created anything" check stringified a list tool call and asserted the titles
+    were absent. Under the deny-all decision port that assertion would also have passed if the
+    *listing itself* had been refused — the error payload contains no titles either. It now
+    fails loudly on a refused listing, where the cause is still visible, before asserting
+    absence.
+
+    **2. An emptied battery would have collected zero tests on both legs and reported green.**
+    `parametrize` is silent about an empty argument list, so the shared-scenario design that
+    makes mock ≡ real hold by construction also concentrates that risk: one bad edit to the
+    tuple and both engines pass by running nothing. `battery_is_populated()` pins the check
+    names, and each leg asserts it. A reordering stays free; a deletion does not.
+
+    **Tidy:** the Postgres leg now carries `pytestmark = pytest.mark.integration`, which 55 of
+    92 files in that directory use. Selection in CI is by path (`pytest -m "not perf and not
+    fuzz" <path>`), so the leg ran either way — but a marker-based exclusion would have
+    silently included it.
+
+    **Sabotage of the product, 6 mutations, and the two survivors are the interesting part.**
+
+    | Mutation | Mock leg | Postgres leg |
+    |---|---|---|
+    | The bridge replaces the caller's context with a fresh one | **fails** | **fails** |
+    | A governed refusal is swallowed into a success | **fails** (parity) | — |
+    | The mock's tenant namespace partition collapses | survives | — |
+    | The mock's row-level `_doc_visible` filter always returns true | survives | — |
+    | Both mock guards removed together | **fails** | — |
+    | Postgres's `_add_tenant_where` predicate removed | — | **fails** |
+
+    The two survivors are not blind checks, and the reason is a fact about the mock worth
+    recording: `MockDocumentAdapter` enforces tenancy **twice, independently** — a partitioned
+    namespace (`partition_namespace`) and a row-level visibility filter that compares
+    `doc["tenant_id"]`, the latter explicitly written to mirror the Postgres `WHERE` clause.
+    Either alone is sufficient, so removing one changes nothing observable, and the pair is
+    what the leg rides on — which the fifth mutation proves. The leg is an end-to-end
+    isolation claim rather than a per-mechanism unit test, and that is the right altitude for
+    it: the mock's own per-mechanism coverage lives in its tenancy-parity tests.
+
+    The last row is the one that justifies the whole exercise. Removing Postgres's real tenant
+    predicate fails three of the five Postgres tests, so the real leg watches the database's
+    own isolation rather than restating the mock's.
+
+    **Suites:** `tests/unit/test_forze_kits` + `tests/unit/test_forze_fastapi` 1788 passed;
+    the Postgres leg 5 passed against a real container; `just quality` 19/19.
+
+    ## Self-audit round 2 — the parity legs, 2026-09-13
+
+    **Two findings. The second overturned a claim the first one made, which is the pass that
+    exists for exactly that.**
+
+    **3. The scenario under-asserted the equivalence it exists to establish.** The
+    unbound-tenant check asserted only that the call refused. Probing both engines showed they
+    refuse *identically* — `tenant_required` / "Tenant ID is required" on the mock and on real
+    Postgres — and nothing pinned that. A bare `is_error` check passes on any refusal at all,
+    including one that would tell an agent to stop retrying where it should retry. The code is
+    now asserted on both legs.
+
+    **4. The comment justifying that assertion was wrong about why it works.** It said an
+    engine drifting to a different code would be caught — the classic differential argument.
+    Two sabotages settled it instead of leaving it as prose: changing the code in
+    `contracts/tenancy/mixins.py` fails **both** legs, and changing it in
+    `integrations/tenancy_sql.py` fails **neither**. So both engines reach one shared guard,
+    and `tenancy_sql` is not on this path at all. The two cannot diverge here without core
+    diverging, which fails both legs at once.
+
+    What the assertion actually pins is narrower and still worth having: that neither adapter
+    intercepts the refusal and re-raises its own, and that both legs remain wired to the shared
+    guard rather than to something that merely also says no. The comment now says that.
+
+    **Also fixed:** the harness-tenant probe built a half-populated instance with two
+    `None`s and a type-ignore to check that the default tenants differ. It now reads the
+    factory off the attrs field and calls it twice, which is the property under test and needs
+    no dummy object.
+
+    **Sabotage round 2: 2 mutations, both informative rather than merely killed** — see above.
+    Round 1's six stand.
+
+    **Convergence so far:** two findings, then two. Round 3 to follow; the pattern in both
+    rounds is that the vacuity risk in a shared-battery design sits in what the battery
+    *doesn't* assert, not in what it gets wrong.
+
+    ## Self-audit round 3 — the parity legs, 2026-09-13
+
+    **One finding, fixed.**
+
+    **5. Nothing checked that the two surfaces drove the same operation.** Battery 2's claim is
+    that "the identical op via HTTP is denied identically", and the leg dispatched `notes.create`
+    through the bridge while POSTing to `/notes` over HTTP — on the *assumption* that the
+    attacher maps that route to that operation. Had it mapped POST to something else, the
+    comparison would have been two different operations, both denied, and the test would still
+    have passed having learned nothing. The attacher publishes the operation key as the
+    `operationId`, so the mapping is checkable, and now checked for both the create and list
+    routes. Driving the bridge at a different operation now fails three tests instead of
+    passing quietly.
+
+    A no-op control on the same file left all eight green, so the file does not fail on
+    arbitrary edits — which is what makes that result meaningful.
+
+    **Convergence.** Two findings, then two, then one: 5 across three rounds, every one a
+    vacuity or an over-claim rather than a wrong assertion, which is the shape a test-only
+    branch produces. Ten sabotage mutations in total, two survivors — both explained as
+    independent second guards in the mock, with the fifth mutation proving which pair the leg
+    rides on. Patch coverage is `n/a` by construction and the tool says so: 725 added lines,
+    none of them source.
+
+    **Residue.**
+
+    - *The isolation check is one-directional.* Tenant A writes, tenant B reads nothing. A
+      leak in these adapters is symmetric, so the reverse direction would measure the same
+      predicate twice.
+    - *Postgres is the only real engine.* Mongo would be breadth, not proof, and the shared
+      battery makes adding it a fixture rather than a rewrite if that changes.
+    - *The two engines agree on the unbound refusal because they share one guard*, not because
+      two implementations independently agree — recorded in round 2 and worth remembering
+      before anyone reads the leg as stronger than it is.
+
+    ---
+
+    # P2 · Query-DSL tool projection
+
+    Executing RFC 0023 phase P2 (§3's query-discovery bullet, acceptance battery 5) and, in
+    the same unit, the docs recipe RFC 0022 §3 keeps outside its framework delta. Branch
+    `feat/query-agent-tools`.
+
+    **Drift count: 0.**
+
+    ## Readiness: the gate does not trip
+
+    Five entries below, all `UNLISTED`. One (E-1) is settled by a locked row rather than by me;
+    the other four are placement and packaging. None is a load-bearing question the RFC left
+    open, so the three-entry readiness gate does not fire.
+- n: 31
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-13T16:05:00Z"
+  attempt: 1
+  claim: |-
+    §3 says query discovery projects "into the tool description/schema", and the schema half cannot be built without contradicting D-1. Narrowing the input schema means synthesising a filters schema whose field names are an enum of the filterable set — a schema the bridge derives itself, rather than the operation's own input DTO read straight through. D-1 locks the anti-drift property to "they read the same type"; a synthesised schema is a second source that can drift. So discovery lands in the description only, and the schema stays model_json_schema() of the declared DTO
+  evidence: |-
+    .telltale/specs/0023-operation-tool-bridge/design.md:101 — decision row 1
+  action: decided
+  proposal: |-
+    ASSUMED — §3's "description/schema" resolves to description. The DSL's shape is already in the schema (filters/sorts/aggregates as their expression types); what discovery adds is which fields and operators are legal, which is prose about the data, not structure of the request.
+- n: 32
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-13T16:07:00Z"
+  attempt: 1
+  claim: |-
+    forze_mcp already turns a QueryDiscovery into an LLM-readable sentence, in a private helper. A second implementation in forze_kits would be two surfaces telling an agent different things about one read model, and the import protection means the bridge cannot call the first one
+  evidence: src/forze_mcp/registration.py:180
+  action: decided
+  proposal: |-
+    ASSUMED — the sentence builder moves to forze.application.contracts.querying.discovery as describe_query_discovery, beside the QueryDiscovery it describes; forze_mcp delegates and keeps its output byte-identical. Same shape as D-1's resolution: the shared thing is a core value, never a transport package's code.
+- n: 33
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-13T16:09:00Z"
+  attempt: 1
+  claim: |-
+    MCP's description also states requires-authn, required permissions and the deadline. §3 names only the docstring and the discovery for a ToolDef, and the bridge shipped P1 with the docstring alone, so whether P2 folds the governance facts in as well is unanswered
+  evidence: src/forze_mcp/registration.py:151-168
+  action: decided
+  proposal: |-
+    ASSUMED — the bridge projects the docstring and the discovery, not the governance facts. A permission key is not something a model can act on: a denial reaches it as a correctable ToolResult carrying the code, which is the channel D-3 already chose for it. MCP's audience is a human wiring a client, which is why the two surfaces legitimately differ here.
+- n: 34
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-13T16:11:00Z"
+  attempt: 1
+  claim: |-
+    P2 lists "the Query-Agent recipe (governed egress + query tools + realtime-streamed answer)" and RFC 0022 §3 keeps a "run an agent SDK in a forze app" recipe in docs. Written separately they are one story split in two, each carrying its own copy of the egress wiring
+  evidence: ".telltale/specs/0023-operation-tool-bridge/design.md:94"
+  action: decided
+  proposal: |-
+    ASSUMED — one recipe page and one runnable example serve both RFCs. 0022's acknowledged-egress service is the page's section on how the app's SDK call leaves the trust boundary; 0023's palette is the section on what the model may do once it is inside.
+- n: 35
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-13T16:12:00Z"
+  attempt: 1
+  claim: |-
+    the realtime-streamed answer named in the same P2 parenthetical cannot be in the runnable example without adding a transport to it, and every recipe example here is exercised by a test
+  evidence: tests/unit/test_examples/test_realtime_sse.py:1
+  action: decided
+  proposal: |-
+    ASSUMED — the page links the realtime recipes for the streaming half rather than rebuilding one. The example stays in-process and deterministic, which is what lets a test drive it; streaming an answer is already documented where its transport lives.
+- n: 36
+  note: |-
+    ## Self-audit — P2, 2026-09-13
+
+    Scope: the whole branch against `main` — 2 commits at the time of the first round, 17
+    files, +1440 / −41, across source (3), tests (5), docs and logs (7), config (1). The RFC
+    re-read first: §3's projection bullet, §7's battery 5, §8's P2 line.
+
+    **Thirteen sabotage mutations, no survivors.** Each one reverted after its run, and the
+    legs were driven separately where the claim is `mock ≡ real`, since a run stopped at the
+    first failure says nothing about the second engine. What they establish, in the order that
+    matters:
+
+    - The discovery append is load-bearing: removing it, emptying the sentence, or having it
+      return nothing each fails the battery and the projection tests (M1, M12, M13).
+    - The shared sentence is shared: `forze_mcp` no longer appending it, or the builder
+      dropping a clause, fails the parity test (M2, M3).
+    - The oracle is sensitive to the data: one seed row changing category fails the filter and
+      the aggregate checks on both engines (M6).
+    - The allow-set is what refuses: admitting `body` to the filterable set, or `title` to the
+      aggregatable one, fails the refusal checks and the description check (M5, M10).
+    - The battery cannot empty itself quietly: a tuple emptied to `*()` fails
+      `battery_is_populated` on both legs rather than collecting zero tests (M4).
+    - The example's claims are its tests': dropping the acknowledgement, or widening the
+      palette, fails (M7, M8).
+    - The invented-field check is not vacuous: spelling the field correctly fails it (M11).
+
+    Postgres catches M1, M2, M4, M5, M6 and M10 independently of the mock, so the shared body
+    is measuring two implementations rather than one.
+
+    **Findings — seven, all fixed.**
+
+    1. **The battery never exercised the aggregatable allow-set.** `title` is filterable and
+       deliberately not aggregatable, so a projection that consulted the filterable set for a
+       grouping would have passed every check. Fixed:
+       `check_a_group_outside_the_policy_is_refused`, which M10 proves is live.
+    2. **The mistake a model actually makes was untested.** Every refusal check used a real
+       field the policy withheld; a misspelled or invented name reaches a different guard.
+       Fixed: `check_an_invented_field_is_refused_like_a_withheld_one`, which also pins that
+       the answer carries the allow-set's code — under a policy the filterable check runs
+       first, so an agent cannot distinguish an absent field from a withheld one, and the
+       advertised surface stays the whole of what it can learn.
+    3. **The description join had four branches and no test for the interesting one.** A
+       policy withholding every field still attaches a discovery, whose sentence is empty;
+       joining that on left a trailing space in what a model reads. Fixed: one join over the
+       parts that exist, plus the empty-allow-set test. M12 reproduces the trailing space.
+    4. **The sort check's docstring over-claimed.** It said an ignored sort returns the
+       insertion order, which is true of the mock and is not something an unordered scan
+       promises. Reworded to the claim that holds: the expectation is the exact reverse of the
+       write order, which a dropped sort cannot satisfy on either engine.
+    5. **The recipe contradicted itself about the vendor SDK.** One section says a bare client
+       handed to an SDK has no service config and so nothing to gate; a later one said
+       swapping in a real provider changes nothing above the handler. Both cannot hold. Fixed
+       by stating the trade where it is made: keep the hop as a declared service and write the
+       request models, or take the SDK and own an ungoverned transport.
+    6. **The page implied the example's own model call was governed.** It is not — the handler
+       answers in-process before any transport, so the config is what a deployment wires. The
+       page now says so, and points at the test that constructs it both ways.
+    7. **A vacuous assertion in the example's test.** `canned_model(...) is not None` is true
+       of every return. Replaced with the two tool names the stub must pick.
+
+    **Residue.**
+
+    - *Two of the seven checks are engine-independent.* The description check is pure
+      projection, and the out-of-policy refusal rides one shared boundary guard rather than
+      two implementations agreeing — the same caveat the tenancy legs carry. Running them on
+      both legs still guards against a leg wired to a different spec, which is the only claim
+      being made for them.
+    - *The example's test reads a rendered string.* `"'category': 'postgres', 'n': 2"` depends
+      on the projection's key order. It is deterministic and a change breaks it loudly, but it
+      is an assertion about a repr, not about the data.
+    - *`field_not_on_read_model` is never reached through a tool.* Under a policy it cannot be;
+      a policy-free spec would reach it, and no battery covers that path.
+    - *Postgres is the only real engine*, as in P1's legs. Mongo would be breadth.
+
+    ### Round 3 — 2026-09-13
+
+    Ran after the fixes above, against the committed branch rather than a working tree: three
+    more mutations (M11–M13) plus M10 on Postgres alone, the suites under random ordering, and
+    both Postgres legs in one session. No new defect.
+
+    One documentation gap, fixed. A spec with no query policy withholds nothing, so the
+    projection advertises every read field including the bookkeeping columns — 622 characters
+    for a two-field model, measured, carried in every tool of the palette. Both pages argued
+    for a policy on the narrowness of the surface and said nothing about the size of the
+    description, which is the cost a reader actually feels. Behaviour left alone: the same
+    sentence reaches an MCP client today, and withholding true information from one of the two
+    surfaces would be a worse answer than naming the cost.
+
+    **Convergence.** Seven findings, then none, then none plus a doc gap. The shape across
+    rounds is the same one P1's legs had: what the tests did not assert, not what they got
+    wrong.
+
+    **Methodological note against my own process.** The first fix batch was written on top of
+    an uncommitted working tree while a sabotage script restored files with `git checkout --`,
+    which discarded two of the fixes mid-round; they were re-applied and the batch committed
+    before sabotage resumed. The rule already existed — commit the baseline before a sweep —
+    and the part it does not say out loud is that *every* subsequent batch is a new baseline.
+
+    ---
+
+    # P3 · DST dispatch conformance
+
+    Executing RFC 0023 phase P3 (§7's acceptance battery item 7) against branch
+    `feat/agent-tools-dst`, off `c19553fc8`.
+
+    **Drift count: 0.**
+
+    ## Readiness: the gate does not trip
+
+    Four entries below, all `UNLISTED`. One is the shape of the whole phase — how a dispatch
+    enters a simulated workload — and the RFC could not have settled it without reading the DST
+    engines. None is a load-bearing question the RFC left open.
+- n: 37
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-09-14T09:10:00Z"
+  attempt: 1
+  claim: |-
+    battery 7 asks for real dispatch_tool_use calls under forced schedules, and DST has no seam for calling arbitrary code. Both engines drive operations by key — OperationCase.op and Scenario's Rule.op — so a dispatch cannot be a workload act as written
+  evidence: src/forze_dst/engines/cases.py:22-33
+  action: decided
+  proposal: |-
+    ASSUMED — the dispatch enters as a thin operation whose handler performs it: a HandlerFactory receives the live ExecutionContext, and a nested run_operation from inside a handler is a recognised shape rather than a re-entrancy violation (the active-operation marker records the owning task exactly so an in-await nested call rides the outer admitted slot). The unit DST schedules is then the *turn*, which is what an agent loop is made of.
+- n: 38
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-14T09:13:00Z"
+  attempt: 1
+  claim: |-
+    what the DST leg should watch is not stated. Asserting that a dispatch returns a ToolResult proves nothing a single-threaded unit test does not already prove; the claim worth a simulation is that governance — the invariant enforcement folded into the write ops — survives concurrent tool calls
+  evidence: ".telltale/specs/0023-operation-tool-bridge/design.md:88"
+  action: decided
+  proposal: |-
+    ASSUMED — the oracle is the same `SystemInvariant` → `compile_oracle` bridge the kit's own DST example uses, with the palette as the only difference between the two examples. The contrast is the proof: the same schedule and the same oracle over a *bare* registry must violate, or the leg is watching the bridge's plumbing rather than the governance.
+- n: 39
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-14T09:15:00Z"
+  attempt: 1
+  claim: |-
+    the battery names "an app driving it from a loop (its LLM calls mocked in its own SDK/transport)", which leaves open what stands in for the model's choice of tool
+  evidence: ".telltale/specs/0023-operation-tool-bridge/design.md:88"
+  action: decided
+  proposal: |-
+    ASSUMED — the run's seeded RNG picks the tool and builds its input, so the agent's choice is part of the explored space and reproduces from the master seed like every other stream. A scripted LLM stub would freeze one choice per run and call that coverage.
+- n: 40
+  decision: unlisted
+  grade: UNLISTED
+  class: discovery
+  at: "2026-09-14T09:17:00Z"
+  attempt: 1
+  claim: |-
+    `derive_scenario` auto-generates an operation's input from its declared input_type, which for a dispatch operation would invent tool names no palette contains — so the scenario cannot be derived
+  evidence: src/forze_dst/harness.py:331-349
+  action: decided
+  proposal: |-
+    ASSUMED — the scenario is written out, with a Rule whose `arg` callable chooses from the palette. Stated here because "the derived scenario would have worked" is the first thing a reader will assume.
+- n: 41
+  note: |-
+    ## Self-audit — P3, 2026-09-14
+
+    Scope: the branch against `main` at `c19553fc8` — one commit, 4 files, +410 / 0 (source 1,
+    test 1, docs and logs 2). The RFC's §7 item 7 re-read first.
+
+    **Thirteen sabotage mutations, three survivors in the first sweep, all three the same
+    defect.** Dropping the aggregate's invariants, making the palette read-only, and making the
+    workload never create each fail (1, 1 and 2 tests). Raising instead of returning on a
+    refused tool fails. But **removing `observe` or `invariants` from the example's own
+    simulation left every test green**, and so did swapping the declared law for a tautology
+    (`holds=lambda _total: True`).
+
+    **Findings — one, fixed, with three mutations behind it.**
+
+    1. **The green half could pass for the most boring reason there is.** The contrast built its
+       bare half a *fresh* `Simulation` with a freshly compiled oracle, while the governed half
+       used the example's. So the two halves shared a schedule and a palette but not an oracle:
+       an unwired or tautological example still reported "no violation", and the bare half still
+       reported one, and the pair read as evidence. Fixed by evolving the example's own
+       simulation for the bare half (`attrs.evolve(simulation, operations=…)`), so both carry
+       the same oracle objects by construction, plus asserting that the bare half's violation
+       names `sprint_capacity`. The three mutations now fail 1, 2 and 3 tests.
+
+       Worth naming the shape, because it is not specific to DST: *a contrast is only evidence
+       when the two sides differ in exactly the thing under test.* Building each side
+       separately is how a second difference sneaks in.
+
+    **Also recorded, not fixed.** `compile_oracle` does not wrap its checks with
+    `forze_dst.oracle.invariants.named`, so a compiled invariant's declared name is the
+    ambiguous closure name `_check` that `name_of`'s own docstring warns about — which is why
+    the oracle's identity had to be pinned through a violation rather than read off the
+    callable. Wrapping it would make DST's per-invariant accounting work for every compiled
+    `SystemInvariant`, and it is a change to `forze_dst` rather than to this RFC's surface, so
+    it is offered rather than taken here.
+
+    **Residue.**
+
+    - *One law, one aggregate.* The leg proves a declared invariant survives concurrent tool
+      calls. Tenancy under simulation is not covered here — battery 6 covers it directly, over
+      the mock and real Postgres.
+    - *No fault injection.* The RFC's item 7 asks for forced schedules, which this does; a
+      seeded interceptor chain would also exercise the infrastructure-failure half of the
+      dispatch contract, and nothing in §8 asks for it.
+    - *The bare half's violation is the only identity check on the oracle.* If a future change
+      made a bare registry enforce the law after all, the contrast would silently become
+      vacuous — the failure mode that would then bite is the one this audit just fixed.
+
+    ### Round 2 — 2026-09-14
+
+    Three more mutations against the fix. A turn that dispatches a fixed tool instead of the
+    model's choice fails 2; a scenario whose rule always lists fails 1. The third survived and
+    is the interesting one: **reverting the fix — building the bare half its own oracle again —
+    left all ten tests green**, because a separately-built oracle behaves identically *while
+    the example is correct*. The defect it guards against needs two factors, and single-mutation
+    sabotage cannot express a pair.
+
+    So the fix is now guarded structurally rather than only behaviourally: one test asserts the
+    two halves hold the *same* `observe` and `invariants` objects, which is what a reversion
+    breaks. With it, that mutation fails.
+
+    No new defect. **Convergence:** one finding, then none — and the one was found by mutating
+    toward the vacuous outcome rather than away from the intended one, which is the third time
+    this session that has been where the finding was.
+
+    ### Review round 1 (PR #436) — 2026-09-14
+
+    Three findings, all against the example rather than the battery, all fixed.
+
+    **The documented CLI run was vacuous.** `forze dst run …app:simulation` derives inputs from
+    the declared type, which for a turn means `tool` values no palette holds — every dispatch is
+    refused before it reaches an operation. Run against HEAD it reports `raced: 0/1`, `vacuous
+    invariant: … never at risk`, and then `✓ no violation`; the docstring quoted only the last
+    line as if it were evidence. The CLI has no hook for a custom scenario (`forze_cli/dst.py`
+    always calls `sim.derive_scenario()`), so the fix is a `__main__` runner driving
+    `agent_scenario()` — the example's advertised command now runs the advertised workload — and
+    a docstring that names the trap instead of hiding it. Reported by a reviewer running the
+    command; the run's own coverage warnings had said so all along, which is the point of them.
+
+    **A turn discarded the tool's output.** The handler returned `{"is_error": …}`, so the one
+    thing an agent loop does with a result — feed the content back to the model — was impossible
+    from this adapter, and every refusal looked alike. It now returns `tool_use_id`, `is_error`
+    and `content`, with two tests reading the content of a create and of a refusal.
+
+    **Every call reused one `tool_use_id`.** `f"turn-{args.tool}"` collides across turns, so two
+    results of the same tool could not be correlated to their calls. Drawn from
+    `current_entropy_source().uuid4()` instead, which keeps the run replayable.
+
+    None of the three touch the leg's claim; all three are example-quality defects on a page the
+    docs cite, and the first is the same *vacuous evidence* class as this task's audit finding.
+
+    Drift count: 0
+
+    ### Review round 2 (PR #436) — 2026-09-14
+
+    One finding, valid: the new `__main__` runner logged a violation and still exited 0, so a
+    shell or CI check reading its status would have read a broken invariant as a passed
+    verification. `raise SystemExit(1)`, matching what `forze dst run` does.
+
+    Proved both ways rather than read: pointing the example's simulation at a bare registry
+    makes the runner exit 1 (`violation` logged), and the unmodified example exits 0.
+
+    A note for the next sabotage sweep: replacing the law with `holds=lambda _total: False`
+    does **not** make the governed run report a violation, and is a defective mutation rather
+    than a finding. Preventive enforcement refuses every create, so no ticket is ever written,
+    no read-set kind is ever recorded, and the check is never at risk — the law is upheld by an
+    empty system. Only a registry without enforcement produces a violation to observe.
+
+    Drift count: 0
+
+    ### Review round 3 (PR #436) — 2026-09-14
+
+    One finding, granted in part: no `[Unreleased]` entry for the recipe. The branch adds no
+    public symbol, and `CONTRIBUTING.md` → Changelog leaves test-only changes out — but a
+    documented recipe is a user-facing artifact, and the house rule is to group a multi-PR arc
+    under one entry rather than repeat its context. So the agent-tools bullet that #427 and #430
+    already built gains a clause naming the recipe, instead of a second bullet describing the
+    same capability.
+
+    Both red CI shards on this head (`Test (duckdb)`, `Test (s3)`) failed pulling
+    `quay.io/minio/minio` — `Client.Timeout exceeded while awaiting headers` and `connection
+    reset by peer` against `quay.io`. Third distinct registry stall across this branch's runs
+    (Docker Hub for pgvector, Docker Hub for the inference image, now quay.io); none of them
+    touch the code under review.
+
+    Drift count: 0

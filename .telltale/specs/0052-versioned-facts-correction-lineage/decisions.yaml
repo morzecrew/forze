@@ -1,0 +1,62 @@
+# telltale: the graded decision rows of spec 0052. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 52
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    "Current" is a **stored `is_current` flag**, never a derived anti-join. The flag is what an index and a `SystemInvariant` can read; the anti-join is what the origin application got wrong twice. Consequence: every write path must go through the kit's handlers, and the invariant is the control that catches one that did not.
+- id: 2
+  grade: LOCKED
+  text: |-
+    A correction is a **new row plus a `Correction` document in one transaction**, never an update in place. Addressability is the point: a disclosure grant, an export and a citation all have to name the version they saw.
+- id: 3
+  grade: LOCKED
+  text: |-
+    The kit's correctness rests on **declared storage guarantees** ([RFC 0066](../0066-storage-guarantees/design.md)), not on its own write path. The vocabulary, the reconciliation and the never-create rule are 0066's; what is locked here is that this kit declares both guarantees and does not ship without them.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    `lineage_closed` is enforced **by construction** (the unique index on `supersedes_id` plus the single transaction) rather than declared as a law, because the reducer set is closed at `SumOf \| CountAll` and nothing else yet needs a join-shaped reducer. Depart if a second consumer appears.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    `correct` takes `expected_version`, not `rev`: the caller asserts which version of the fact it read, which an unrelated column update must not invalidate.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    The guarantee vocabulary is **extracted** to [RFC 0066](../0066-storage-guarantees/design.md) rather than owned here. Three kits needed it and the first draft of it leaked Postgres DDL into a contract; one primitive with a precedent beats three private ones — see that RFC's decisions 1–5 for the rules this kit now inherits.
+- id: 7
+  grade: OPEN
+  text: |-
+    Whether `correct` emits a domain event by default, always, or on declaration. Settled by the first consumer. **Decided by row 10.**
+- id: 8
+  grade: ASSUMED
+  text: |-
+    The correction record's spec is the **author's**, declared on `VersionedPolicy.corrections`; the kit writes the record and never owns the relation — see `.telltale/specs/0052-versioned-facts-correction-lineage/phases/p1.yaml` (unlisted, attempt 1).
+- id: 9
+  grade: ASSUMED
+  text: |-
+    The kit **verifies** the spec declares both guarantees and refuses otherwise; the author writes them on the spec, like every other spec-level fact — see `.telltale/specs/0052-versioned-facts-correction-lineage/phases/p1.yaml` (unlisted, attempt 1).
+- id: 10
+  grade: ASSUMED
+  text: |-
+    Decides row 7: `correct` emits **no domain event by default**; an author who wants one composes the kit's `outbox` arm — see `.telltale/specs/0052-versioned-facts-correction-lineage/phases/p1.yaml` (D-7, attempt 1).
+- id: 11
+  grade: ASSUMED
+  text: |-
+    A correction **retires the predecessor before inserting the successor**; the intermediate "no current version" state never escapes the transaction — see `.telltale/specs/0052-versioned-facts-correction-lineage/phases/p1.yaml` (D-2, attempt 1).
+- id: 12
+  grade: ASSUMED
+  text: |-
+    The in-memory store re-checks a guarantee at commit against the **committed store overlaid with the transaction's final overlay** — the state the commit produces — see `.telltale/specs/0052-versioned-facts-correction-lineage/phases/p1.yaml` (unlisted, attempt 1).
+- id: 13
+  grade: ASSUMED
+  text: |-
+    Mongo's null exemption is `{field: {$type: <stored type>}}`, derived from the field's annotation through the adapter's own storage mapping — not a `sparse` index, which still indexes an explicit null — see `.telltale/specs/0052-versioned-facts-correction-lineage/phases/p1.yaml` (unlisted, attempt 2).
+- id: 14
+  grade: ASSUMED
+  text: |-
+    A versioned row accepts **no update that edits what it asserts**. Retirement and soft deletion are the only writes that reach one, and the lineage-field exemption covers only the retirement transition; `correct` is the path for everything else — see `.telltale/specs/0052-versioned-facts-correction-lineage/phases/p1.yaml` (unlisted, attempts 1–2).
