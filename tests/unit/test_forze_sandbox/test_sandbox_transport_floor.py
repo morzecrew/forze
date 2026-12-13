@@ -78,6 +78,11 @@ class TestTheLeg:
                 (LOCAL_UNDECLARED,),
             ),
             (
+                "tcp://10.0.0.5:99999",
+                ("10.0.0.5", "tcp", False, None, None, None, None, False, False),
+                (PLAINTEXT,),
+            ),
+            (
                 "https://dockerd.example:2376",
                 ("dockerd.example", "tcp", True, True, True, TlsFloor.TLS1_2, 2376, False, False),
                 (),
@@ -88,7 +93,15 @@ class TestTheLeg:
                 (),
             ),
         ],
-        ids=["unix", "tcp-loopback", "tcp-remote", "http-ipv6", "https", "https-userinfo"],
+        ids=[
+            "unix",
+            "tcp-loopback",
+            "tcp-remote",
+            "http-ipv6",
+            "port-out-of-range",
+            "https",
+            "https-userinfo",
+        ],
     )
     def test_facts_and_findings(
         self, docker_host: str, facts: tuple[Any, ...], rules: tuple[str, ...]
