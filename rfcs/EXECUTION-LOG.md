@@ -23913,3 +23913,53 @@ D-1860, D-1862, D-1863, D-1868).
 
 **Drift count: 0.** Twenty-five entries, D-1850 to D-1874: fifteen `discovery` and ten
 `spec-gap`.
+
+## D-1875 — A `file:` extension repository is a local directory
+
+- **Touches:** D-1863, "a local directory opens no leg"; D-1865's proposed row, "judged from its
+  URL's scheme".
+- **Found:** DuckDB 2.0.0 installs from any repository that is not `http(s)://` or `s3://`
+  through its local filesystem. `file:///dir` and `file://localhost/dir` reached the same file
+  as `/dir`; `file://example.invalid/dir` failed on the local path, with no connection. The
+  reader passed every repository holding `://` to the HTTP leg, so a `file:` URI read as a leg of
+  unknown scheme and was refused under enforce in production.
+- **Built (`04d3bfe01`):** a `file:` repository opens no leg. Any other scheme, `s3://`
+  included, stays undetermined.
+- **Evidence:** `duck_file_repo2.py` (each spelling rejected the same undersized
+  `spatial.duckdb_extension`, with "file too small");
+  `test_duckdb_transport_floor.py::TestTheLeg::test_a_local_repository_opens_no_leg[file:///opt/duckdb/extensions]`
+  and `[file://localhost/opt/duckdb/extensions]`, each red before the change;
+  `::test_a_repository_on_another_scheme_is_undetermined`.
+- **Class:** `discovery`.
+- **Proposed row:** amends D-1865's: "The extension repository leg is judged from its URL's
+  scheme; a path or a `file:` URI is a local directory and opens no leg."
+
+## D-1876 — The DuckLake metadata leg reads a host list, an `@` socket and a service file
+
+- **Touches:** D-1866; D-1871's proposed row; row 1 (`LOCKED`); row 16 (`ASSUMED`).
+- **Found:** with the `postgres` extension's libpq (`duck_pg_libpq.py`, DuckDB 2.0.0):
+  - a host list is tried in turn: `/tmp/<missing>,127.0.0.1` failed on the socket, then
+    connected over TCP. The leg took one channel from the whole string, so a list starting with
+    a path read as a Unix leg, which a declaration covered while a later host was reached over
+    TCP;
+  - `@name` is an abstract Unix socket. The leg read it as a network host, so a declared Unix
+    leg was refused;
+  - with `PGSERVICE` set, the service file's `sslmode` won over `PGSSLMODE`. The leg read the
+    variables alone, so a file's `sslmode=disable` beside `PGSSLMODE=verify-full` was judged
+    verified TLS.
+- **Built:** each host is judged with its own `PGHOSTADDR` entry, a path or `@name` is a Unix
+  socket, and a list holding a socket and a network host is plaintext (`736532b48`). Under
+  `PGSERVICE` the TLS facts and the floor are undetermined, and a list with a socket in it has
+  no known channel (`6667cd640`). Both follow `forze_postgres`'s reader, which the extension's
+  package cannot import.
+- **Evidence:** `test_duckdb_transport_floor.py::TestTheLeg::test_a_ducklake_metadata_database`
+  `[socket-then-network]`, `[hostaddr-list]`, `[abstract-socket]`, `[service]` and
+  `[service-socket]`, each red before its change.
+- **Class:** `discovery`.
+- **Proposed row:** amends D-1871's: "DuckLake's metadata leg is read as the `postgres`
+  extension's libpq reads it: each host of a list with its `PGHOSTADDR` entry, a path or `@name`
+  as a Unix socket, `PGSSLMODE` and `PGSSLMINPROTOCOLVERSION`; under `PGSERVICE` its TLS facts
+  are undetermined."
+
+**Drift count: 0.** Twenty-seven entries, D-1850 to D-1876: seventeen `discovery` and ten
+`spec-gap`.
