@@ -1,0 +1,138 @@
+# telltale: the graded decision rows of spec 0104. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 104
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **v2 keeps the `FZEv` and `FZEc` magics and bumps the version byte to 2.** Every permissive reader decides ciphertext from the 4-byte magic alone, so a new magic would be read as legacy plaintext by old replicas, while a new version makes them raise `envelope_unsupported_scheme` or `chunked_unsupported_scheme`. Locks the version byte as the format selector for every later format.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **Every v1 envelope a framework AEAD wrote within documented limits stays readable while policy permits.** The committed golden fixtures never change. A release may add a v1 refusal, each with a migration path (RFC 0105). Whether a deployment may read v1 is policy (RFCs 0100 and 0103). Stored data written since 0.4.0 depends on it. **P1 departs from its last sentence for the wired AEAD's own suites: row 28, ended by row 29.**
+- id: 3
+  grade: LOCKED
+  text: |-
+    **Dispatch is by the suite id parsed from the envelope, and nothing else.** v1 maps through a closed `(magic, version, alg)` table; v2 carries a u16 code. The policy check runs before any KMS call. No reader ever tries a second suite after a failure. RFCs 0103 and 0106 rely on this as their downgrade guarantee.
+- id: 4
+  grade: LOCKED
+  text: |-
+    **The v2 byte layout freezes only after an independent review of the format, with v2 fixtures committed.** No v2 writer, and no v2 suite in any preset, ships before then. Persisted bytes cannot be recalled.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    **v2 associated data is every byte before the payload, then the caller's AAD as one u32-length-framed field,** and for chunks a u64 index and the flag. The review may substitute a header digest in per-frame AAD.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    **The header is a fixed-order, length-prefixed binary layout, behind a u16 `header_len`.** Every field appears once, leftover bytes are refused, and a new field means a new suite or version. CBOR, JSON and TLV were rejected for their canonicalization burden (§5.8).
+- id: 7
+  grade: ASSUMED
+  text: |-
+    **The v2 header carries `key_ns`, `key_id`, `key_version`, `wrap`, `wrapped_dek` and nonce material, never a tenant or record id.** Scope is bound through the caller AAD and the provider context. Purpose and algorithm are implied by the suite.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    **Bounds live in each suite descriptor and are enforced before allocation and before the KMS.** The provisional values are in §5.5. Exact values, and the whole-value `max_payload`, are settled before the freeze by measuring every adapter's wrapped-key and key-id sizes, the chunk sizes forze has written, and each storage provider's I/O limits.
+- id: 9
+  grade: OPEN
+  text: |-
+    **The frame nonce strategy for `fzec2`:** derived from `stream_nonce` and the index, with frames carrying no nonce, or random per frame as in v1. The derived form requires a fresh data key per stream, which ships today, and would make that a suite invariant. Settled by the format review against the suite's frame cap.
+- id: 10
+  grade: OPEN
+  text: |-
+    **Whether `fzec2` adopts the C2SP chunked-encryption construction** that pyca ships as a recipe since 50.0, instead of a forze-specific framing. Settled by the format review, which weighs reuse of a published spec against fit with ranged reads and the header binding.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    **Chunked v2 framing:** fixed-length non-final frames, one final frame carrying its plaintext length, nothing after it, a frame cap and a chunk-size cap per suite. A ranged read authenticates only the frames it opens plus the terminator, and never reports the whole stream as verified.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    **Partial output is documented, not prevented:** a stream yields authenticated chunks and learns of truncation only at the end, so the contract tells consumers to stage output before irreversible effects, never on an untrusted disk. A whole-object download returns only after the final frame verifies.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    **Provider context binding is an opt-in sub-protocol, `ContextBindingKeyManagementPort`, not new keywords on `KeyManagementPort`.** It binds a non-secret digest of purpose, suite family and scope, signalled by `wrap = 1`. Adapters that cannot bind one are recorded as findings, never assumed.
+- id: 14
+  grade: OPEN
+  text: |-
+    **Vault Transit context binding.** It applies to derived keys only, so it means changing what the provisioner creates. Settled by testing against the Vault editions the deployment runs. Until then Vault is recorded as "cannot bind".
+- id: 15
+  grade: ASSUMED
+  text: |-
+    **The sealed SQLite and sealed series stores keep their own row and file formats.** Their inner envelope is the keyring's and moves to v2 with it. Their outer layout keeps its own versioning (RFCs 0092 and 0087).
+- id: 16
+  grade: ASSUMED
+  text: |-
+    **Portability archives keep v1 frames.** RFC 0113 decides whether a new archive format adopts `fzec2` frames.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    **`unpack_envelope`, `pack_envelope` and `EncryptedEnvelope` keep their v1 meaning; `parse_envelope` and `ParsedEnvelope` are added.** `ensure_algorithm` is deprecated after one release. `EnvelopeCipher` moves to `parse_envelope` and the issue suite. **Amended by row 30.**
+- id: 18
+  grade: ASSUMED
+  text: |-
+    **A custom `Aead` is warned at wiring in release A and refused in release B.** There are no app-declared descriptors (RFC 0100 row 3). In release A it keeps today's single-AEAD path and reads `unknown` under a policy (0100 row 26). Its `alg` string is never silently mapped. The refusal is a breaking change, so it waits for a release of warnings and is recorded in the changelog. **Amended by row 33.**
+- id: 19
+  grade: OPEN
+  text: |-
+    **Whether to add a structured, length-framed AAD builder for new callers.** Existing callers keep their AAD strings, so the bound context does not change between v1 and v2. Settled when a new caller needs one, or when RFC 0099's census finds an AAD builder that should have one.
+- id: 20
+  grade: LOCKED
+  text: |-
+    **A v2 issue suite is refused while RFC 0105's minimum reader generation is below the generation that reads it.** v1 stays the issue suite until then. Writing v2 first would turn every old replica into a read outage.
+- id: 21
+  grade: OPEN
+  text: |-
+    **Whether the `fzev2` and `fzec2` suites add key commitment.** AES-GCM and ChaCha20-Poly1305 are not key-committing. A single wrapped key per envelope limits the exposure, and RFC 0106's multi-recipient suites need it more. Settled by the format review.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    **One issue suite per purpose and framing per keyring:** one whole-value and one chunked suite, picked from policy's issue set by the descriptor's `framing`. Per-tenant issue suites wait for a deployment that migrates tenants on different schedules. RFC 0105 then names it.
+- id: 23
+  grade: OPEN
+  text: |-
+    **Cross-language interoperability of forze formats** (package §7: "decide whether private artifact formats need cross-language interoperability"). If it is required, the format review includes a reader in a second language against the fixtures. A maintainer choice.
+- id: 24
+  grade: ASSUMED
+  text: |-
+    **New codes:** `core.crypto.envelope_noncanonical`, plus RFC 0100's `unknown_suite` and `policy_denied`; the existing envelope codes stay. Attacker-facing rendering follows RFC 0100's normalization.
+- id: 25
+  grade: ASSUMED
+  text: |-
+    **The data key's length is checked against the suite on seal and on open.** **Amended by row 32.**
+- id: 26
+  grade: OPEN
+  text: |-
+    **Who performs the format review that row 4 requires, and what counts as independent.** A maintainer choice, settled before P2 starts. Row 4's rule that nothing v2 ships before the review holds either way.
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **With no policy a reader opens its wired AEAD's v1 suites only.** It refuses another framework suite with `algorithm_mismatch`, as before. A policy's read set adds the other framework suites it opens, and one the read set leaves out raises `policy_denied`. Keeps rows 2 and 3. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-1050 (Unit 80).
+- id: 28
+  grade: ASSUMED
+  text: |-
+    **In P1 the wired AEAD's own v1 suites open whatever the policy's read set says.** The read set governs only the other framework AEAD's suites. This departs from row 2's "Whether a deployment may read v1 is policy" for P1 only, and row 2 stands as written. Release A keeps every default (RFC 0098 §5.6): before P1 a read set had no runtime effect, and applying it to the wired suites would refuse values a keyring reads today and its own new writes. Row 29 ends the departure. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-1051 and D-1061 (Unit 80).
+- id: 29
+  grade: ASSUMED
+  text: |-
+    **P2 refuses at wiring an issue suite outside the read set; from then on the read set applies to every suite.** A keyring then cannot seal what it cannot read, and row 2's policy authority covers the wired AEAD's suites again. Ends row 28's departure. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-1051 and D-1061 (Unit 80).
+- id: 30
+  grade: ASSUMED
+  text: |-
+    **In release A the codec, the snapshot and `EnvelopeCipher` keep the structural parse, and the reader dispatches each envelope first.** They move to `parse_envelope` with the custom-`Aead` refusal, because a custom `Aead` keeps today's single-AEAD path in release A (row 18). Amends row 17. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-1052 (Unit 80).
+- id: 31
+  grade: ASSUMED
+  text: |-
+    **In P1 `ParsedEnvelope` carries the v1 fields and the suite only.** It gains `key_namespace`, `wrap` and `associated_prefix` with v2. Settles which phase adds §5.1's code-shape fields. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-1053 (Unit 80).
+- id: 32
+  grade: ASSUMED
+  text: |-
+    **The data key's length is checked on seal for every suite, and on open for v2 suites.** The AES-GCM open accepts 16- and 24-byte keys, so v1 values sealed under them keep opening, as row 2 requires. Amends row 25. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-1055 (Unit 80).
+- id: 33
+  grade: ASSUMED
+  text: |-
+    **In release A a custom `Aead` is warned by a log line when a reader is built, not by a wiring finding.** The line names the class and the fix. Amends row 18. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-1057 (Unit 80).

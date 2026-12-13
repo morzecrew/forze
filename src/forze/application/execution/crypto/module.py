@@ -198,7 +198,10 @@ class CryptoDepsModule:
     """Resolves a tenant to its key-encryption-key reference (single-key or per-tenant)."""
 
     aead: Aead = attrs.field(factory=AesGcmAead)
-    """Local authenticated cipher; defaults to AES-256-GCM."""
+    """Local authenticated cipher; defaults to AES-256-GCM. Calling the module with an AEAD
+    outside the suite catalogue raises ``configuration`` (``core.crypto.aead_uncatalogued``):
+    wire :class:`~forze.base.crypto.AesGcmAead` or
+    :class:`~forze.base.crypto.ChaCha20Poly1305Aead`."""
 
     budget: DataKeyBudget | None = None
     """How far the keyring may use one data key, sealing and opening apart (see

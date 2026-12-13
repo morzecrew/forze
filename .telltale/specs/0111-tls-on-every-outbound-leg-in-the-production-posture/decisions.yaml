@@ -1,0 +1,166 @@
+# telltale: the graded decision rows of spec 0111. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 111
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    In production, every outbound network leg forze opens is TLS with the peer's chain and hostname verified. The exceptions are a leg the posture exempts by target with a reason, and a plaintext loopback or Unix leg declared by a `LocalLeg`. Credential legs an SDK opens internally (Google's OAuth token endpoints, AWS STS, instance-metadata and container-credential endpoints) are outside any adapter's view, and are listed rather than judged (§8). The floor does not depend on whether the leg carries a credential. Locked because RFC 0112's evidence and RFC 0100's transport requirement are layered on this floor; a credential-conditional floor would leave data legs outside both.
+- id: 2
+  grade: LOCKED
+  text: |-
+    Transport security is judged per driver by a capability adapter in the sibling package, from the leg's effective settings, never by a scheme-literal posture rule. `RequireHttps` stays as it is, for https URL fields. A scheme does not decide TLS (`sslmode=prefer`, `ssl_cert_reqs=none`, `tlsInsecure`), and routed DSNs live outside settings.
+- id: 3
+  grade: ASSUMED
+  text: |-
+    The default floor is TLS 1.2, Python's default client floor (verified on 3.14.8). Policy-built contexts do not cap the maximum, so TLS 1.3 is negotiated whenever the peer offers it, and `min_tls=TLS1_3` is one field. Managed databases and brokers still terminate 1.2. Revisit when NIST IR 8547's "TLS 1.3 by 2030-01-02" applies to a deployment, or when RFC 0112's strict legs (which pin 1.3) become a default.
+- id: 4
+  grade: ASSUMED
+  text: |-
+    `TlsFloor`, `TransportPolicy`, `LocalLeg`, `TransportLeg` and `TransportGuard` live in a new `forze.application.contracts.transport`. Sibling kernels and the runtime both read them, and contracts is the lowest application layer; the module imports nothing from `execution`. `is_loopback_host` moves there, re-exported by `forze_http`.
+- id: 5
+  grade: ASSUMED
+  text: |-
+    The guard runs at every site that connects or initializes a client: lifecycle startup for static clients, `RoutedTenantClientBase._create_client` for tenants, a startup step contributed by `HttpDepsModule` for static HTTP services, and each other connect site (§5.2's fourth shape: rotation-target verification, the durable wake listener, S3's per-credential rebuild, the VK verifier, Kafka consumers). It never runs per request. This departs from RFC 0061 §4 and row 19's wiring-only rule, only for legs that exist only after boot, and it is still one check per pool.
+- id: 6
+  grade: ASSUMED
+  text: |-
+    Nothing opens a socket on a leg before `admit` returns. A refused client's `health()` reports not ready without connecting, and steps depending on its pool do not run. This is the "probes never send credentials before the policy check" rule; RFC 0112's probe inherits it.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    `TransportPolicy.enforce` defaults to `False`: findings are warnings, logged once per target, in production too. `enforce=True` refuses only in production, which is the posture's `is_production`, so an unset environment is production. Upgrading forze must not refuse a deployment that boots today; the warnings are the adoption report. **Amended by row 27.**
+- id: 8
+  grade: OPEN
+  text: |-
+    When `enforce` becomes the default for new deployments. This is a release decision under the shared model §7, not an implementation one. Settled by the maintainers with report-mode data from deployments.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    Refusals carry `configuration` with code `core.transport.refused` (proposal), naming the target and the rule names, never a host, DSN or value. At startup it refuses the boot. For a routed tenant it fails that tenant's call, logs the tenant id without the endpoint, and is not cached, so a corrected secret recovers on next access.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    A plaintext loopback or Unix leg in production needs a `LocalLeg(target, channel, reachable_by, attested_by)`, every field non-blank. A declared local leg whose `channel` is not the leg's, a tcp host included, is refused, so a Unix-socket statement never admits a loopback TCP leg. Outside production, loopback plaintext is silent, as `forze_http` treats it today. The sidecar statement is what a reviewer of that deployment needs; an unconditional loopback exemption hides it.
+- id: 11
+  grade: ASSUMED
+  text: |-
+    There is one exemption mechanism, the posture's `Exempt(target, reason)`. A target starts with a namespace that names its package, which is what RFC 0112's `component_prefix` selects. A declared HTTP service's leg, static or tenant-routed (one routed client per service, [`factories.py`](../../../src/forze_http/execution/deps/factories.py) :64), is `http_service:<name>`, the existing finding's target, so present exemptions keep matching. Every other target is `<package>:<lifecycle step id or routed client name>`, `forze_http`'s client-level legs included (§5.2's destinations past a base URL, and a routed client the app registers itself). **Amended by row 28.**
+- id: 12
+  grade: ASSUMED
+  text: |-
+    Facts the adapter cannot establish, the TLS floor among them, are `transport security undetermined`, a finding refused under enforce in production; a leg already known to be plaintext is `plaintext transport` instead. Examples are an injected httpx transport, or a library whose TLS state its config does not show. A routed client with no adapter yet (`transport_leg` returns `None`, the base's default) is `transport not judged`, refused the same way. Neither is ever a pass.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    Policy-built contexts start from `ssl.create_default_context()` and only tighten it. A new object is built per leg. No `ssl` module default is changed, nothing is monkeypatched, and no undocumented symbol is used.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    An adapter fills in only what the leg leaves unset and the policy asks for: a CA file, a TLS 1.3 floor, and, with RFC 0112, a group list. A value counts as set when the DSN, URL or a variable the library reads (`PG*`) sets it. A weaker value the deployment wrote is reported, never overridden. Without such a request the driver's default handshake is left alone, so P1 changes no handshake. Trust anchors change only when `ca_file` is set. Where forze builds an httpx transport, it carries the environment's proxies into it, so a leg's route never changes. **Amended by rows 29 and 35.**
+- id: 15
+  grade: ASSUMED
+  text: |-
+    A changed tenant endpoint or CA rebuilds the tenant's client when the fingerprint is re-evaluated (the rotation signal or `fingerprint_ttl`), and the rebuild is admitted again; the old client drains only with `guarded=True`. The policy is read at boot and fixed for the process, so a policy digest in the fingerprint is demand-gated on a runtime policy change (RFC 0108).
+- id: 16
+  grade: ASSUMED
+  text: |-
+    An adapter reads the environment variables its library reads (`PGSSLMODE`, `OTEL_EXPORTER_OTLP_*`, emulator hosts), and judges the leg the library will open. An emulator-mode leg is a development leg, refused in production unless exempted.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    Inbound: `InboundTransportGuard` (proposal) is an ASGI middleware for the FastAPI, Socket.IO and MCP apps. The termination is declared as `Direct` or `Gateway(trusted)`. The scheme comes from the ASGI scope, or from the proto header set by a trusted hop only. HSTS is sent only under `Direct`, keeping RFC 0096 §8's rule. Credential headers over the cap get 431. A separate middleware keeps the edge guard scoped to browser-facing apps, as RFC 0096 drew it. It lives in `forze_fastapi.middlewares` and the app applies it, since `forze_socketio` and `forze_mcp` may not import `forze_fastapi`.
+- id: 18
+  grade: OPEN
+  text: |-
+    How the inbound guard learns whether the deployment is production: from the runtime's posture through the app's lifespan, or from an explicit flag. Settled in P4 by whichever the FastAPI and MCP lifespans can reach without a second source of truth.
+- id: 19
+  grade: OPEN
+  text: |-
+    The default `max_credential_bytes`. It must admit RFC 0109's `max_token_bytes` (8,192) plus `"Bearer "`, at least 8,199 bytes (measured: an ML-DSA-65 compact JWT with forze's claims is 4,878 B, an ML-DSA-87 one 6,636 B), and stay under the ASGI server's own header limit. Settled with RFC 0109.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    `forze_http`'s existing credential-over-plaintext module finding is unchanged and still refuses at wiring in production. The transport floor adds to it under the same target.
+- id: 21
+  grade: ASSUMED
+  text: |-
+    The classical floor lives on `ProductionPosture.transport`, and this RFC does not depend on RFC 0100. Its refusals are `WiringFinding`-shaped and go through the posture machinery, and RFC 0112 maps transport into `CryptoEvidence`.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    Phases follow driver groups, HTTP, databases and KMS first, as F4 F-06 orders them. Brokers and storage follow, then analytics, search and workflow, then inbound.
+- id: 23
+  grade: ASSUMED
+  text: |-
+    `forze_mock`, `forze_dst` and `forze_load` report no legs. `forze_sqlite`, `forze_localfs` and `forze_kms/local` open no network leg. Neither group is judged.
+- id: 24
+  grade: OPEN
+  text: |-
+    Whether `TransportPolicy` later folds into RFC 0100's `CryptoPolicy` as the transport requirement's classical floor, or stays a posture field beside it. Split out of row 21. Settled when RFC 0100's policy shape is built, by whether one home removes a second source of truth without making the floor depend on a crypto policy being wired. **Settled by row 32.**
+- id: 25
+  grade: ASSUMED
+  text: |-
+    A guarded HTTP client judges every destination outside its admitted base URLs before the hop connects, through an httpx `request` event hook that also runs on each followed redirect. Such a destination is a leg built from its scheme and host and the client's transport facts, under the client's own target. A destination under an admitted base URL is not judged again, and `send` stays held to its base URL. This is a URL parse per hop, not a per-request judgment of the transport.
+- id: 26
+  grade: ASSUMED
+  text: |-
+    **`TransportGuardDepKey` is bound by the runtime alone, from its posture; a guard the application registers is a configuration error.** Without a posture nothing is bound, and `transport_guard_of` returns `DEFAULT_TRANSPORT_GUARD`, which reports and never refuses. The posture stays the one source of the floor (row 21). Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-900 (Unit 76).
+- id: 27
+  grade: ASSUMED
+  text: |-
+    **A finding is logged once per target and rule, exempt targets included.** An exemption stops the refusal, not the finding, and once per target would hide a second rule on the same target. Amends row 7. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-902 (Unit 76).
+- id: 28
+  grade: ASSUMED
+  text: |-
+    **A client initialized outside a lifecycle step is judged under `<package>:<ClassName>`, and each other connect site has a fixed name under its package.** Examples are `forze_postgres:PostgresClient`, `forze_postgres:rotation_verify`, `forze_cli:schema` and `forze_identity:jwks`. A routed client's target is `<package>:<ClassName>` unless `transport_target` names one. Amends row 11. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-905 (Unit 76). **Amended by rows 34 and 40.**
+- id: 29
+  grade: ASSUMED
+  text: |-
+    **Where the policy asks for a context and no transport is injected, an httpx client takes it as `verify`, which keeps the environment's proxies.** httpx builds its own transport and proxy mounts from it, so forze builds no transport and copies no mounts, and a leg's route never changes. Amends row 14. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-909 (Unit 76).
+- id: 30
+  grade: ASSUMED
+  text: |-
+    **A Postgres leg under `sslmode=require` is reported with its hostname check off and its chain undetermined.** libpq verifies the chain under `require` when a root certificate file is present, which a leg read without I/O cannot know, so `require` is never a pass either way. Amends §6: "`require` is reported as `certificate verification off`". Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-915 (Unit 76).
+- id: 31
+  grade: ASSUMED
+  text: |-
+    **The AWS KMS leg takes no policy context until a real handshake establishes a mechanism for one.** Under aiobotocore 2.25.1 a `connector_args` `ssl_context` raises `ValueError`, because aiobotocore also passes `ssl=`, so the leg says `policy_context=False` and a TLS 1.3 policy floor is `TLS floor below policy`. The P2 aiobotocore packages inherit the question. Amends §5.4's aiobotocore row, which says `AioConfig(connector_args={"ssl_context": …})`. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-922 (Unit 76).
+- id: 32
+  grade: ASSUMED
+  text: |-
+    **`TransportPolicy` stays on `ProductionPosture.transport`; RFC 0112 maps transport into `CryptoEvidence` without moving the floor.** RFC 0100's `CryptoPolicy` shares no field with it and is wired through `CryptoDepsModule(required_crypto=…)`, which defaults to `None`. Folding the floor in would remove no second source of truth and would make the floor depend on a crypto policy being wired. Settles row 24. Accepted by the maintainer on 2026-12-07; see EXECUTION-LOG.md D-925 (Unit 76).
+- id: 33
+  grade: ASSUMED
+  text: |-
+    **A Kafka leg is always a network leg, its host the first bootstrap server: the client reaches every broker the cluster advertises, so a loopback bootstrap is not local and no `LocalLeg` covers it.** Amends §5.4's aiokafka row. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1501 (Unit 89).
+- id: 34
+  grade: ASSUMED
+  text: |-
+    **Each consumer a Kafka client creates is judged before it connects, under the client's target, by the latest guard the client was given; a pooled consumer is not judged again.** Extends row 28. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1502 (Unit 89).
+- id: 35
+  grade: ASSUMED
+  text: |-
+    **A RabbitMQ leg takes the policy's context only where its `amqps` URL sets no TLS option but `no_verify_ssl=0`.** aiormq ignores them all once handed a context, so a URL that sets another keeps its own, and a TLS 1.3 policy floor is a finding there. Amends §5.4's aio-pika row and row 14. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1503 (Unit 89).
+- id: 36
+  grade: ASSUMED
+  text: |-
+    **The S3, SQS and SageMaker legs take no policy context (row 31).** Their chain and hostname are verified unless botocore's `ca_bundle`, or else `REQUESTS_CA_BUNDLE`, is set but empty; a shared config file that cannot be read leaves both undetermined. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1504 (Unit 89).
+- id: 37
+  grade: ASSUMED
+  text: |-
+    **A SageMaker `AioConfig` naming its own `http_session_cls` leaves the leg's chain and hostname undetermined.** Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1505 (Unit 89).
+- id: 38
+  grade: ASSUMED
+  text: |-
+    **gcloud-aio takes forze's context through an `aiohttp` session forze builds, passes as `session` and closes; its token requests share it, still unjudged.** An emulator leg takes none. Settles §10's gcloud-aio context reachability and §5.4's "to be confirmed". Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1506 (Unit 89).
+- id: 39
+  grade: ASSUMED
+  text: |-
+    **The Socket.IO backplane is judged on each connect, under `forze_socketio:FanoutRedisManager`, by a copy of the Redis reader kept identical to it (the import contracts keep `forze_socketio` from `forze_redis`).** `realtime_gateway_lifecycle_step` binds the runtime's guard and judges the leg at startup; without it the backplane reports only. Valkey and Sentinel URLs are undetermined. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1507 (Unit 89).
+- id: 40
+  grade: ASSUMED
+  text: |-
+    **Each client a `DeferredS3Client` builds for a credential set is judged when it is built, under `forze_s3:DeferredS3Client`, by the guard of the scope whose call asked for it.** Extends row 28. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1509 (Unit 89).

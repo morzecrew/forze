@@ -1,0 +1,94 @@
+# telltale: the graded decision rows of spec 0106. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 106
+decisions:
+- id: 1
+  grade: LOCKED
+  text: |-
+    **Production use is refused until an independent review of the exact construction and interop tests against a second implementation pass.** Recipient suites are in RFC 0100's release-curated `REVIEW_REQUIRED` set and appear in no preset. A production posture refuses a policy that permits one, with no exemption (0100's `WiringFinding.exemptable = False`). The native sealer and opener take their policy only from the registered `CryptoPolicyDepKey`, so the posture sees every recipient suite they can use. Envelopes cannot be recalled once persisted. Who performs the review is row 21.
+- id: 2
+  grade: LOCKED
+  text: |-
+    **The construction is HPKE (RFC 9180, base mode) from a vetted implementation, wrapping a random per-envelope data key.** The payload is sealed once with a symmetric v2 suite. A raw KEM output is never concatenated into a forze-built KDF or AEAD.
+- id: 3
+  grade: OPEN
+  text: |-
+    **Whether to accept pyca's draft-codepoint PQ suites, or wait for draft-ietf-hpke-pq to become an RFC.** pyca names no revision. Settled by the review: it pins a revision, confirms pyca's codepoints against that revision's vectors, and weighs the migration cost if they change.
+- id: 4
+  grade: OPEN
+  text: |-
+    **The default suite: X-Wing** (matches age and GCP, keeps a classical component inside a combiner; interop untested) **or pure ML-KEM-768** (final primitive, interop shown). Settled by the review and the X-Wing interop result.
+- id: 5
+  grade: OPEN
+  text: |-
+    **The KDF for the ML-KEM-1024 suite.** PyCryptodome fixes the KDF per KEM, so the wrong choice is not interoperable. Settled by an interop test before the suite is registered.
+- id: 6
+  grade: OPEN
+  text: |-
+    **The X-Wing interop target:** age's implementation, GCP `decapsulate` against a GCP-held key, or a second library. Settled before the X-Wing suite leaves `REVIEW_REQUIRED`.
+- id: 7
+  grade: ASSUMED
+  text: |-
+    **Bounds:** `max_recipients` per suite, provisionally 16. Every length is fixed by the suite and checked before any native call. Public keys are checked at `RecipientKey` construction.
+- id: 8
+  grade: ASSUMED
+  text: |-
+    **Stanzas are addressed by a 32-byte fingerprint (RFC 0107 row 6's rule), not found by trial decryption.** One decapsulation per open and clear accounting, at the cost of visible recipient identities. Anonymous recipients are demand-gated.
+- id: 9
+  grade: ASSUMED
+  text: |-
+    **Every recipient checks a key commitment to the data key, carried in the header, before opening the payload,** so recipients cannot be shown different plaintexts. Its exact construction is settled by the review.
+- id: 10
+  grade: ASSUMED
+  text: |-
+    **Each stanza's HPKE `info` is a canonical transcript** of a domain label, suite code, recipient fingerprint, key version, purpose and a SHA-384 digest of the caller's AAD, and **the whole header is in the payload's AD.** pyca has no AAD parameter. The exact encoding freezes with the format review.
+- id: 11
+  grade: LOCKED
+  text: |-
+    **Every stanza must meet the same policy, at seal and at open, because recipients are an OR. "Hybrid" means only a reviewed combiner inside one KEM.** Parallel classical and PQ stanzas are never called hybrid. Shared model invariant 4. Reversing it would let one weak stanza lower every envelope.
+- id: 12
+  grade: ASSUMED
+  text: |-
+    **No classical-only recipient suite is registered,** and no ML-KEM-1024+P-384 suite until a deployment needs one.
+- id: 13
+  grade: ASSUMED
+  text: |-
+    **Every open failure raises one code, `core.crypto.recipient_open_failed`, with one public message,** including implicit rejection. The reason goes only to operator logs, without key or ciphertext bytes.
+- id: 14
+  grade: ASSUMED
+  text: |-
+    **Revocation protects only envelopes sealed afterwards.** Removing access to stored ciphertext needs a re-seal with a fresh data key per consumer, under RFC 0105's accounting, and copies already taken stay exposed. The docs say so, along with the absence of forward secrecy and of sender authentication.
+- id: 15
+  grade: OPEN
+  text: |-
+    **Whether recipient keys share RFC 0107's `Keyset` type, with purpose `kem`, or get their own trusted set.** Settled with RFC 0107's P2 keyset records, when the first consumer needs signed recipient lists.
+- id: 16
+  grade: OPEN
+  text: |-
+    **Cross-language interoperability of recipient envelopes** (package §7). If required, a non-Python reader joins the interop tests. Portable files to external tools are the age adapter's job (row 18). A maintainer choice.
+- id: 17
+  grade: ASSUMED
+  text: |-
+    **No recipient path on document fields;** the recipient ports do not implement `FieldCipherPort`.
+- id: 18
+  grade: ASSUMED
+  text: |-
+    **An age adapter is a distinct, demand-gated format,** reusing the upstream format and its vectors exactly, never decoded by RFC 0104's dispatcher.
+- id: 19
+  grade: ASSUMED
+  text: |-
+    **Remote decapsulation adapters wait for a reviewed composition over an external shared secret** (pyca's HPKE cannot take one). AWS additionally waits for an async SDK chain that exposes `Encapsulate` and `Decapsulate`.
+- id: 20
+  grade: ASSUMED
+  text: |-
+    **Contracts in `forze.application.contracts.crypto`, the construction in `forze.base.crypto`, the private-key opener in `forze_kms.local`.** No new dep key in P1 (consumers take the ports as arguments); the native implementations resolve their policy from `CryptoPolicyDepKey` (§5.11). No mock: the native implementation runs in tests.
+- id: 21
+  grade: OPEN
+  text: |-
+    **Who performs the independent review that row 1 requires, and what counts as independent.** A maintainer choice, settled before any recipient suite leaves `REVIEW_REQUIRED`. Row 1's refusal holds until then.
+- id: 22
+  grade: ASSUMED
+  text: |-
+    **One suite per envelope.** Every recipient's suite equals the suite the prefix's code names, which fixes every stanza's lengths. `seal` refuses a mixed recipient set as `configuration`, even when every suite is in the issue set; there is no per-stanza suite code.

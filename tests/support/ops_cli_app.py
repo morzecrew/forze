@@ -14,7 +14,7 @@ import logging
 import os
 import sys
 from collections.abc import Awaitable, Callable
-from datetime import date
+from datetime import date, timedelta
 from enum import Enum, IntEnum, StrEnum
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -24,6 +24,11 @@ from pydantic import ConfigDict, Field, SecretStr
 from forze.application.contracts.authn import AuthnIdentity, AuthnSpec
 from forze.application.contracts.execution import LifecycleStep
 from forze.application.contracts.idempotency import IdempotencySpec
+from forze.application.contracts.resilience import (
+    HedgeStrategy,
+    ResiliencePolicy,
+    TimeoutStrategy,
+)
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.execution import (
     DeploymentProfile,
@@ -37,6 +42,7 @@ from forze.application.execution.operations import (
     OperationDescriptor,
 )
 from forze.application.execution.operations.registry import OperationRegistry
+from forze.application.execution.resilience import InProcessResilienceExecutor
 from forze.application.hooks.authn import AuthnRequired
 from forze.application.hooks.idempotency import IdempotencyWrap
 from forze.application.hooks.tenancy import TenantRequired
@@ -114,6 +120,8 @@ class Fail(BaseDTO):
 class Slow(BaseDTO):
     seconds: float
     after_commit: bool = False
+    hedged: bool = False
+    """Run on a hedged attempt's own task."""
 
 
 class Read(BaseDTO):
@@ -243,14 +251,29 @@ async def _add(args: Text) -> Count:
     return Count(count=len(ADDED))
 
 
-async def _slow(args: Slow) -> None:
-    # Stands in for a root transaction that committed before the cancel lands.
-    if args.after_commit:
-        mark_commit_started()
+_HEDGE = ResiliencePolicy(
+    name="hedge",
+    strategies=(TimeoutStrategy(timeout=timedelta(minutes=5)),),
+    hedge=HedgeStrategy(delay=timedelta(minutes=5), max_attempts=2),
+)
+_HEDGING = InProcessResilienceExecutor(policies={_HEDGE.name: _HEDGE})
 
-    sys.stderr.write("ops-sample: slow started\n")
-    sys.stderr.flush()
-    await asyncio.sleep(args.seconds)
+
+async def _slow(args: Slow) -> None:
+    async def body() -> None:
+        # Stands in for a root transaction that committed before the cancel lands.
+        if args.after_commit:
+            mark_commit_started()
+
+        sys.stderr.write("ops-sample: slow started\n")
+        sys.stderr.flush()
+        await asyncio.sleep(args.seconds)
+
+    if args.hedged:
+        await _HEDGING.run_hedged(body, policy=_HEDGE.name)
+
+    else:
+        await body()
 
 
 def _read(ctx: ExecutionContext) -> Callable[[Read], Awaitable[None]]:

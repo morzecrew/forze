@@ -1,0 +1,22 @@
+# telltale: the log of spec 0100 outside any phase: rows the code contradicted when audited
+# (telltale audit), and what a fix made straight from an issue departed from. Written only by the telltale
+# command (telltale log add|note, telltale audit, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand.
+spec: 100
+phase: 0
+entries:
+- n: 1
+  decision: 3
+  grade: LOCKED
+  class: drift
+  at: "2026-12-13T19:25:38Z"
+  attempt: 1
+  claim: |-
+    Two refusals of an unknown suite echo the id in the message: a verification key's suite (contracts/crypto/signing.py) and a local key file's create/add (forze_kms key_file.py:661). Both take operator input, not a wire header; the catalogue lookups themselves do not echo
+  evidence: src/forze/application/contracts/crypto/signing.py:72
+  action: halted
+  proposal: |-
+    A suite id names one immutable construction, never reinterpreted. The catalogue is append-only, compiled into the framework, changed only by a release: no registration API, no app-declared descriptors, no dispatch by a name found in data. Unknown ids read from data are refused unechoed; a refusal of operator-supplied configuration may name the id it was given
+- n: 2
+  at: "2026-12-13T19:25:38Z"
+  audit: "8 LOCKED rows: 7 hold, 0 not built, 0 superseded, 1 contradict (p0#1)"

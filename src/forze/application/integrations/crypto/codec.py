@@ -67,6 +67,7 @@ from forze.base.crypto import (
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import JsonDict
 from forze.base.serialization.model_codec import ModelCodec, ModelDumpExcludeOptions
+from forze.domain.constants import ID_FIELD
 
 from .census import EnvelopeCensus, current_census
 
@@ -383,21 +384,29 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         if not self.fields and not self.searchable_fields:
             return
 
-        envelopes = [
-            envelope
+        by_row = [
+            [
+                envelope
+                for field in self.fields
+                if (envelope := _parse_envelope(mapping.get(field))) is not None
+            ]
             for mapping in mappings
-            for field in self.fields
-            if (envelope := _parse_envelope(mapping.get(field))) is not None
         ]
+        envelopes = [envelope for row in by_row for envelope in row]
 
         # A sync pre-pass codec counts each row as it decodes it (_sync_fill_for) instead.
         if not self._sync_prepass and (census := current_census()) is not None:
             census.reader(self.label, self.cipher)
-            census.fields(
-                self.label,
-                envelopes,
-                (mapping.get(field) for mapping in mappings for field in self.fields),
-            )
+
+            # Per row, so a plaintext value is kept with the id of the row holding it.
+            for mapping, row in zip(mappings, by_row, strict=True):
+                census.fields(
+                    self.label,
+                    row,
+                    (mapping.get(field) for field in self.fields),
+                    item=mapping.get(ID_FIELD),
+                )
+
             self._count_searchable(census, mappings)
 
         if envelopes:
@@ -622,7 +631,10 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         if (census := current_census()) is not None:
             census.reader(self.label, self.cipher)
             census.fields(
-                self.label, list(envelopes.values()), (mapping.get(f) for f in self.fields)
+                self.label,
+                list(envelopes.values()),
+                (mapping.get(f) for f in self.fields),
+                item=mapping.get(ID_FIELD),
             )
             self._count_searchable(census, (mapping,))
 
@@ -641,13 +653,13 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
         if self.searchable_fields and self.deterministic is not None:
             census.reader(self.label, self.deterministic)
 
-        plaintext = [
-            value
-            for mapping in mappings
-            for field in self.searchable_fields
-            if (value := mapping.get(field)) is not None and _plaintext_searchable(value)
-        ]
-        census.fields(self.label, (), plaintext)
+        for mapping in mappings:
+            plaintext = [
+                value
+                for field in self.searchable_fields
+                if (value := mapping.get(field)) is not None and _plaintext_searchable(value)
+            ]
+            census.fields(self.label, (), plaintext, item=mapping.get(ID_FIELD))
 
     def _decrypt_fields(self, mapping: JsonDict) -> JsonDict:
         if not self.fields and not self.searchable_fields:

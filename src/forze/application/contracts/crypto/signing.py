@@ -69,7 +69,8 @@ def signature_suite(suite: str) -> SuiteDescriptor:
     descriptor = SUITE_CATALOGUE.get(SuiteId(suite))
 
     if descriptor is None or descriptor.purpose is not CryptoPurpose.SIGNATURE:
-        raise _declaration_error(f"{suite!r} is not a catalogued signature suite")
+        # The id is not echoed, as at every other refusal of a suite outside the catalogue.
+        raise _declaration_error("Not a catalogued signature suite")
 
     return descriptor
 

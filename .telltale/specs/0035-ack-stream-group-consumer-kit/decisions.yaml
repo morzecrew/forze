@@ -1,0 +1,27 @@
+# telltale: the graded decision rows of spec 0035. Written only by the telltale command
+# (telltale row add|grade|amend|decline, from the Claude Code plugin github.com/morzecrew/telltale);
+# never edit this file by hand. LOCKED: code that contradicts the row halts the builder, who
+# asks the owner. ASSUMED: depart if building proves it wrong, and log it. OPEN: decide, and log it.
+spec: 35
+decisions:
+- id: 1
+  text: "Runner only — no new port, no contract change"
+  state: locked
+- id: 2
+  text: |-
+    Third sibling in `forze_kits.integrations.consumer`, shaped like the queue runner (config object + `run` + background step)
+  state: locked
+- id: 3
+  text: |-
+    Reclaim (`claim`) replaces broker redelivery; inbox dedup is mandatory, not optional
+  state: locked
+- id: 4
+  text: |-
+    The gateway refactor is a **later phase**, gated on a second consumer proving the kit
+  state: locked
+- id: 5
+  text: No in-process concurrency knob in v1
+  state: locked
+- id: 6
+  text: "Parked until the §6 gate is met; rejected outright if it never is"
+  state: locked (08-04)
