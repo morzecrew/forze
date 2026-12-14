@@ -198,5 +198,6 @@ while it loads and runs goes to stderr, so stdout carries the JSON document alon
 | `5` | `floor_grant_refused`: an unverified identity, no audit sink, or an expiry over `max_grant`; or no API key |
 | `78` | Configuration: the app does not load or its runtime is not `SERVERLESS`, its startup refuses (`policy_below_floor`, `floor_record_missing`, `tenant_global_required`), `raise` or `grant` finds no record (`floor_record_missing`), or its composition reads no persisted floor (`cli_no_security_floor`) |
 
-An error prints one line on stderr: forze's own summary and its code, or the error's kind alone
-for anything else, since a message could echo a value from the configuration.
+An error prints one line on stderr: forze's own summary and its code, or for any other error its
+kind and code in place of the summary, since a message could echo a value from the configuration.
+An exception that is not forze's prints `Internal error:` and its type name.
