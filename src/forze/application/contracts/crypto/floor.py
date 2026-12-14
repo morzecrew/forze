@@ -382,7 +382,8 @@ class SecurityFloorState:
     # ....................... #
 
     def apply(self, record: SecurityFloorRecord | None, *, now: datetime) -> None:
-        """Take the startup read of the ``security_epoch`` record.
+        """Take the startup read of the ``security_epoch`` record, ratcheting as
+        :meth:`observe` does: a later startup in the same process lowers nothing it held.
 
         :raises CoreException: ``configuration``: ``core.crypto.floor_record_missing`` for no
             record under a declared floor above ``0``; ``core.crypto.policy_below_floor`` for a
@@ -405,9 +406,10 @@ class SecurityFloorState:
                 )
 
             else:
+                # A runtime scope entered again keeps what the process already held.
                 self.status = "persisted"
-                self.epoch = max(self.declared, record.epoch)
-                self.withdrawn = suite_pairs(record.withdrawn)
+                self.epoch = max(self.epoch, record.epoch)
+                self.withdrawn |= suite_pairs(record.withdrawn)
                 self.grants = tuple(record.grants)
 
             self._recompute(now)

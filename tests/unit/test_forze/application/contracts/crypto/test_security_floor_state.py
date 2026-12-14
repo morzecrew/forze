@@ -153,6 +153,18 @@ class TestStartup:
 
         assert state.epoch == 4
 
+    def test_a_later_startup_keeps_what_the_process_held(self) -> None:
+        state = SecurityFloorState(policy_epoch=4)
+        state.apply(_record(4, withdrawn={"issue": [_GCM]}), now=utcnow())
+
+        # A runtime scope entered again, over a store restored from an older backup.
+        state.apply(_record(3), now=utcnow())
+
+        assert state.epoch == 4
+        with pytest.raises(CoreException) as caught:
+            state.admit("issue", _GCM)
+        assert _code(caught) == "core.crypto.policy_denied"
+
     def test_a_policy_below_the_persisted_floor_is_refused(self) -> None:
         state = SecurityFloorState(policy_epoch=2)
 
