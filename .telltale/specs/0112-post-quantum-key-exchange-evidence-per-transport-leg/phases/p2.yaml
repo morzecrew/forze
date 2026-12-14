@@ -344,3 +344,87 @@ entries:
     build later service clients from a snapshot of the proxy environment taken at open: routes match exactly, but rebuilding httpx's proxy mounts needs its private helpers
   lean: |-
     refuse a later service client while the proxy environment differs from the one the HttpClient opened with: one check, and the open client's routes never move
+- n: 23
+  decision: 22
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-14T12:21:47Z"
+  attempt: 1
+  claim: |-
+    Under row 22 (ASSUMED) and p2#8's proposal, services no strict requirement holds to a list, or an Exempt names, stayed on the shared client, so while a requirement held the shared client to a list they handshook under that list and an exempt TLS 1.2-only peer was unreachable. Owner's choice (review round 3): such services share one extra client on the baseline transport policy's context, as services held to one strict list share one; the shared client keeps its strict context. Built: HttpClient.__lane_context gives a target whose groups are None, while the shared client's are not, a context from guard.policy_for(target).client_context(driver_default=httpx.create_ssl_context), shared by every such target (src/forze_http/kernel/client/client.py).
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:870
+  action: departed
+  proposal: |-
+    ASSUMED: A group list binds per transport. An `HttpClient` holds one inner client per group list: a static HTTP service whose strict list differs from the shared client's gets its own client and transport with that list; while the shared client is held to a list, the services held to none, selected by no requirement or exempt, share one client on the transport policy's own context; a strict service whose list equals the shared client's stays on it. Two requirements' lists are never merged into one context. A requirement on `"forze_http:"` sets the shared client's context (§5.6). Supersedes p2#8's wording.
+  options:
+  - |-
+    one baseline client shared by every service held to no list: the owner's choice; one more pool at most
+  - |-
+    keep such services on the shared client, as row 22 reads: an exempt peer below the strict list stays unreachable
+  - "one client per exempt service: a pool each for the same baseline context"
+  lean: |-
+    one baseline client shared by every service held to no list: the owner's choice; one more pool at most
+- n: 24
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-14T12:21:54Z"
+  attempt: 1
+  claim: |-
+    Supersedes p2#14's proposal wording. Under rows 25 and 35 (ASSUMED), a Kafka leg with ssl_cafile beside the policy's ca_file says accepts_context=False, which p2#14 let decide a tenant pool's unsettled source: the pool refused every such tenant before its client existed, although that client runs on a context forze builds and its own admission probes it. Owner's choice (review round 3): the pool defers to the build. Built: TransportEvidence._strict records the pool's first strict admission unsettled whatever accepts_context says; the client's own admission probes the context it brings; the pool's confirming admission after the build still refuses anything unsettled, so a driver that brings no context forze built is refused there or by its own admission, before its first call.
+  evidence: tests/unit/test_strict_key_exchange_drivers.py:240
+  action: decided
+  proposal: |-
+    ASSUMED: Under strict a leg is admitted on the context its driver was handed; a driver that builds its own context is refused as `not_enforced`. `accepts_context` decides only report-mode probes. A tenant pool's first strict admission, made before the tenant's client exists, is recorded unsettled whatever the leg says; the client's own admission settles it on the context it brings, and the pool's confirming admission after the build refuses anything left unsettled. Extends row 25; supersedes p2#14's wording.
+  options:
+  - |-
+    the pool defers to the build whatever accepts_context says: the owner's choice; a client is built before a refusal its own admission or the confirmation makes
+  - |-
+    have the Kafka leg say accepts_context=True under a strict policy: one driver fixed, the pool still trusts a flag about a context it never sees
+  lean: |-
+    the pool defers to the build whatever accepts_context says: the owner's choice; a client is built before a refusal its own admission or the confirmation makes
+- n: 25
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-14T12:22:06Z"
+  attempt: 1
+  claim: |-
+    No row governs a Kafka leg's bootstrap list (src/forze_kafka/kernel/transport.py). A strict Kafka leg was probed on its first bootstrap server only, while aiokafka tries every server, so a down first server refused a client a later one would serve. Owner's choice (review round 3): probe each bootstrap server in turn, admit on the first that passes, refuse only when none passes, naming briefly what each failed on; worst case one probe bound per listed server, documented. Built: transport.legs() gives one leg per server in the order listed; transport.admit() tries them, raising at once any refusal other than key exchange (the same for every server), else one refusal whose servers detail lists each server's shortfall by position, never by host (new TransportEvidence.shortfall: failed, not_verified, ...); consumers are judged again on the server that passed. Tenant pools: RoutedKafkaClient confirms the server its client passed on through a new RoutedTenantClientBase.admitted_legs hook (default: every leg), and admitted() keys a strict admission to another origin during a tenant's build to that build, so the servers it tried are forgotten with it (also ::test_a_tenant_s_bootstrap_server_that_is_down_leaves_the_next_to_admit, ::test_bootstrap_servers_none_of_which_passes_are_refused_each_named).
+  evidence: tests/unit/test_strict_key_exchange_drivers.py:254
+  action: decided
+  proposal: |-
+    ASSUMED: A strict Kafka client probes its bootstrap servers in the order listed and is admitted on the first that passes; it is refused only when none passes, the refusal's `servers` detail naming each one's shortfall by position, never by host, and its creation waits for at most one probe bound per listed server. A refusal other than key exchange holds for every server and is raised on the first. A tenant pool confirms the server its tenant's client was admitted on, and every server that client tried while it was built belongs to that build.
+  options:
+  - |-
+    probe each server in turn and admit on the first that passes: the owner's choice; worst case one probe bound per server
+  - |-
+    refuse a multi-server bootstrap list under strict: one bound at most, but a down first server still refuses
+  - |-
+    keep the first server as the documented requirement: no change, the availability gap stays
+  lean: |-
+    probe each server in turn and admit on the first that passes: the owner's choice; worst case one probe bound per server
+- n: 26
+  decision: 36
+  grade: ASSUMED
+  class: spec-gap
+  at: "2026-12-14T12:22:07Z"
+  attempt: 1
+  claim: |-
+    Under row 36 (ASSUMED) a strict probe past the bound is left to its daemon thread; each later strict admission to that origin started another, so a stalled name lookup piled up one worker per retry until the resolver gave up. Owner's choice (review round 3): one probe in flight per origin; a later admission there waits on it within its own bound, then refuses as a timeout does, with no new refusal kind. Built: _probe_within keeps a process-wide map of the strict probe running to each host and port; a later call joins it for what is left of its own bound, then probes on its own context, or returns unsettled, refused as a timeout is, while it still runs. Report-mode and renewal probes are unchanged.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:650
+  action: departed
+  proposal: |-
+    ASSUMED: A strict admission waits on the calling thread, the event loop for an async client, for at most `probe_timeout`, name lookup included; a probe past the bound is left to its daemon thread and its result dropped. One strict probe runs to a host and port at a time: a later admission there waits on it within its own bound, then probes, or is refused as a timeout is while it still runs. Amends rows 21 and 26 for strict legs.
+  options:
+  - |-
+    one probe in flight per origin, later admissions wait on it within their own bound: the owner's choice; no new refusal kind
+  - |-
+    refuse a later admission at once while a probe to its origin runs: no wait, but a new refusal path
+  - |-
+    a process-wide cap on running probes: bounds every origin together, but one stalled resolver can starve the others
+  lean: |-
+    one probe in flight per origin, later admissions wait on it within their own bound: the owner's choice; no new refusal kind
