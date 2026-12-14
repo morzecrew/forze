@@ -420,8 +420,9 @@ class TransportEvidence:
 
         if context is None:
             # The pool admits before the tenant's client exists: that client's own admission
-            # brings the context and settles the source, and the pool confirms it after.
-            if pool is not None and held is None and leg.accepts_context:
+            # brings the context and settles the source, and the pool confirms it after. What
+            # the leg says of the context it takes is the client's to show.
+            if pool is not None and held is None:
                 target.sources[key] = _Source(observation=_unsettled())
                 self._refold(name, target)
                 return True

@@ -494,8 +494,9 @@ posture = ProductionPosture(
   frozen serverless host can wake to a lapsed record: the next client it builds on that leg
   probes again before it connects.
 - **Tenants.** A tenant-routed pool probes each tenant's client on that client's own context when
-  it builds it. A refused tenant is not cached: its next call builds the client, and probes,
-  again.
+  it builds it, whatever the tenant's settings say of the context its driver will take. A client
+  that brings no context forze built is refused and closed before its first call. A refused
+  tenant is not cached: its next call builds the client, and probes, again.
 - **HTTP services.** An `HttpClient` runs on one context, and one client, per group list. Static
   services whose requirement permits other groups than the client's share a client held to their
   list, and the requests under their base URLs go through it. While the client is held to a list,

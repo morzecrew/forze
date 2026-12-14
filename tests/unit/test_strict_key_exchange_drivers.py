@@ -42,7 +42,7 @@ from forze_http.kernel.client.routed_client import RoutedHttpClient
 from forze_http.kernel.client.routing_credentials import HttpRoutingCredentials
 from forze_identity import _transport as identity_transport
 from forze_inference.http.kernel.client import InferenceHttpClient
-from forze_kafka.kernel.client import KafkaClient, KafkaConfig
+from forze_kafka.kernel.client import KafkaClient, KafkaConfig, RoutedKafkaClient
 from forze_rabbitmq.kernel.client import RabbitMQClient, RabbitMQConfig
 from forze_s3.kernel.client import S3Client
 from forze_s3.kernel.client import client as s3_client_module
@@ -199,6 +199,41 @@ class TestKafka:
 
         _refused(caught)
         assert bytes(peer.received) == b""
+
+    async def test_a_tenant_s_client_with_its_own_ca_file_is_built_and_held(self, pki: Pki) -> None:
+        tenant = UUID(int=1)
+
+        with TlsPeer(mode="good", pki=pki, raw=True) as peer:
+
+            class _Secrets:
+                async def resolve_str(self, ref: SecretRef) -> str:
+                    return f"localhost:{peer.port}"
+
+                async def exists(self, ref: SecretRef) -> bool:
+                    return True
+
+            # A CA file beside the policy's: the pool cannot tell what the client will run on,
+            # so the client's own admission settles it.
+            routed = RoutedKafkaClient(
+                secrets=_Secrets(),
+                secret_ref_for_tenant={tenant: SecretRef(path="t")},
+                tenant_provider=lambda: None,
+                connection_config=KafkaConfig(security_protocol="SSL", ssl_cafile=pki.ca_file),
+            )
+            await routed.startup(
+                transport_guard=_strict(pki.ca_file), transport_target="forze_kafka:tenants"
+            )
+
+            try:
+                with pytest.raises(KafkaConnectionError):
+                    async with routed.client_scope(tenant):
+                        pass
+
+            finally:
+                await routed.close()
+
+        assert b"aiokafka" in bytes(peer.received)
+        assert set(peer.negotiated) == {HYBRID}
 
 
 class _Token:
