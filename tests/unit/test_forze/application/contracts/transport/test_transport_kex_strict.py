@@ -903,6 +903,17 @@ class TestAnHttpClient:
         guard, _ = _two_lists(pki)
         client = HttpClient()
 
+        # The client opens with no proxy, whatever the process's environment carries.
+        for name in (
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
         with (
             TlsPeer(mode="good", pki=pki) as api,
             TlsPeer(mode="good", pki=pki, groups="SecP384r1MLKEM1024") as ledger_peer,
