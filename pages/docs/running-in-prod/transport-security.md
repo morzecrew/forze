@@ -324,10 +324,15 @@ posture = ProductionPosture(
 - **Tenants.** A tenant-routed pool probes each tenant's client on that client's own context when
   it builds it. A refused tenant is not cached: its next call builds the client, and probes,
   again.
-- **HTTP services.** An `HttpClient` runs on one context per group list. A static service whose
-  requirement permits other groups than the client's gets a client of its own, held to its own
-  list, and the requests under its base URL go through it. A redirect another client follows
-  onto that URL is judged under the service's target, on the context that follows it.
+- **HTTP services.** An `HttpClient` runs on one context, and one client, per group list. Static
+  services whose requirement permits other groups than the client's share a client held to their
+  list, and the requests under their base URLs go through it. A request under a service's base
+  URL that reaches it on another context, as a redirect another client follows, or a request
+  under two services held to different lists, is judged under each service's target on the
+  context that carries it, and refused where a service does not permit that context's list.
+  A service declared after the client opened that needs a client no other service holds is
+  refused while the environment's proxy settings differ from those the client opened with, since
+  a client built then would route differently; close and open the client again.
 
 | Leg | Under strict key exchange |
 |-----|---------------------------|
