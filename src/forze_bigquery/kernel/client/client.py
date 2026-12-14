@@ -14,10 +14,14 @@ from typing import Any, Final, TypeVar, final
 from urllib.parse import urlsplit, urlunsplit
 
 import attrs
-from aiohttp import ClientSession
 from gcloud.aio.bigquery import Job, Table, query_response_to_dict
 from pydantic import BaseModel
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.application.execution import WiringFinding
 from forze.application.execution.resilience.read_retry import retry_read
 from forze.base.exceptions import exc
@@ -25,6 +29,7 @@ from forze.base.primitives import JsonDict
 from forze.base.primitives.owned_temp_path import OwnedTempPath
 from forze.base.validators import require_bool_flags
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import BigQueryClientPort
@@ -41,14 +46,14 @@ T = TypeVar("T")
 
 _MAX_INSERT_ERRORS = 50
 
-_API_ROOT = "https://www.googleapis.com/bigquery/v2"
+_API_ROOT = transport.DEFAULT_API_ROOT
 """The service's own API root, passed explicitly when no emulator is set: left to the
 library, ``BIGQUERY_EMULATOR_HOST`` would be read again for every job and table."""
 
 # ....................... #
 
 
-def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
+def _emulator_is_dev(api_root: str, *, allow_insecure: bool, warn: bool = True) -> bool:
     """Whether the emulator at *api_root* is reached without credentials.
 
     A loopback host always is, and another host only when *allow_insecure* names it an
@@ -83,6 +88,9 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
         return True
 
     if allow_insecure:
+        if not warn:
+            return True
+
         logger.warning(
             "bigquery.insecure_emulator",
             api_root=shown,
@@ -104,6 +112,23 @@ def _emulator_is_dev(api_root: str, *, allow_insecure: bool) -> bool:
         code="bigquery_emulator_cleartext",
         details={"api_root": shown},
     )
+
+
+def emulator_root(*, allow_insecure: bool, warn: bool = True) -> tuple[str | None, bool]:
+    """The API root ``BIGQUERY_EMULATOR_HOST`` names, and whether it is reached as an emulator;
+    ``(None, False)`` where it is not set.
+
+    :param warn: Whether a non-loopback emulator reached through *allow_insecure* is logged.
+    :raises CoreException: ``configuration`` for a plaintext host that is not loopback and not
+        named by *allow_insecure*, or one that does not parse.
+    """
+
+    if not (host := os.environ.get("BIGQUERY_EMULATOR_HOST")):
+        return None, False
+
+    api_root = host.rstrip("/")
+
+    return api_root, _emulator_is_dev(api_root, allow_insecure=allow_insecure, warn=warn)
 
 
 INSECURE_EMULATOR_FINDING: Final = WiringFinding(
@@ -140,6 +165,10 @@ class BigQueryClient(BigQueryClientPort):
     __api_root: str | None = attrs.field(default=None, init=False)
     __api_is_dev: bool = attrs.field(default=False, init=False)
     __session: Any = attrs.field(default=None, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __ca_file: str | None = attrs.field(default=None, init=False)
+    """The policy CA file the open session's context was built with, if any."""
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
 
     # ....................... #
@@ -156,34 +185,55 @@ class BigQueryClient(BigQueryClientPort):
         service_file: str | None = None,
         service_file_owned: bool = False,
         config: BigQueryConfig | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_bigquery:BigQueryClient",
     ) -> None:
         """Configure project, credentials, and shared HTTP session.
 
         ``BIGQUERY_EMULATOR_HOST``, when set, replaces the API root. A loopback host is
         reached as an emulator, without credentials; another host only with
         :attr:`allow_insecure_emulator`. Otherwise an ``https`` host keeps
-        credentials, and a plaintext one is refused.
+        credentials, and a plaintext one is refused. An ``https`` root is verified either way.
 
+        The leg is admitted before the session is built. Where the policy asks for a CA file or a
+        TLS 1.3 floor, an ``https`` leg runs on the policy's context, token requests included.
+
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
         :raises CoreException: ``configuration`` for a plaintext emulator host that is
-            not loopback and not named by :attr:`allow_insecure_emulator`.
+            not loopback and not named by :attr:`allow_insecure_emulator`; or, code
+            ``core.transport.refused``, when the guard refuses the leg.
         """
 
         async with self.__init_lock:
             # Guard on the last-assigned field so a partial failure (e.g. session
             # creation) doesn't make later calls early-return on a broken client.
             if self.__session is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    # A probe under this guard trusts its policy's CA file, not the one the open
+                    # session's context was built with, so it measures that session only where
+                    # the two agree.
+                    anchored = transport_guard.policy.ca_file == self.__ca_file
+                    transport_guard.admit(
+                        attrs.evolve(
+                            self.__leg,
+                            target=transport_target,
+                            accepts_context=self.__leg.accepts_context and anchored,
+                        )
+                    )
+
                 return
 
             cfg = config or BigQueryConfig()
-            api_root: str | None = None
-            api_is_dev = False
-
-            if host := os.environ.get("BIGQUERY_EMULATOR_HOST"):
-                api_root = host.rstrip("/")
-                api_is_dev = _emulator_is_dev(
-                    api_root,
-                    allow_insecure=self.allow_insecure_emulator,
-                )
+            api_root, api_is_dev = emulator_root(allow_insecure=self.allow_insecure_emulator)
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            leg = transport.leg(api_root, target=transport_target, policy=guard.policy)
+            guard.admit(leg)
+            session = transport.session(leg, guard.policy)
+            self.__leg, self.__ca_file = leg, guard.policy.ca_file
 
             self.__project_id = project_id
             self.__config = cfg
@@ -194,7 +244,7 @@ class BigQueryClient(BigQueryClientPort):
 
             self.__api_root = api_root
             self.__api_is_dev = api_is_dev
-            self.__session = ClientSession()
+            self.__session = session
             logger.trace("BigQuery client connected", project_id=project_id)
 
     # ....................... #

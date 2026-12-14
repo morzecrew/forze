@@ -21,6 +21,11 @@ import attrs
 import duckdb
 from pydantic import BaseModel
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.application.integrations.dynamic_read import (
     MULTI_STATEMENT_CODE,
     NAMESPACE_MISSING_CODE,
@@ -30,6 +35,7 @@ from forze.application.integrations.dynamic_read import (
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import JsonDict
 
+from .. import transport
 from .._logger import logger
 from .port import DuckDbDynamicReadClientPort
 from .sql import apply_limit_offset
@@ -434,6 +440,9 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
     __drop_lock: threading.Lock | None = attrs.field(default=None, init=False)
     __retired: bool = attrs.field(default=False, init=False)
+    __legs: tuple[TransportLeg, ...] = attrs.field(default=(), init=False)
+    """The legs admitted when the connection opened; a guard a later call brings judges them
+    again."""
 
     # ....................... #
     # Lifecycle
@@ -451,11 +460,18 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
         secrets: Sequence[str] = (),
         sources: Mapping[str, str] | None = None,
         bootstrap_sql: Sequence[str] = (),
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_duckdb:DuckDbClient",
+        transport_legs: Sequence[TransportLeg] = (),
     ) -> None:
         """Open the connection, load extensions, register secrets and views.
 
-        Idempotent; later calls are no-ops. Concurrent calls serialize on an
+        Idempotent; later calls open nothing. Concurrent calls serialize on an
         internal lock so only one coroutine performs the setup.
+
+        The leg to the extension repository, where extensions are installed, and
+        *transport_legs* are admitted before anything connects. A destination named only in
+        *secrets*, *sources* or *bootstrap_sql* is not judged.
 
         :param database: DuckDB database path, or ``:memory:`` for an ephemeral db.
         :param config: Engine/executor configuration.
@@ -474,11 +490,41 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
         :param sources: Optional ``name -> scan expression`` map registered as
             ``CREATE OR REPLACE VIEW name AS SELECT * FROM <expr>`` (the "view" source style).
         :param bootstrap_sql: Additional raw statements run after the above.
+        :param transport_guard: The guard the legs are admitted with; ``None`` reports and never
+            refuses. On an open client it judges the legs the client opened, and the call raises
+            where it refuses one.
+        :param transport_target: The target the extension repository's leg is judged under, and
+            every leg on an open client.
+        :param transport_legs: The legs the caller read from what it compiled into *secrets* and
+            *sources*: their object stores and HTTP(S) sources.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses a leg.
         """
 
         async with self.__init_lock:
             if self.__conn is not None:
+                # Opened by an earlier call: a guard this one brings judges the open legs too.
+                if transport_guard is not None:
+                    for leg in self.__legs:
+                        transport_guard.admit(attrs.evolve(leg, target=transport_target))
+
                 return
+
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            legs = tuple(transport_legs)
+
+            if install_extensions and extensions:
+                settings = transport.httpfs(connect_config)
+
+                if repository := transport.extension_leg(
+                    connect_config, target=transport_target, settings=settings
+                ):
+                    legs = (repository, *legs)
+
+            for leg in legs:
+                guard.admit(leg)
+
+            self.__legs = legs
 
             cfg = config or DuckDbConfig()
             self.__config = cfg

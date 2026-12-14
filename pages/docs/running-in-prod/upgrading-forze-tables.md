@@ -57,7 +57,7 @@ for each.
 Print the statements into your first forze migration:
 
 ```console
-$ forze schema sql --deps app.wire:postgres > migrations/V1__forze_tables.sql
+$ forze schema sql --deps app.wire:postgres --specs app.wire:specs > migrations/V1__forze_tables.sql
 ```
 
 The file holds each table, then its indexes, each with a one-line comment saying why it
@@ -67,13 +67,20 @@ and [store](../reference/store-schema.md) schema pages.
 
 ## Upgrade forze
 
+Run the diff with `--specs` before you deploy a new release. Startup refuses a document table
+of forze's that lacks a column the release needs, naming the column and the release, so a
+missed migration stops the boot. A table on a per-tenant relation resolver, or behind a
+partitioned introspector, is one startup cannot read: it logs a warning instead, and a
+production posture refuses the boot until an `Exempt` accepts the route. See
+[Schema checks at startup](../integrations/postgres.md#schema-checks-at-startup).
+
 1. Bump forze in your lock file.
 2. Run the diff against a database migrated to your current head, such as staging, and
    write its output into your next migration:
 
     ```console
     $ export FORZE_SCHEMA_DSN='postgresql://forze_schema_reader:…@db/app'
-    $ forze schema diff --deps app.wire:postgres > migrations/V42__forze_upgrade.sql
+    $ forze schema diff --deps app.wire:postgres --specs app.wire:specs > migrations/V42__forze_upgrade.sql
     ```
 
     The DSN is read from `FORZE_SCHEMA_DSN` only. A flag would leave it in your shell
@@ -150,7 +157,7 @@ exits by what it found:
 | `11` | A refusal or warning needs a person, or a relation was skipped. |
 
 ```console
-$ forze schema diff --deps app.wire:postgres --check
+$ forze schema diff --deps app.wire:postgres --specs app.wire:specs --check
 ```
 
 A forze bump with no migration then fails the job with `10`. The other codes (`2`, `75`,

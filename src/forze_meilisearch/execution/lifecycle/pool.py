@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -34,11 +35,20 @@ class MeilisearchStartupHook(LifecycleHook):
     )
     config: MeilisearchConfig = attrs.field(factory=MeilisearchConfig, repr=False)
 
+    step_id: str = "meilisearch_lifecycle"
+    """The step's id; the leg is judged under ``forze_meilisearch:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         client = cast(MeilisearchClient, ctx.deps.provide(MeilisearchClientDepKey))
-        await client.initialize(self.url, self.api_key, config=self.config)
+        await client.initialize(
+            self.url,
+            self.api_key,
+            config=self.config,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_meilisearch:{self.step_id}",
+        )
 
 
 # ....................... #
@@ -71,6 +81,7 @@ def meilisearch_lifecycle_step(
             url=url,
             api_key=api_key,  # type: ignore[arg-type]
             config=config or MeilisearchConfig(),
+            step_id=name,
         ),
         shutdown=MeilisearchShutdownHook(),
     )

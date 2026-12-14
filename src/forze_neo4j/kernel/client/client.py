@@ -16,9 +16,15 @@ import attrs
 from neo4j import AsyncDriver, AsyncGraphDatabase, AsyncSession, AsyncTransaction
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import Neo4jClientPort
@@ -83,6 +89,10 @@ class Neo4jClient(Neo4jClientPort):
         repr=False,
     )
     _init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+    _leg: TransportLeg | None = attrs.field(default=None, init=False, repr=False)
+    """The leg admitted when the driver opened; a guard a later call brings judges it again."""
+    _ca_file: str | None = attrs.field(default=None, init=False, repr=False)
+    """The policy CA file the open driver's context was built with, if any."""
 
     # ....................... #
 
@@ -101,22 +111,57 @@ class Neo4jClient(Neo4jClientPort):
         *,
         auth: tuple[str, str] | None = None,
         config: Neo4jConfig = Neo4jConfig(),
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_neo4j:Neo4jClient",
     ) -> None:
         """Create the driver. Idempotent — a second call is a no-op. Concurrent
         calls serialize on an internal lock so only one coroutine performs the
         setup.
+
+        The leg is admitted before the driver is created. Where the policy asks for a CA file or
+        a TLS 1.3 floor and the URI's scheme verifies, the driver runs on the policy's context.
+
+        :param uri: A ``bolt``, ``neo4j`` or ``http`` URI, with or without ``+s`` / ``+ssc``.
+        :param auth: Optional ``(user, password)`` basic auth.
+        :param config: Driver pool and timeout configuration.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
         """
 
         async with self._init_lock:
             if self._driver is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self._leg is not None:
+                    # A probe under this guard trusts its policy's CA file, not the one the open
+                    # driver's context was built with, so it measures that driver only where the
+                    # two agree.
+                    anchored = transport_guard.policy.ca_file == self._ca_file
+                    transport_guard.admit(
+                        attrs.evolve(
+                            self._leg,
+                            target=transport_target,
+                            accepts_context=self._leg.accepts_context and anchored,
+                        )
+                    )
+
                 return
 
             resolved = uri.get_secret_value() if isinstance(uri, SecretStr) else uri
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            leg = transport.leg(resolved, target=transport_target, policy=guard.policy)
+            guard.admit(leg)
+            self._leg, self._ca_file = leg, guard.policy.ca_file
+            connect_uri, tls_options = transport.connect(resolved, guard.policy)
 
             self._config = config
             self._driver = AsyncGraphDatabase.driver(  # pyright: ignore[reportUnknownMemberType]
-                resolved,
+                connect_uri,
                 auth=auth,
+                **tls_options,
                 max_connection_pool_size=config.max_connection_pool_size,
                 connection_acquisition_timeout=config.connection_acquisition_timeout.total_seconds(),
                 connection_timeout=config.connection_timeout.total_seconds(),

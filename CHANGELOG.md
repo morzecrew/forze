@@ -65,6 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **GCS and the Socket.IO Redis backplane meet the transport floor.** A GCS client runs on an HTTP session built on the policy's context where the policy asks for one. The backplane is judged each time it connects; the realtime gateway step binds the runtime's guard, so a refused backplane stops the boot.
 
+- **Meilisearch, ClickHouse, Neo4j, BigQuery and Firestore legs meet the transport floor.** Clients and tenant clients are judged before they connect. A policy `ca_file` or TLS 1.3 floor builds the context Meilisearch, a verifying Neo4j URI and BigQuery run on; ClickHouse takes only the `ca_file`, Firestore neither.
+
+- **DuckDB legs meet the transport floor.** Clients judge their extension repository, object stores and `http(s)` sources; tenant clients their catalog, IdP, vended store and DuckLake metadata. `duckdb_lifecycle_step(install_extensions=False)` skips the plaintext default repository; routed clients gain `transport_legs`.
+
+- **Temporal, Inngest and sandbox container legs meet the transport floor.** Temporal clients are judged from `tls`; Inngest's two APIs at startup (`InngestClient.initialize`) or before a first send; each container run's daemon from `docker_host`. None takes a policy context, so a TLS 1.3 floor is a finding.
+
+- **OTLP exporters meet the transport floor.** The runtime judges each exporter `bootstrap_telemetry` installed, from `OTEL_EXPORTER_OTLP_*`, when it is built, under `forze:OTLPSpanExporter` and `forze:OTLPMetricExporter`; `otlp_endpoints()` reports where they send.
+
 - **`InboundTransportGuard` refuses plaintext requests and caps credential headers.** For FastAPI, Socket.IO and MCP apps; `Direct()` or `Gateway(trusted=...)` says where TLS ends. Plaintext follows the transport floor via `ctx_dep`; a credential header over `max_credential_bytes` (12,288) gets 431.
 
 - **Each transport leg reports its key-exchange group, in report mode.** With a posture and `CryptoDepsModule(required_crypto=...)`, the runtime records one `transport` record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new `HttpClient` connection reports its group. Other legs read `unknown`. Nothing is refused.
@@ -92,6 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A unique index over part of a declared unique key is reported, on framework tables too.** `forze schema diff` refuses it with its drop commented and exits 11, and startup validation warns, naming the index and the key: it refuses rows the key allows.
 
 - **Two authn modules can share one source limit.** Pass the same `ConfigurableSourceLimit` as `source_limit` to each `AuthnDepsModule`: both modules' routes and the application's own checks then count one budget per source. Two modules that each build their own from a `SourceLimitConfig` still conflict.
+
+- **`FrameworkSpecSource` lets a deps module, or a provider it registers, name the framework specs it resolves.** The deps registry collects them as `FrozenDepsRegistry.framework_specs`, for startup validation only.
 
 - **`FASTAPI_LOGGER_NAMES` lists every `fastapi.*` logger `forze_fastapi` logs under.** Pass it to `bootstrap_logging(logger_names=...)` so those streams get forze's rendering and scrubbing without copying the names by hand.
 
@@ -142,7 +152,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`PostgresClient.carry_local_settings` sets each value once per transaction:** carrying a value it already set there sends no `set_config`. A value carried inside a savepoint is set again after the savepoint ends.
 
-- **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory, with `forze_identity.spec_contributions()` for identity routes (`second_factors=True` or `webauthn=True` for second-factor or passkey ones).
+- **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory.
+
+- **Postgres checks forze's identity and audit tables at startup with no spec registry:** their deps modules name them, and `PostgresLifecycleModule(documents=, specs=)` need not catalogue them. **Breaking:** a boot over a drifted framework table refuses; run `forze schema diff --specs` before upgrading.
+
+- **Both `LifecycleContributor` methods take a third parameter, `framework`:** the framework specs the deps registry collected. **Breaking:** add it to every implementer.
+
+- **`PostgresDepsModule` passed as the `Deps` it builds runs the same startup checks as the module:** the framework-table check, the unchecked-route findings and the `postgres_schema_spec_uncatalogued` refusal. **Breaking:** under a production posture such a boot refuses each document route no step validates.
 
 - **An enforcing transport policy beside an enforcing `transport` crypto requirement now runs strict key exchange in production.** **Breaking:** such a runtime refuses to start without Python 3.15 and OpenSSL 3.5, and refuses unheld legs; run the crypto policy as `.reporting()` to keep report mode.
 
@@ -157,6 +173,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A crypto policy whose `read` set leaves out a keyring's own suites is deprecated.** A keyring or `EnvelopeCipher` still opens them and logs a warning naming them; a later release refuses it at wiring. List them in the policy's `read` suites.
 
 ### Fixed
+
+- **A container sandbox run whose deadline had already passed closes its daemon client.** It returns `killed_cancel` as before, without leaving the client open.
 
 - **A deps module passed to the registry twice adds its startup steps and expected checks once.** Before, its steps were refused as not unique.
 

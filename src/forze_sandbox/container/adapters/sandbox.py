@@ -41,6 +41,7 @@ from forze.application.contracts.sandbox import (
     validate_stream_supported,
 )
 from forze.application.contracts.storage import StorageSpec, UploadedObject
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.integrations.sandbox import (
     budget_seconds,
     mask_secrets,
@@ -176,7 +177,9 @@ class ContainerSandbox:
         )
 
         engine = ContainerEngine(
-            self.config.docker_host, timeout=self.config.connect_timeout.total_seconds()
+            self.config.docker_host,
+            timeout=self.config.connect_timeout.total_seconds(),
+            transport_guard=transport_guard_of(self.ctx.deps),
         )
         container: str | None = None
 
@@ -187,7 +190,10 @@ class ContainerSandbox:
             # Nothing has been created yet, so there is nothing to kill: the run is over
             # before it began. Reported the way the process tier reports it, because one
             # plane telling two stories about a spent deadline is the divergence a caller
-            # cannot see coming.
+            # cannot see coming. A plain await, not `_finish`: no connection is open, and a
+            # cancellation landing here must reach the caller instead of being absorbed.
+            await engine.aclose()
+
             yield SandboxEvent(
                 kind="result",
                 result=SandboxResult(

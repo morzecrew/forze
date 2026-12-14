@@ -17,11 +17,17 @@ from google.cloud.firestore_v1 import (
 )
 from google.cloud.firestore_v1.base_query import BaseFilter
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.validators import require_bool_flags
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import FirestoreClientPort
@@ -210,6 +216,8 @@ class FirestoreClient(FirestoreClientPort):
     compose service."""
 
     __client: AsyncClient | None = attrs.field(default=None, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
     __project_id: str | None = attrs.field(default=None, init=False)
     __database_id: str | None = attrs.field(default=None, init=False)
 
@@ -249,6 +257,8 @@ class FirestoreClient(FirestoreClientPort):
         project_id: str,
         database: str = "(default)",
         lazy_transaction: bool = True,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_firestore:FirestoreClient",
     ) -> None:
         """Initialize the client.
 
@@ -256,17 +266,32 @@ class FirestoreClient(FirestoreClientPort):
         operation inside a transaction scope; set ``False`` to begin eagerly at
         scope entry.
 
+        The leg is admitted before the SDK client is built.
+
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
         :raises CoreException: ``configuration`` when ``FIRESTORE_EMULATOR_HOST`` names
-            a host that is not loopback and :attr:`allow_insecure_emulator` is unset.
+            a host that is not loopback and :attr:`allow_insecure_emulator` is unset; or,
+            code ``core.transport.refused``, when the guard refuses the leg.
         """
 
         async with self.__init_lock:
             if self.__client is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+
                 return
 
             # Read by the SDK too, as it builds the client below.
             if (host := os.environ.get("FIRESTORE_EMULATOR_HOST")) is not None:
                 _check_emulator_host(host, allow_insecure=self.allow_insecure_emulator)
+
+            leg = transport.leg(host, target=transport_target)
+            (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(leg)
+            self.__leg = leg
 
             self.__project_id = project_id
             self.__database_id = database

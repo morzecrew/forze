@@ -6,6 +6,7 @@ import attrs
 
 from forze.application.contracts.deps import DepKey
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
+from forze.application.contracts.transport import transport_guard_of
 from forze.application.execution import ExecutionContext
 from forze.application.execution.lifecycle.builtin import (
     ClientShutdownHook,
@@ -25,11 +26,18 @@ class ClickHouseStartupHook(LifecycleHook):
     connection: ClickHouseConfig
     """Connection settings passed to :meth:`ClickHouseClient.initialize`."""
 
+    step_id: str = "clickhouse_lifecycle"
+    """The step's id; the leg is judged under ``forze_clickhouse:<step_id>``."""
+
     # ....................... #
 
     async def __call__(self, ctx: ExecutionContext) -> None:
         ch_client = cast(ClickHouseClient, ctx.deps.provide(ClickHouseClientDepKey))
-        await ch_client.initialize(self.connection)
+        await ch_client.initialize(
+            self.connection,
+            transport_guard=transport_guard_of(ctx.deps),
+            transport_target=f"forze_clickhouse:{self.step_id}",
+        )
 
 
 # ....................... #
@@ -55,6 +63,6 @@ def clickhouse_lifecycle_step(
 
     return LifecycleStep(
         id=name,
-        startup=ClickHouseStartupHook(connection=connection),
+        startup=ClickHouseStartupHook(connection=connection, step_id=name),
         shutdown=ClickHouseShutdownHook(),
     )

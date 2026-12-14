@@ -476,6 +476,7 @@ Operating it, beyond the Iceberg list:
 
 ## Notes
 
+- **Transport floor.** Each client is judged before it connects: the extension repository it installs from, its typed object stores and HTTP(S) sources, and a tenant's catalog, IdP, store and DuckLake metadata database; [DuckDB](../running-in-prod/transport-security.md#duckdb) lists what passes and what is not judged.
 - **Query-only.** Writing/maintaining tables (Iceberg/Delta compaction, ingest)
   is an ETL/ops concern, not a domain port — keep it out of the adapter.
 - **Source styles compose.** Register named views (`sources=`) and reference them

@@ -75,6 +75,7 @@ async def test_routed_inngest_eviction() -> None:
         inst.send = AsyncMock(return_value=["evt-1"])
         inst.native = MagicMock()
         inst.close = AsyncMock()
+        inst.initialize = AsyncMock()
         instances.append(inst)
         return inst
 

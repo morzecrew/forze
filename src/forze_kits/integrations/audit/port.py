@@ -7,9 +7,11 @@ import attrs
 from forze.application.contracts.audit import AuditDepKey, AuditEntry, AuditPort
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.contracts.document import DocumentCommandDepKey, DocumentCommandPort
+from forze.application.contracts.inventory import SpecRegistry
 from forze.application.execution import ExecutionContext
 from forze.base.primitives import StrKey
 
+from .inventory import audit_spec_contributions
 from .record import AuditCreate, AuditDocumentSpec, audit_record_spec
 
 # ----------------------- #
@@ -81,6 +83,12 @@ class AuditDepsModule(DepsModule):
 
     def __call__(self) -> Deps:
         return Deps.plain({AuditDepKey: self._port})
+
+    def framework_specs(self) -> SpecRegistry:
+        """The audit collection, catalogued as :func:`~.inventory.audit_spec_contributions`
+        catalogues it, for startup validation."""
+
+        return audit_spec_contributions(self.spec)
 
     def _port(self, ctx: ExecutionContext) -> AuditPort:
         # The row is the framework's record of an operation, not the operation's effect, so it

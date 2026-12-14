@@ -16,6 +16,7 @@ from forze.application.contracts.authz import (
 )
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.contracts.document import DocumentCommandHookDepKey
+from forze.application.contracts.inventory import SpecRegistry
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey
 from forze_identity._routes import normalize_route_set as _normalize_route_set
@@ -146,6 +147,17 @@ class AuthzDepsModule(DepsModule):
             )
 
         return merged
+
+    # ....................... #
+
+    def framework_specs(self) -> SpecRegistry:
+        """The authz plane's documents, catalogued as
+        :func:`~forze_identity.spec_contributions` catalogues them, for startup validation."""
+
+        # The inventory imports every plane package, and each imports this module.
+        from forze_identity.inventory import spec_contributions
+
+        return spec_contributions(planes=["authz"])
 
     # ....................... #
 

@@ -85,10 +85,12 @@ from pydantic import BaseModel, SecretStr
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import TransportLeg
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import JsonDict
 from forze.base.primitives.fingerprint import build_routing_fingerprint
 
+from .. import transport
 from .._logger import logger
 from ..credentials import S3Credentials, S3SecretPayload
 from .client import DuckDbClient
@@ -953,6 +955,32 @@ class RoutedDuckDbClient(
             catalog.oauth2_server_uri,
             catalog.oauth2_scope,
             catalog.storage_prefix,
+        )
+
+    def transport_legs(self, tenant_id: UUID, creds: BaseModel) -> tuple[TransportLeg, ...]:
+        """The legs the tenant's instance opens, from its catalog: for Iceberg, the catalog, the
+        IdP and the store the catalog vends credentials for, which is undetermined; for DuckLake,
+        the metadata database and an ``s3://`` data path's store.
+        """
+
+        catalog = self.catalog_for_tenant(tenant_id)
+        target = self.leg_target
+        settings = transport.httpfs(_connect_config(self.extension_directory))
+
+        if isinstance(catalog, DuckLakeTenantCatalog):
+            legs = [transport.metadata_leg(catalog.host, catalog.port, target=target)]
+
+            if isinstance(creds, DuckLakeCatalogCredentials) and creds.store is not None:
+                legs.append(transport.store_leg(creds.store, target=target, settings=settings))
+
+            return tuple(legs)
+
+        return (
+            transport.http_leg(catalog.uri, target=target, kind="catalog", settings=settings),
+            transport.http_leg(
+                catalog.oauth2_server_uri, target=target, kind="identity", settings=settings
+            ),
+            transport.vended_store_leg(target=target),
         )
 
     # ....................... #

@@ -1,6 +1,7 @@
 """Dependency keys for Postgres-related services."""
 
 from forze.application.contracts.deps import DepKey
+from forze.application.execution.posture import LifecycleContributor
 
 from ...kernel.catalog.introspect import PostgresIntrospector
 from ...kernel.client import PostgresClientPort
@@ -17,3 +18,7 @@ PostgresIntrospectorDepKey: DepKey[PostgresIntrospector] = DepKey("postgres_intr
 PostgresSessionSettingsDepKey: DepKey[PostgresSessionSettings] = DepKey("postgres_session_settings")
 """Key holding a deps module's session settings for routes with row-level security, when it
 declares any."""
+
+PostgresStartupChecksDepKey: DepKey[LifecycleContributor] = DepKey("postgres_startup_checks")
+"""Key under which :class:`~forze_postgres.PostgresDepsModule` registers itself, so the startup
+steps and checks it contributes travel with the ``Deps`` it builds."""

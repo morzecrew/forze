@@ -1,5 +1,6 @@
 """Firestore client that resolves project/database per tenant via :class:`~forze.application.contracts.secrets.SecretsPort`."""
 
+import os
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import (
@@ -18,12 +19,14 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import TransportLeg
 from forze.application.execution import WiringFinding
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 from forze.base.primitives.fingerprint import stable_fingerprint
 from forze.base.validators import require_bool_flags
 
+from .. import transport
 from .client import INSECURE_EMULATOR_FINDING, FirestoreClient
 from .port import FirestoreClientPort
 from .routing_credentials import FirestoreRoutingCredentials
@@ -78,6 +81,9 @@ class RoutedFirestoreClient(
 
         return stable_fingerprint(c.project_id, c.database)
 
+    def transport_leg(self, creds: BaseModel) -> TransportLeg:
+        return transport.leg(os.environ.get("FIRESTORE_EMULATOR_HOST"), target=self.leg_target)
+
     # ....................... #
 
     async def initialize_client(
@@ -90,6 +96,8 @@ class RoutedFirestoreClient(
         await client.initialize(
             project_id=creds.project_id,
             database=creds.database,
+            transport_guard=self.transport_guard,
+            transport_target=self.leg_target,
         )
 
         return client

@@ -9,7 +9,7 @@ from uuid import UUID
 import pytest
 
 from forze.application.contracts.secrets import SecretRef
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, exc
 from forze_bigquery.kernel.client import BigQueryClient, RoutedBigQueryClient
 from forze_bigquery.kernel.client.routing_credentials import (
     credential_file_for_init as _credential_file_for_init,
@@ -138,7 +138,7 @@ async def test_routed_bigquery_inline_json_temp_file_removed_on_eviction() -> No
             side_effect=BigQueryClient,
         ),
         patch(
-            "forze_bigquery.kernel.client.client.ClientSession",
+            "forze_bigquery.kernel.transport.session",
             return_value=mock_session,
         ),
         patch.object(
@@ -187,14 +187,43 @@ async def test_routed_bigquery_removes_the_inline_key_file_when_a_tenant_client_
             "forze_bigquery.kernel.client.routed_client.credential_file_for_init",
             side_effect=_track_credential_file,
         ),
-        patch.dict(os.environ, {"BIGQUERY_EMULATOR_HOST": "http://bq-emulator:9050"}),
+        patch(
+            "forze_bigquery.kernel.transport.session",
+            side_effect=exc.configuration("session refused", code="session_refused"),
+        ),
+        pytest.raises(CoreException) as caught,
     ):
-        with pytest.raises(CoreException) as caught:
-            await routed.health()
+        await routed.health()
 
-    assert caught.value.code == "bigquery_emulator_cleartext"
+    assert caught.value.code == "session_refused"
     assert temp_paths
     assert not Path(temp_paths[0]).exists()
+
+    await routed.close()
+
+
+@pytest.mark.asyncio
+async def test_routed_bigquery_refuses_a_cleartext_emulator_before_writing_the_key_file() -> None:
+    secrets = _MemSecrets({_T1: {"project_id": "p1", "service_account_json": _SA_JSON}})
+    written = MagicMock(side_effect=_credential_file_for_init)
+    routed = RoutedBigQueryClient(
+        secrets=secrets,
+        secret_ref_for_tenant=_ref,
+        tenant_provider=lambda: _T1,
+        max_cached_tenants=1,
+    )
+    await routed.startup()
+
+    with (
+        patch("forze_bigquery.kernel.client.routed_client.credential_file_for_init", written),
+        patch.dict(os.environ, {"BIGQUERY_EMULATOR_HOST": "http://bq-emulator:9050"}),
+        pytest.raises(CoreException) as caught,
+    ):
+        await routed.health()
+
+    # The tenant's leg is read before its client is built, and the emulator check refuses it.
+    assert caught.value.code == "bigquery_emulator_cleartext"
+    written.assert_not_called()
 
     await routed.close()
 
@@ -227,7 +256,7 @@ async def test_routed_bigquery_external_service_file_not_deleted(
             side_effect=BigQueryClient,
         ),
         patch(
-            "forze_bigquery.kernel.client.client.ClientSession",
+            "forze_bigquery.kernel.transport.session",
             return_value=mock_session,
         ),
         patch.object(

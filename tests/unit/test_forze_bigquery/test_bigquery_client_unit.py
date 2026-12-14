@@ -34,7 +34,7 @@ async def test_close_unlinks_owned_service_file() -> None:
     mock_session.close = AsyncMock()
 
     with patch(
-        "forze_bigquery.kernel.client.client.ClientSession",
+        "forze_bigquery.kernel.transport.session",
         return_value=mock_session,
     ):
         await client.initialize(

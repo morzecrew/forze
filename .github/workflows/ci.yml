@@ -276,7 +276,10 @@ jobs:
   # The jobs above run on the Python `.python-version` names. This one checks the rest of
   # the supported range: everything installs (on 3.15 a few dependencies still build from
   # source), mypy type-checks against that version's standard library, and the unit suite
-  # passes. No containers and no coverage, so it stays one runner per version.
+  # passes. No containers, so it stays one runner per version.
+  #
+  # The 3.15 leg also collects coverage: code that runs only on 3.15, such as strict key
+  # exchange, runs nowhere else, and the coverage job combines it with the shards' data.
   #
   # One more leg tests the declared cryptography floor: the lock with every extra, with only
   # cryptography replaced by the lowest release `pyproject.toml` admits. Every other leg runs
@@ -335,13 +338,29 @@ jobs:
       - name: Type-check
         run: uv run --no-sync mypy src
 
+      # The default sysmon core here, not the shards' ctrace: coverage ships no C tracer for
+      # 3.15, and no unit test runs Temporal's workflow sandbox, the reason the shards avoid it.
       - name: Run unit tests
+        env:
+          PYTEST_ADDOPTS: ${{ matrix.python == '3.15' && '--cov=src --cov-report= --cov-fail-under=0' || '' }}
+          COVERAGE_FILE: .coverage.py${{ matrix.python }}
         run: uv run --no-sync pytest -m "not perf and not fuzz and not lake_slow" tests/unit
 
-  # Combine per-shard coverage into one report, enforce the threshold, upload.
+      - name: Upload coverage data
+        if: ${{ !cancelled() && matrix.python == '3.15' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-data-py${{ matrix.python }}
+          path: .coverage.py${{ matrix.python }}
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # Combine per-shard coverage, and the 3.15 leg's, into one report, enforce the threshold,
+  # upload.
   coverage:
     name: Coverage gate
-    needs: [changes, quality, test]
+    needs: [changes, quality, test, python-compat]
     if: |
       !cancelled() &&
       (needs.changes.outputs.force_full == 'true' || needs.changes.outputs.code == 'true') &&
