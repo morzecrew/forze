@@ -119,29 +119,62 @@ def probe_handshake(
     return _unsettled()
 
 
+_IN_FLIGHT: Final[dict[Origin, threading.Thread]] = {}
+"""The strict probe running to each origin, which a later admission there waits on."""
+
+_IN_FLIGHT_LOCK: Final = threading.Lock()
+
+
 def _probe_within(
     host: str, port: int, context: ssl.SSLContext, timeout: float, *, enforced: bool
 ) -> KexObservation:
     """:func:`probe_handshake` in a thread of its own, waited for no longer than *timeout*, so a
-    slow name lookup is held to it too. A probe past it is left to its daemon thread."""
+    slow name lookup is held to it too. A probe past it is left to its daemon thread.
 
+    One runs to an origin at a time: while one is in flight, a later call waits on it within its
+    own *timeout*, and then probes, or is left unsettled as a timeout is.
+    """
+
+    origin: Origin = (host, port)
+    deadline = monotonic() + timeout
     result: list[KexObservation] = []
+
+    def run() -> None:
+        try:
+            result.append(probe_handshake(host, port, context, timeout, enforced=enforced))
+
+        finally:
+            with _IN_FLIGHT_LOCK:
+                if _IN_FLIGHT.get(origin) is threading.current_thread():
+                    del _IN_FLIGHT[origin]
+
     thread = threading.Thread(
         target=contextvars.copy_context().run,
-        args=(
-            lambda: result.append(probe_handshake(host, port, context, timeout, enforced=enforced)),
-        ),
+        args=(run,),
         name=f"transport-probe:{host}",
         daemon=True,
     )
 
-    try:
-        thread.start()
+    while True:
+        with _IN_FLIGHT_LOCK:
+            running = _IN_FLIGHT.get(origin)
 
-    except RuntimeError:
-        return _unsettled()
+            if running is None:
+                try:
+                    thread.start()
 
-    thread.join(timeout)
+                except RuntimeError:
+                    return _unsettled()
+
+                _IN_FLIGHT[origin] = thread
+                break
+
+        running.join(max(deadline - monotonic(), 0))
+
+        if running.is_alive():
+            return _unsettled()
+
+    thread.join(max(deadline - monotonic(), 0))
 
     return result[0] if result else _unsettled()
 

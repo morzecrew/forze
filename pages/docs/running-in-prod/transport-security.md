@@ -496,7 +496,10 @@ posture = ProductionPosture(
   admits the leg. Anything else, a classical or TLS 1.2 peer, a certificate that does not verify,
   a timeout, is refused with code `core.transport.refused` and the rule
   `key exchange requirement unmet`, naming the target and never a host. A later client on the
-  same context is admitted on that handshake while its record is fresh.
+  same context is admitted on that handshake while its record is fresh. A probe past the bound
+  runs on in the background until its handshake ends, and only one runs to a host and port at a
+  time: a later admission there waits on it within its own bound, and is refused as a timeout is
+  if it is still running.
 - **Renewal.** A deployment's strict leg is probed again, on its own context, once its
   observation is half the TTL old, so its record does not lapse while the process runs. A
   frozen serverless host can wake to a lapsed record: the next client it builds on that leg

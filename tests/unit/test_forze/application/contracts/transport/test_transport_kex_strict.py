@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import socket
 import ssl
+import threading
 import time
 from collections.abc import Iterator
 from datetime import timedelta
@@ -645,6 +646,45 @@ class TestTheBound:
                 guard.admit(leg, context=context)
 
             assert time.monotonic() - started < 2
+
+    def test_admissions_to_an_origin_whose_lookup_stalls_leave_one_probe_running(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        guard, _ = _strict(ca_file=pki.ca_file, probe_timeout=0.3)
+        lookup = socket.getaddrinfo
+        stalled = threading.Event()
+
+        def stall(*args: Any, **kwargs: Any) -> Any:
+            stalled.wait(10)
+            return lookup(*args, **kwargs)
+
+        def running() -> int:
+            return sum(each.name.startswith("transport-probe:") for each in threading.enumerate())
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(peer.port)
+            context = guard.policy_for(leg.target).client_context()
+            before = running()
+            monkeypatch.setattr(socket, "getaddrinfo", stall)
+
+            try:
+                for _ in range(4):
+                    started = time.monotonic()
+
+                    # Each waits on the probe in flight within its own bound, and is refused
+                    # as a timeout is.
+                    with pytest.raises(CoreException) as caught:
+                        guard.admit(leg, context=context)
+
+                    _refused(caught, leg.target)
+                    assert time.monotonic() - started < 1
+
+                assert running() - before == 1
+
+            finally:
+                stalled.set()
+
+        assert peer.received == b""
 
 
 @needs_groups
