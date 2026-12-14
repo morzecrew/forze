@@ -322,3 +322,25 @@ entries:
     - **RFC 0099 rows 1 and 2, honored.** The record's shape is P1's: no tenant id, host or key id. A tenant's source key and the identity plane's context map stay in memory.
 
     **Rows followed as written:** row 3 (capability by operation); row 6 (TLS 1.3, no saved session); row 9 (closed group table); row 16 (one refusal path, the guard's gate); row 18 (a proxied leg refused unless exempt); RFC 0111 rows 6 and 9 (nothing connects before `admit`; a refusal names target and rules only, and a tenant's is not cached).
+- n: 22
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-14T01:49:17Z"
+  attempt: 1
+  claim: |-
+    Under rows 18 and 22 (ASSUMED) and RFC 0111 §5.4 (the route never changes), a service held to a group list of its own and declared after the HttpClient opened got an httpx client built then, which read the proxy environment of that moment, while its leg was admitted on the proxy schemes the HttpClient kept at open; a changed environment could route it through a proxy its admitted leg did not record. Built: admit_service refuses with a configuration error, before admitting, where it would build a new service client and env_proxied_schemes() differs from what the HttpClient kept; a service joining an open service client, and every client built as the HttpClient opens, are unaffected (src/forze_http/kernel/client/client.py admit_service).
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:825
+  action: decided
+  proposal: |-
+    ASSUMED: An HttpClient builds a service's own client after it opened only under the proxy environment it opened with: where the environment's proxy schemes differ from those it kept, admit_service refuses with a configuration error, before admitting, rather than build a client that routes differently from its admitted leg.
+  options:
+  - |-
+    refuse a later service client while the proxy environment differs from the one the HttpClient opened with: one check, and the open client's routes never move
+  - |-
+    give each service client the proxy facts it reads as it is built, and judge its legs and redirects on them: the leg stays honest, but every leg lookup must know which client carries it
+  - |-
+    build later service clients from a snapshot of the proxy environment taken at open: routes match exactly, but rebuilding httpx's proxy mounts needs its private helpers
+  lean: |-
+    refuse a later service client while the proxy environment differs from the one the HttpClient opened with: one check, and the open client's routes never move
