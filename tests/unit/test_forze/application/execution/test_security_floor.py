@@ -27,6 +27,7 @@ from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyRef,
     KeyringDepKey,
+    RecoveryGrant,
     SecurityFloorDepKey,
     SecurityFloorState,
     StaticKeyDirectory,
@@ -59,7 +60,7 @@ from forze.application.execution.crypto.floor import (
     read_named_floor,
 )
 from forze.application.integrations.crypto import Keyring
-from forze.base.crypto import unpack_envelope
+from forze.base.crypto import parse_frame, unpack_envelope
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
 from forze.testing.context import context_from_deps
@@ -681,6 +682,55 @@ class TestTheGate:
 
         assert _code(caught) == "core.crypto.policy_denied"
 
+    @pytest.mark.parametrize("path", ["encrypt_stream", "decrypt_stream", "open_frame"])
+    async def test_a_grant_that_ends_mid_stream_stops_it_at_the_next_chunk(
+        self, path: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = utcnow()
+        grant = RecoveryGrant(
+            admit_epoch=2,
+            expires_at=now + timedelta(hours=1),
+            granted_at=now,
+            granted_by=_OPERATOR,
+            reason="restore",
+        )
+        floor = SecurityFloorState(policy_epoch=2)  # no refresh: only an operation sees the end
+        floor.apply(floor_record(3, grants=(grant,)), now=now)
+        ring = Keyring(
+            kms=MockKeyManagement(),
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            floor=floor,
+        )
+        pieces = [
+            p
+            async for p in ring.encrypt_stream(_chunks(b"a", b"b", b"c"), tenant=None, chunk_size=1)
+        ]
+        header, frames = pieces[0], [parse_frame(p, 0)[0] for p in pieces[1:]]
+
+        if path == "open_frame":
+            opener = await ring.open_chunked_stream(header)
+            opener.open_frame(0, frames[0])
+            advance_floor_clock(monkeypatch, timedelta(hours=2))
+
+            with pytest.raises(CoreException) as caught:
+                opener.open_frame(1, frames[1])
+
+        else:
+            stream = (
+                ring.encrypt_stream(_chunks(b"a", b"b", b"c"), tenant=None, chunk_size=1)
+                if path == "encrypt_stream"
+                else ring.decrypt_stream(_chunks(*pieces))
+            )
+            await anext(stream)
+            await anext(stream)
+            advance_floor_clock(monkeypatch, timedelta(hours=2))
+
+            with pytest.raises(CoreException) as caught:
+                await anext(stream)
+
+        assert _code(caught) == "core.crypto.key_revoked"
+
 
 class _GatedKms:
     """The mock KMS, holding each call until :attr:`release` is set."""
@@ -714,8 +764,9 @@ async def _raise_elsewhere(
         )
 
 
-async def _chunks(data: bytes) -> AsyncIterator[bytes]:
-    yield data
+async def _chunks(*parts: bytes) -> AsyncIterator[bytes]:
+    for part in parts:
+        yield part
 
 
 async def _drain(stream: AsyncIterator[bytes]) -> None:

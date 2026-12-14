@@ -492,7 +492,8 @@ class _ChunkedStreamOpener:
     """Length of the header."""
 
     _ring: "Keyring" = attrs.field(repr=False, alias="ring")
-    """The keyring that opened the stream; only its revocation fence is read."""
+    """The keyring that opened the stream; its revocation fence and its floor's grant expiry
+    are read."""
 
     _fence: int = attrs.field(alias="fence")
     """The keyring's revocation fence when the stream was opened."""
@@ -500,7 +501,9 @@ class _ChunkedStreamOpener:
     # ....................... #
 
     def open_frame(self, index: int, frame: ChunkFrame) -> bytes:
-        self._ring._check_fence(self._fence)
+        """Open the frame at *index*; on the event loop, where a grant's end may revoke."""
+
+        self._ring._check_chunk(self._fence)
 
         return open_chunk(
             self.aead,
@@ -827,6 +830,19 @@ class Keyring:
 
         if floor is not None and floor.restricting:
             floor.admit_label(operation, alg, chunked=chunked, expire=expire)
+
+    # ....................... #
+
+    def _check_chunk(self, fence: int) -> None:
+        """:meth:`_check_fence` before a stream's next chunk, on the event loop: a recovery
+        grant that ended since the stream began is dropped first, revoking as a raise does."""
+
+        floor = self._floor
+
+        if floor is not None and floor.restricting:
+            floor.drop_expired()
+
+        self._check_fence(fence)
 
     # ....................... #
 
@@ -1233,7 +1249,7 @@ class Keyring:
         index = 0
 
         async for chunk, is_final in _rechunk(plaintext, chunk_size):
-            self._check_fence(fence)
+            self._check_chunk(fence)
 
             if max_chunks is not None and index >= max_chunks:
                 raise _stream_over_budget(max_chunks)
@@ -1307,7 +1323,7 @@ class Keyring:
                         code="core.crypto.chunked_trailing_data",
                     )
 
-                self._check_fence(fence)
+                self._check_chunk(fence)
 
                 yield open_chunk(
                     aead,  # type: ignore[arg-type]  # set once the header is parsed

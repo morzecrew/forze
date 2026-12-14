@@ -502,10 +502,8 @@ class SecurityFloorState:
         next operation on the loop drops the grant.
         """
 
-        deadline = self._deadline
-
-        if expire and deadline is not None and monotonic() >= deadline:
-            self._expire()
+        if expire:
+            self.drop_expired()
 
         if self.below:
             raise policy_below_floor(self.policy_epoch, self.epoch)
@@ -534,13 +532,24 @@ class SecurityFloorState:
     async def health(self) -> tuple[str, bool]:
         """A readiness check: not ready while the policy is below the floor with no grant."""
 
-        if self._deadline is not None and monotonic() >= self._deadline:
-            self._expire()
+        self.drop_expired()
 
         if self.below:
             return "crypto policy below the security floor", False
 
         return "ok", True
+
+    # ....................... #
+
+    def drop_expired(self) -> None:
+        """Drop a grant whose expiry has passed and judge the floor again, which may revoke the
+        attached keyrings: on the event loop only, as :meth:`admit` with ``expire=True``. A
+        stream calls it before each chunk, so a grant's end stops it with no other operation."""
+
+        deadline = self._deadline
+
+        if deadline is not None and monotonic() >= deadline:
+            self._expire()
 
     # ....................... #
 
