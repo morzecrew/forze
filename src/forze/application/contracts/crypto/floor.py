@@ -397,7 +397,9 @@ class SecurityFloorState:
 
     def apply(self, record: SecurityFloorRecord | None, *, now: datetime) -> None:
         """Take the startup read of the ``security_epoch`` record, ratcheting as
-        :meth:`observe` does: a later startup in the same process lowers nothing it held.
+        :meth:`observe` does: a later startup in the same process lowers nothing it held, and
+        one that finds the floor tighter than held raises :attr:`revision` and revokes every
+        attached keyring, as a refresh read does.
 
         :raises CoreException: ``configuration``: ``core.crypto.floor_record_missing`` for no
             record under a declared floor above ``0``; ``core.crypto.policy_below_floor`` for a
@@ -405,6 +407,9 @@ class SecurityFloorState:
         """
 
         with self._lock:
+            held = self.status != "unread"  # a runtime scope entered again
+            tightened = False
+
             if record is None:
                 if self.declared > 0:
                     raise exc.configuration(
@@ -421,12 +426,17 @@ class SecurityFloorState:
 
             else:
                 # A runtime scope entered again keeps what the process already held.
+                read = suite_pairs(record.withdrawn)
+                tightened = record.epoch > self.epoch or bool(read - self.withdrawn)
                 self.status = "persisted"
                 self.epoch = max(self.epoch, record.epoch)
-                self.withdrawn |= suite_pairs(record.withdrawn)
+                self.withdrawn |= read
                 self.grants = tuple(record.grants)
 
-            self._recompute(now)
+            tightened = self._recompute(now) or tightened
+
+            if held and tightened:
+                self._tighten()
 
             if self.below:
                 raise policy_below_floor(self.policy_epoch, self.epoch)

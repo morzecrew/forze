@@ -165,6 +165,25 @@ class TestStartup:
             state.admit("issue", _GCM)
         assert _code(caught) == "core.crypto.policy_denied"
 
+    @pytest.mark.parametrize(
+        "later",
+        [_record(4), _record(3, withdrawn={"issue": [_GCM]})],
+        ids=["raise", "withdrawal-at-the-same-epoch"],
+    )
+    def test_a_later_startup_that_finds_it_tighter_revokes_as_a_refresh_does(
+        self, later: SecurityFloorRecord
+    ) -> None:
+        ring = _Ring()
+        state = SecurityFloorState(policy_epoch=5)
+        state.attach(ring)
+        state.apply(_record(3), now=utcnow())
+
+        assert (state.revision, ring.revoked) == (0, 0)  # the first read held nothing before
+
+        state.apply(later, now=utcnow())  # a runtime scope entered again
+
+        assert (state.revision, ring.revoked) == (1, 1)
+
     def test_a_policy_below_the_persisted_floor_is_refused(self) -> None:
         state = SecurityFloorState(policy_epoch=2)
 
