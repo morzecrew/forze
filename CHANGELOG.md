@@ -91,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Two authn modules can share one source limit.** Pass the same `ConfigurableSourceLimit` as `source_limit` to each `AuthnDepsModule`: both modules' routes and the application's own checks then count one budget per source. Two modules that each build their own from a `SourceLimitConfig` still conflict.
 
+- **`FrameworkSpecSource` lets a deps module, or a provider it registers, name the framework specs it resolves.** The deps registry collects them as `FrozenDepsRegistry.framework_specs`, for startup validation only.
+
 - **`FASTAPI_LOGGER_NAMES` lists every `fastapi.*` logger `forze_fastapi` logs under.** Pass it to `bootstrap_logging(logger_names=...)` so those streams get forze's rendering and scrubbing without copying the names by hand.
 
 - **Token signatures report crypto evidence.** Asymmetric access-token signers report `signature` with a `jws/` suite, passkey routes `authn.webauthn.<rp_id>` per COSE algorithm, and `ConfigurableOidcIdpVerifier` `oidc.<issuer>` per algorithm. ML-DSA suites pass `PQ_STANDARD`'s `signature` requirement.
@@ -140,7 +142,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`PostgresClient.carry_local_settings` sets each value once per transaction:** carrying a value it already set there sends no `set_config`. A value carried inside a savepoint is set again after the savepoint ends.
 
-- **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory, with `forze_identity.spec_contributions()` for identity routes (`second_factors=True` or `webauthn=True` for second-factor or passkey ones).
+- **A Postgres document route unchecked without a spec registry names the fix:** wire `PostgresLifecycleModule(documents=, specs=)`, which reconciles no inventory.
+
+- **Postgres checks forze's identity and audit tables at startup with no spec registry:** their deps modules name them, and `PostgresLifecycleModule(documents=, specs=)` need not catalogue them. **Breaking:** a boot over a drifted framework table refuses; run `forze schema diff --specs` before upgrading.
+
+- **Both `LifecycleContributor` methods take a third parameter, `framework`:** the framework specs the deps registry collected. **Breaking:** add it to every implementer.
+
+- **`PostgresDepsModule` passed as the `Deps` it builds runs the same startup checks as the module:** the framework-table check, the unchecked-route findings and the `postgres_schema_spec_uncatalogued` refusal. **Breaking:** under a production posture such a boot refuses each document route no step validates.
 
 - **A crypto policy's `suites` must permit the access token's.** Otherwise the freeze refuses with `core.crypto.policy_denied`, in either mode; see `CryptoSuiteUser`. **Breaking** for `suites` lacking `jws/hs256`, the default, under `issue` and `verify`, and for a custom signer on an uncatalogued algorithm.
 

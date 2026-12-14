@@ -30,6 +30,7 @@ from forze.application.contracts.deps import (
     DepsModule,
     ProviderStore,
 )
+from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry, SpecSource
 from forze.base.crypto import REVIEW_REQUIRED, SUITE_CATALOGUE
 from forze.base.exceptions import exc
 from forze.base.primitives import (
@@ -41,7 +42,13 @@ from forze.base.primitives import (
 )
 
 from ..interception import PortInterceptor, PortInterceptorChain
-from ..posture import LifecycleContributor, PostureAware, WiringFinding, synthetic_finding
+from ..posture import (
+    FrameworkSpecSource,
+    LifecycleContributor,
+    PostureAware,
+    WiringFinding,
+    synthetic_finding,
+)
 from ..tracing import RuntimeTracer, runtime_tracer_from_flag
 from .frozen import FrozenDepsRegistry
 from .resolution import (
@@ -164,26 +171,62 @@ def _refuse_unbound_requirements(store: ProviderStore) -> None:
 # ....................... #
 
 
-def _contributors(
-    modules: Iterable[DepsModule], store: ProviderStore
-) -> tuple[LifecycleContributor, ...]:
-    """The modules that contribute startup steps and checks, then each registered provider that
-    does, for wiring passed as built ``Deps``, which no module carries to the freeze. An object
-    that is both, or is registered more than once, counts once."""
+def _implementers(
+    modules: Iterable[DepsModule], store: ProviderStore, protocol: type, method: str
+) -> list[Any]:
+    """The modules that implement *protocol*, then each registered provider that does, for
+    wiring passed as built ``Deps``, which no module carries to the freeze. An object that is
+    both, or is passed or registered more than once, counts once."""
 
-    found: list[LifecycleContributor] = []
+    found: list[Any] = []
 
     for module in modules:
-        if isinstance(module, LifecycleContributor) and all(module is not held for held in found):
+        if isinstance(module, protocol) and all(module is not held for held in found):
             found.append(module)
 
     for _, _, provider in store.providers():
-        if _declares(provider, LifecycleContributor, "startup_expectations") and all(
-            provider is not held for held in found
-        ):
-            found.append(cast(LifecycleContributor, provider))
+        if _declares(provider, protocol, method) and all(provider is not held for held in found):
+            found.append(provider)
 
-    return tuple(found)
+    return found
+
+
+def _contributors(
+    modules: Iterable[DepsModule], store: ProviderStore
+) -> tuple[LifecycleContributor, ...]:
+    """The modules and registered providers that contribute startup steps and checks."""
+
+    return tuple(_implementers(modules, store, LifecycleContributor, "startup_expectations"))
+
+
+def _framework_specs(modules: Iterable[DepsModule], store: ProviderStore) -> FrozenSpecRegistry:
+    """The framework specs the modules, then the registered providers, may resolve, as one
+    catalogue.
+
+    :raises CoreException: ``configuration`` when an entry is not ``SpecSource.FRAMEWORK``, or
+        when two sources name different specs, or one spec with different metadata, alike.
+    """
+
+    merged = SpecRegistry()
+
+    for source in _implementers(modules, store, FrameworkSpecSource, "framework_specs"):
+        registry = cast(FrameworkSpecSource, source).framework_specs()
+
+        if foreign := sorted(
+            entry.ref.label()
+            for entry in registry.freeze().entries
+            if entry.source is not SpecSource.FRAMEWORK
+        ):
+            raise exc.configuration(
+                f"{type(source).__name__}.framework_specs() returns {foreign}, which are not "
+                "catalogued as SpecSource.FRAMEWORK. Only specs forze ships are validated "
+                "without the application's registry.",
+                code="framework_spec_not_framework",
+            )
+
+        merged.merge(registry)
+
+    return merged.freeze()
 
 
 def _provider_findings(store: ProviderStore) -> Iterator[WiringFinding]:
@@ -615,6 +658,7 @@ class DepsRegistry:
 
         _refuse_unbound_requirements(store)
         contributors = _contributors(self.modules, store)
+        framework_specs = _framework_specs(self.modules, store)
         crypto_assessment, crypto_findings = _assess_crypto(self.modules, store)
         # A module and the providers it registered may report one finding; keep the first,
         # unexemptable if any copy is, so an exemptable copy reported earlier cannot lift it.
@@ -638,5 +682,6 @@ class DepsRegistry:
             otel_port_tracer=self.otel_port_tracer,
             posture_findings=findings,
             lifecycle_contributors=contributors,
+            framework_specs=framework_specs,
             crypto_assessment=crypto_assessment,
         )

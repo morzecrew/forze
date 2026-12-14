@@ -1,0 +1,331 @@
+# telltale: the log of phase 1 of spec 0117: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 117
+phase: 1
+entries:
+- n: 1
+  at: "2026-12-13T22:59:30Z"
+  note: |-
+    Carried over from units 92 and 100 of the execution log, kept in rfcs/EXECUTION-LOG.md on this branch before the RFCs moved to telltale specs. Unit 100 is #1169, merged into this branch; D-2053 came from a review of #1162. Each entry's claim starts with its old D-number; timestamps are the day it was carried over.
+- n: 2
+  at: "2026-12-13T22:59:30Z"
+  note: |-
+    Unit 92 (#1162).
+
+    Branch `feature/rfc0117-p1`, from `main` at `8a4ba0b2c`. This is §12's P1, one PR, closing #1099
+    for the identity and audit tables:
+
+    - `FrameworkSpecSource` (`posture.py`), exported from `forze.application.execution` beside
+      `LifecycleContributor`;
+    - `DepsRegistry.freeze` collects it from modules, then registered providers, through the same
+      `_implementers` walk `_contributors` now uses, into `FrozenDepsRegistry.framework_specs`;
+    - both `LifecycleContributor` methods take `framework` as a third positional parameter; the
+      runtime passes `self.deps.framework_specs`, and reconciliation and the route guard still read
+      `spec_registry` alone;
+    - `PostgresDepsModule` merges `specs` with `framework` (`_with_framework`, `register_entry`'s
+      rules), drops `specs is None` from the early return, checks no-client before no-registry, and
+      `_UNVALIDATED_NO_REGISTRY` loses its identity clause;
+    - `PostgresLifecycleModule(documents=, specs=)` passes the routes its registry omits as
+      `exclude=` and records them on `PostgresDocumentSchemaValidationHook.uncatalogued`;
+      `PostgresDepsModule.lifecycle_steps` refuses the recorded routes the merged registry does not
+      catalogue as `FRAMEWORK`, and the default step covers the rest;
+    - `framework_specs()` on `AuthnDepsModule`, `AuthzDepsModule`, `TenancyDepsModule` and
+      `AuditDepsModule`;
+    - §7's P1 docs and the changelog.
+
+    Not built: P2's three kit modules (row 10) and P3's presets (row 16). No hot path is touched: the
+    collection runs once per freeze and the merge once per runtime build, so no measurement is owed.
+    The identity modules import `forze_identity.inventory` on use, since the inventory imports each
+    plane package and each package imports its module. The uncatalogued refusal names a remedy per
+    path: `exclude=` for `postgres_document_schema_specs`, the lifecycle module's registry for the
+    recorded routes.
+
+    **Drift count: 0.**
+- n: 3
+  decision: 8
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    D-1650: `ConfigurablePrincipalDeactivation` resolves the TOTP and passkey credential stores wherever they are bound, with no `totp` or `webauthn` route on the module, so under the row those tables would go unchecked on a deactivation-only module. Built: `second_factors` is set by `totp`, `recovery_codes` or `principal_deactivation` routes, and `webauthn` by a passkey route or `principal_deactivation` (`AuthnDepsModule.framework_specs`).
+  evidence: tests/unit/test_forze_identity/test_inventory_binding.py:542
+  action: departed
+  proposal: |-
+    ASSUMED: Identity modules contribute per plane, plus the second-factor and passkey groups when they wire those routes or principal deactivation, which reads those credentials where bound, plus `policy_principal_spec` from an authn gate that reads it. Over-contribution is harmless, because Postgres checks only bound routes and decision 1 keeps the catalogue out of reconciliation.
+- n: 4
+  decision: 8
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    D-1651: beside the policy-principal gate's own read, an epoch raise locks `authz_policy_principals` first under any gate but allow-all, and a principal deactivation writes it under any gate when revocation is configured. Built: `AuthnDepsModule.framework_specs()` adds the policy principal unless `_allows_all` with no `principal_deactivation` route, `FRAMEWORK` with `identity=True` so it folds with `AuthzDepsModule`'s.
+  evidence: tests/unit/test_forze_identity/test_inventory_binding.py:518
+  action: departed
+  proposal: |-
+    ASSUMED: Identity modules contribute per plane, plus the second-factor and passkey groups when they wire those routes or principal deactivation, which reads those credentials where bound, plus `policy_principal_spec` unless the module's gate admits everyone and it wires no principal deactivation: an epoch raise locks it under every other gate, and a deactivation writes it under any. Over-contribution is harmless, because Postgres checks only bound routes and decision 1 keeps the catalogue out of reconciliation.
+- n: 5
+  decision: 17
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    D-1652: the lifecycle module added its schema step only when it had schema specs, so a registry cataloguing none of the bound routes built no step, no hook held the record, and an omitted application route became an `_UNVALIDATED` finding instead of a refusal. Built: the step is added when it has specs or recorded routes (`PostgresLifecycleModule.__call__`).
+  evidence: tests/unit/test_forze_postgres/test_startup_schema_checks.py:615
+  action: departed
+  proposal: |-
+    ASSUMED: Row 13's mechanism (§5.6). The lifecycle module passes the routes its registry does not catalogue to `postgres_document_schema_specs` as `exclude=`, and records them on its hook. `PostgresDepsModule.lifecycle_steps` covers the recorded framework routes with the default step. It refuses the rest with `postgres_schema_spec_uncatalogued` when the runtime is built, so an application route the registry omits is still refused. The step is added whenever the registry omits a bound route, with no specs if it catalogues none.
+- n: 6
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    D-1653: under row 4 (ASSUMED), which says the freeze refuses a non-`FRAMEWORK` entry but names no code: it refuses with `configuration`, code `framework_spec_not_framework`, naming the implementer's class and each foreign entry by label (`_framework_specs`). A public error code no row lists.
+  evidence: tests/unit/test_forze/application/execution/test_framework_specs.py:88
+  action: decided
+  proposal: |-
+    ASSUMED: `DepsRegistry.freeze` merges the implementers' registries into `FrozenDepsRegistry.framework_specs` (frozen, empty by default) under `register_entry`'s rules. It refuses a non-`FRAMEWORK` entry and a different spec under a taken name. A non-`FRAMEWORK` entry refuses with code `framework_spec_not_framework`.
+- n: 7
+  decision: 14
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    D-1654: one Breaking entry naming both breaks, the new protocol and the upgrade advice ran past the house rule's 320 characters, and #1154's unreleased entry still told readers to catalogue identity routes by hand. Built: two Breaking bullets under `Changed`, one per break, `FrameworkSpecSource` under `Added`, and #1154's bullet without its identity clause.
+  evidence: CHANGELOG.md:143-145
+  action: departed
+  proposal: |-
+    ASSUMED: It ships as one breaking change with no shim: `💥 feat(core)!: …` with a `BREAKING CHANGE:` footer naming the boot refusal and the `LifecycleContributor` change, and **Breaking** CHANGELOG entries under `Changed`, one per break.
+- n: 8
+  decision: 17
+  grade: ASSUMED
+  class: spec-gap
+  kind: blocked
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    D-1655 (self-audit, probe not committed): the refusal moved from the lifecycle module to the deps module's contribution, so wiring passed as `build_runtime(deps=...)` carries no `PostgresDepsModule` to the freeze and an application route the lifecycle registry omits is neither validated nor refused, where `main` refused it. Built: nothing here; D-2050 below settles it, and its proposal replaces this entry's.
+  evidence: src/forze_postgres/execution/lifecycle/module.py:129
+  action: halted
+- n: 9
+  decision: 1
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 92 close-out: `_reconcile_spec_registry` and `inventory_route_guard` read `spec_registry` only; a catalogued spec nothing binds is not refused, and the guard's catalogue stays the application's.
+  evidence: tests/unit/test_forze/application/execution/test_framework_specs.py:96
+  action: decided
+- n: 10
+  decision: 2
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 92 close-out: `forze_postgres` gains no import of `forze_identity` or `forze_kits`; it reads `framework` only.
+  evidence: "`uv run lint-imports` Contracts: 16 kept, 0 broken."
+  action: decided
+- n: 11
+  decision: 5
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 92 close-out: `framework: FrozenSpecRegistry` is the third parameter of both methods and `specs` keeps its meaning; the crypto contributor ignores `framework`, and each contributor receives the catalogue.
+  evidence: |-
+    tests/unit/test_forze/application/execution/test_lifecycle_contributors.py:168
+  action: decided
+- n: 12
+  decision: 6
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 92 close-out: `_with_framework` registers every entry through `register_entry`; an equal spec folds and stays `FRAMEWORK`, a different one under a framework name refuses. An application registry cataloguing a framework spec by hand with another `identity` flag or disposition now refuses the runtime build.
+  evidence: tests/unit/test_forze_postgres/test_startup_schema_checks.py:454
+  action: decided
+- n: 13
+  decision: 11
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 92 close-out: providers are collected through `_declares`, a factory class contributes nothing, and an object that is both counts once.
+  evidence: tests/unit/test_forze/application/execution/test_framework_specs.py:55
+  action: decided
+- n: 14
+  decision: 12
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 92 close-out: no switch; a step of the application's covering `postgres_document:<route>` keeps the default step off it and leaves no finding.
+  evidence: tests/unit/test_forze_postgres/test_startup_schema_checks.py:536
+  action: decided
+- n: 15
+  decision: 13
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 92 close-out: honoured through row 17's mechanism as amended by D-1652; over built `Deps` the refusal was lost (D-1655), until D-2050.
+  evidence: tests/unit/test_forze_postgres/test_startup_schema_checks.py:549
+  action: decided
+- n: 16
+  at: "2026-12-13T22:59:30Z"
+  note: |-
+    Unit 92 close-out: row 10 not touched (P2's). Drift count 0: six entries, D-1650 to D-1655, all spec-gap; D-1655 was left open and D-2050 settles it.
+- n: 17
+  at: "2026-12-13T22:59:30Z"
+  note: |-
+    Unit 100 (#1169).
+
+    Branch `feature/postgres-checks-with-built-deps`, from `feature/rfc0117-p1` at `08028b7b3`
+    (#1162, not merged; Unit 92's proposed rows are built on as that branch's code shows them).
+    It settles D-1655: wiring passed as `build_runtime(deps=...)` carried no `PostgresDepsModule`
+    to the freeze, so a route a `PostgresLifecycleModule` registry omits was neither validated nor
+    refused there.
+
+    - `PostgresDepsModule.__call__` registers the module itself under a new plain key,
+      `PostgresStartupChecksDepKey`; the registry's provider walk (Unit 90) then finds it in built
+      `Deps`, and wired as a module it counts once;
+    - tests build each Postgres wiring twice, as a module and as the `Deps` it builds, and compare
+      steps, findings and refusals;
+    - the Postgres, production posture and identity pages, and one changelog entry.
+
+    Not built: HTTP's TLS-leg check and tenant client start and stop, which stay module-only
+    (Unit 90's close-out); row 16's preset providers (P3). No hot path is touched: one more plain
+    registration per module call, read once per freeze.
+
+    **Drift count: 0.**
+- n: 18
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    D-2050: under row 17 (ASSUMED) and §8, which named the change and left the carrier unchosen, settling D-1655: `PostgresDepsModule.__call__` registers the module itself under `PostgresStartupChecksDepKey`, so `_implementers` finds it in built `Deps`, and wired as a module the same object counts once. Not chosen: a separate carrier holding the module anyway, or the introspector, a kernel object that knows no routes.
+  evidence: tests/unit/test_forze_postgres/test_startup_schema_checks.py:665
+  action: decided
+  proposal: |-
+    ASSUMED: Row 13's mechanism (§5.6). The lifecycle module passes the routes its registry does not catalogue to `postgres_document_schema_specs` as `exclude=`, and records them on its hook. `PostgresDepsModule.lifecycle_steps` covers the recorded framework routes with the default step. It refuses the rest with `postgres_schema_spec_uncatalogued` when the runtime is built, so an application route the registry omits is still refused. `PostgresDepsModule` registers itself under `PostgresStartupChecksDepKey`, so wiring passed as the `Deps` it builds contributes the same steps, findings and refusals; wired as a module too, it counts once.
+  options:
+  - |-
+    a separate carrier taking both methods off the module: it would hold the module anyway, and the two methods would leave the module's public surface
+  - |-
+    the introspector: a kernel object that knows no routes and may not import the execution layer
+  - |-
+    the module registering itself under a plain key: one object, one plan, both wirings
+  lean: |-
+    the module registering itself under a plain key: one object, one plan, both wirings
+- n: 19
+  at: "2026-12-13T22:59:30Z"
+  note: |-
+    D-2051 — A boot given Postgres as built `Deps` now gets its findings: Breaking. Touches row 14 (ASSUMED) and §5.8. Parity carries the findings too: on `main`, wiring passed as built `Deps` reported no `postgres_document:<route>` finding, so a production posture booted with every document route unchecked; it now refuses each route no step validates, as module wiring does. Built: a second Breaking changelog bullet under `Changed` (CHANGELOG.md:147) and a `💥 feat(postgres)!` subject with a `BREAKING CHANGE:` footer. Evidence: `TestTheSameChecksWiredAsAModuleOrAsBuiltDeps::test_production_refuses_the_routes_left_unchecked` (tests/unit/test_forze_postgres/test_startup_schema_checks.py:756). Class spec-gap. Decided: row 14 governs P1's commit and this follow-up is not in it. Proposed row: none.
+- n: 20
+  decision: 16
+  grade: OPEN
+  class: spec-gap
+  kind: blocked
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    D-2052 (probe not committed): over built `Deps` the catalogue holds only what a registered provider names, and none of the four P1 modules' providers name anything (`AuthzDepsModule` contributes 11 entries through `from_modules`, 0 through `with_deps`), so an identity or audit route Postgres binds from a built-`Deps` preset counts as the application's. Left for row 16: the carrier; a preset's module registering itself, as D-2050 does, is one answer.
+  evidence: src/forze/application/execution/deps/registry.py:201
+  action: halted
+- n: 21
+  decision: 2
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 100 close-out: the new import in `forze_postgres` is `forze.application.execution.posture` (`LifecycleContributor`), core only.
+  evidence: "`uv run lint-imports` Contracts: 16 kept, 0 broken."
+  action: decided
+- n: 22
+  decision: 5
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:30Z"
+  attempt: 1
+  claim: |-
+    Unit 100 close-out: neither `LifecycleContributor` method's signature changes.
+  evidence: src/forze/application/execution/posture.py:111
+  action: decided
+- n: 23
+  decision: 12
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:31Z"
+  attempt: 1
+  claim: |-
+    Unit 100 close-out: no switch; an application step covering `postgres_document:<route>` keeps the default step off it in both wirings.
+  evidence: tests/unit/test_forze_postgres/test_startup_schema_checks.py:709
+  action: decided
+- n: 24
+  decision: 13
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T22:59:31Z"
+  attempt: 1
+  claim: |-
+    Unit 100 close-out: a framework route a lifecycle registry omits is left to the default step, in both wirings now.
+  evidence: tests/unit/test_forze_postgres/test_startup_schema_checks.py:719
+  action: decided
+- n: 25
+  at: "2026-12-13T22:59:31Z"
+  note: |-
+    Unit 100 close-out: rows 1, 6 and 11 not touched (the catalogue, the merge and the collection are unchanged). Drift count 0: three entries, D-2050 to D-2052, all spec-gap; D-2052 is left for row 16 in P3.
+- n: 26
+  decision: 3
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-13T22:59:31Z"
+  attempt: 1
+  claim: |-
+    D-2053 (from a review of #1162): `forze_identity.inventory` imports the authn package, whose services import `jwt` and `argon2` from the `authn` extra, so `TenancyDepsModule.framework_specs()` calling `spec_contributions(planes=["tenancy"])` failed to freeze without that extra. Built: it registers `tenant_spec` and `principal_tenant_binding_spec` itself, `FRAMEWORK` with `identity=True`, as the helper does.
+  evidence: tests/unit/test_forze_identity/test_inventory_binding.py:495
+  action: departed
+  proposal: |-
+    ASSUMED: `FrameworkSpecSource.framework_specs() -> SpecRegistry` lives in `forze.application.execution` beside `LifecycleContributor`. Implementers return what their package's contribution helper builds, so metadata matches an application's own registration by construction. `TenancyDepsModule` registers its two specs itself, as `spec_contributions(planes=["tenancy"])` registers them, since the helper's module imports authn and needs its extra; tests pin the two equal.
+  options:
+  - |-
+    load the inventory's planes on use: its module-level groups would become functions
+  - |-
+    register the two specs in the module, pinned equal to the helper by tests
+  lean: |-
+    register the two specs in the module, pinned equal to the helper by tests
+- n: 27
+  at: "2026-12-13T22:59:31Z"
+  note: |-
+    Drift count 0 after D-2053: four entries, D-2050 to D-2053, all spec-gap; D-2052 is left for P3. Correction carried with the unit: the row 5 close-out's test sits in a class, so its node id is `test_lifecycle_contributors.py::TestContributedSteps::test_each_contributor_receives_the_framework_specs_beside_the_registry`.
+- n: 28
+  decision: 13
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-14T00:02:51Z"
+  attempt: 1
+  claim: |-
+    From a review of #1162: a schema step wrapped by singleton_lifecycle_step hid its hook behind the guard's startup, so the record of the routes the lifecycle registry omits was lost and an omitted application route was neither validated nor refused. The guarded startup now names the hook it wraps (__wrapped__), the deps module reads the record through inspect.unwrap, and the route is refused in both wirings.
+  evidence: tests/unit/test_forze_postgres/test_startup_schema_checks.py:618
+  action: decided

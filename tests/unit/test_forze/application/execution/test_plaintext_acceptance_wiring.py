@@ -22,11 +22,12 @@ from forze.application.contracts.crypto import (
     StaticKeyDirectory,
     plaintext_reads,
 )
-from forze.application.contracts.inventory import SpecRegistry
+from forze.application.contracts.inventory import SpecRegistry, SpecSource
 from forze.application.contracts.storage import StorageSpec
 from forze.application.execution import (
     POSTURE_REFUSED,
     CryptoDepsModule,
+    Deps,
     DepsRegistry,
     Exempt,
     ProductionPosture,
@@ -44,6 +45,17 @@ from forze.base.primitives import utcnow
 from forze_kms.local import LocalKeyManagement
 
 # ----------------------- #
+
+
+class _FrameworkDocuments:
+    """A deps module that names one framework spec and registers nothing."""
+
+    def __call__(self) -> Deps:
+        return Deps()
+
+    def framework_specs(self) -> SpecRegistry:
+        return SpecRegistry().register(StorageSpec(name="trail"), source=SpecSource.FRAMEWORK)
+
 
 _LATER = utcnow() + timedelta(days=30)
 _EARLIER = utcnow() - timedelta(days=1)
@@ -153,7 +165,7 @@ class TestStartupFindings:
     ) -> list[tuple[str, str, bool]]:
         frozen = None if specs is None else specs.freeze()
         registered = _module(plaintext)().plain_deps[PlaintextAcceptanceDepKey]
-        found = registered.startup_expectations(frozen, MagicMock())
+        found = registered.startup_expectations(frozen, MagicMock(), SpecRegistry().freeze())
 
         return [(f.target, f.rule, f.exemptable) for f in found]
 
@@ -201,6 +213,16 @@ class TestStartupFindings:
 
     def test_without_a_catalogue_a_spec_name_is_not_judged(self) -> None:
         assert self._findings(PlaintextAcceptance(allow=(_allow("storage:unknown"),))) == []
+
+    def test_the_framework_specs_are_not_read_as_the_catalogue(self) -> None:
+        # An allowance on an application document, beside a module naming a framework spec: read
+        # as the inventory, the framework specs would report it as naming no encrypting source.
+        declared = PlaintextAcceptance(default="reject", allow=(_allow("cache:orders"),))
+
+        runtime = build_runtime((_module(declared), _FrameworkDocuments()), posture=_posture())
+
+        assert runtime.deps.framework_specs.entries
+        assert runtime.scope_deps.posture_findings == ()
 
     @pytest.mark.parametrize("source", ["series:ticks", "sqlite:notes"])
     def test_an_allowance_naming_a_reject_only_source_is_reported(self, source: str) -> None:

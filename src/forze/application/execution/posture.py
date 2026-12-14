@@ -33,7 +33,7 @@ from forze.base.validators import require_bool_flags
 
 if TYPE_CHECKING:
     from forze.application.contracts.execution import LifecycleStep
-    from forze.application.contracts.inventory import FrozenSpecRegistry
+    from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
 
     from .lifecycle import FrozenLifecyclePlan
 
@@ -113,26 +113,34 @@ class LifecycleContributor(Protocol):
     the checks it expects.
 
     The deps registry collects such modules, then such registered providers, when it freezes,
-    and the runtime calls them when it is built, with its spec registry and lifecycle plan. A
-    provider is collected from built ``Deps`` too, which carry no module. The steps join the
-    plan. Each finding a contributor reports for the plan with them is reported on the same
-    channel as :meth:`PostureAware.posture_findings`: refused under a production posture unless
-    exempted, logged as a warning otherwise.
+    and the runtime calls them when it is built, with its spec registry, its lifecycle plan and
+    the framework catalogue. A provider is collected from built ``Deps`` too, which carry no
+    module. The steps join the plan. Each finding a contributor reports for the plan with them
+    is reported on the same channel as :meth:`PostureAware.posture_findings`: refused under a
+    production posture unless exempted, logged as a warning otherwise.
     """
 
     def lifecycle_steps(
-        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: FrozenLifecyclePlan,
+        framework: FrozenSpecRegistry,
     ) -> Iterable[LifecycleStep]:
         """Steps the runtime adds to *plan*, the lifecycle plan it was built with.
 
         :param specs: The runtime's spec registry, if it has one.
         :param plan: The plan as passed, before any module adds to it.
+        :param framework: The framework specs the deps registry collected (see
+            :class:`FrameworkSpecSource`), for validation only: never an inventory.
         :returns: Steps whose ids *plan* does not hold.
         """
         ...  # pragma: no cover
 
     def startup_expectations(
-        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: FrozenLifecyclePlan,
+        framework: FrozenSpecRegistry,
     ) -> Iterable[WiringFinding]:
         """The checks this module expects at startup that *plan* does not make.
 
@@ -143,8 +151,27 @@ class LifecycleContributor(Protocol):
 
         :param specs: The runtime's spec registry, if it has one.
         :param plan: The plan with every module's steps added.
+        :param framework: The framework specs the deps registry collected (see
+            :class:`FrameworkSpecSource`), for validation only: never an inventory.
         :returns: One finding per unmet check.
         """
+        ...  # pragma: no cover
+
+
+@runtime_checkable
+class FrameworkSpecSource(Protocol):
+    """A deps module, or a provider one registers, that resolves specs forze ships.
+
+    The deps registry collects such modules, then such registered providers, when it freezes,
+    into one catalogue (:attr:`~forze.application.execution.FrozenDepsRegistry.framework_specs`)
+    that the runtime hands to each :class:`LifecycleContributor`. A backend validates the
+    routes it binds against it at startup. The catalogue is never reconciled: it holds what a
+    module may resolve, not what the application binds.
+    """
+
+    def framework_specs(self) -> SpecRegistry:
+        """The framework-owned specs this module may resolve, catalogued as the package's
+        contribution helper catalogues them. Every entry is ``SpecSource.FRAMEWORK``."""
         ...  # pragma: no cover
 
 

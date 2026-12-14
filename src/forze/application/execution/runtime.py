@@ -153,8 +153,8 @@ class ExecutionRuntime:
 
     ``None`` (default) skips the check entirely. Portable export refuses to run without an
     inventory: it cannot export what it cannot enumerate. Deps modules that add startup steps
-    are given it (see :class:`~forze.application.execution.LifecycleContributor`): with it,
-    Postgres validates forze's own document tables at startup.
+    are given it (see :class:`~forze.application.execution.LifecycleContributor`), beside the
+    framework specs the deps registry collected, which are never reconciled.
 
     Declaring one also installs the **resolve-time guard**: every configurable resolution
     of an inventoried plane must name a catalogued route, whatever the provider's shape —
@@ -462,7 +462,9 @@ class ExecutionRuntime:
             *(
                 step
                 for contributor in self.deps.lifecycle_contributors
-                for step in contributor.lifecycle_steps(self.spec_registry, self._lifecycle)
+                for step in contributor.lifecycle_steps(
+                    self.spec_registry, self._lifecycle, self.deps.framework_specs
+                )
             ),
             *reprobe,
         )
@@ -473,7 +475,9 @@ class ExecutionRuntime:
         unmet: dict[tuple[str, str], WiringFinding] = {}
 
         for contributor in self.deps.lifecycle_contributors:
-            for finding in contributor.startup_expectations(self.spec_registry, self.__plan):
+            for finding in contributor.startup_expectations(
+                self.spec_registry, self.__plan, self.deps.framework_specs
+            ):
                 unmet.setdefault((finding.target, finding.rule), finding)
 
         return tuple(unmet.values())
