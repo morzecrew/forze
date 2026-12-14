@@ -40,6 +40,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidence,
     CryptoEvidenceSource,
     CryptoPurpose,
+    CryptoSuiteUse,
 )
 from forze.application.contracts.deps import DepKey, Deps, DepsModule
 from forze.application.execution import WiringFinding
@@ -65,8 +66,10 @@ from .configs import (
     AuthnKernelConfig,
     AuthnSharedServices,
     authn_crypto_evidence,
+    authn_suite_uses,
     build_authn_shared_services,
     validate_shared_matches_route_sets,
+    webauthn_crypto_evidence,
 )
 from .deps import (
     ALLOW_ALL_RULE,
@@ -100,8 +103,8 @@ a gate factory over the principal registry the deployment has."""
 _ELIGIBILITY_NAMES = frozenset({"policy_principal", "allow_all"})
 
 _CRYPTO_EVIDENCE: Final = DepKey[CryptoEvidenceSource]("authn_crypto_evidence")
-"""Carries a built module's crypto evidence to the freeze, which polls every provider. Nothing
-resolves it."""
+"""Carries a built module's crypto evidence and suite uses to the freeze, which polls every
+provider. Nothing resolves it."""
 
 # ....................... #
 
@@ -110,10 +113,11 @@ resolves it."""
 @attrs.define(slots=True, frozen=True)
 class _CryptoEvidence:
     """The crypto evidence of one built :class:`AuthnDepsModule`, registered in the ``Deps`` it
-    builds, as a keyring reports its own, so the records reach the freeze however the module is
-    wired."""
+    builds, as a keyring reports its own, so the records and the suites the policy must permit
+    reach the freeze however the module is wired."""
 
     records: tuple[CryptoEvidence, ...]
+    uses: tuple[CryptoSuiteUse, ...] = ()
 
     # ....................... #
 
@@ -121,6 +125,13 @@ class _CryptoEvidence:
         """The records, read from configuration when the module was built."""
 
         return self.records
+
+    # ....................... #
+
+    def crypto_suite_uses(self) -> tuple[CryptoSuiteUse, ...]:
+        """The access token's suites, read from configuration when the module was built."""
+
+        return self.uses
 
 
 # ....................... #
@@ -644,8 +655,10 @@ class AuthnDepsModule(DepsModule):
     # ....................... #
 
     def _crypto_evidence(self, shared: AuthnSharedServices) -> _CryptoEvidence:
-        """Crypto evidence for the kernel's secrets (:func:`authn_crypto_evidence`), and for
-        each verifier override that reports none of its own.
+        """Crypto evidence for the kernel's secrets and signers (:func:`authn_crypto_evidence`),
+        the passkey algorithms when a route verifies passkeys (:func:`webauthn_crypto_evidence`),
+        and each verifier override that reports none of its own, with the access token's suite
+        uses (:func:`authn_suite_uses`).
 
         Such an override verifies keys, passwords or tokens the module cannot see, so it gets a
         presence record, ``authn.api_key:<route>`` (``bearer_secret``),
@@ -656,6 +669,10 @@ class AuthnDepsModule(DepsModule):
         """
 
         records = list(authn_crypto_evidence(shared))
+
+        if self._passkey_routes() and self.webauthn_config is not None:
+            records.extend(webauthn_crypto_evidence(self.webauthn_config))
+
         overrides: tuple[tuple[str, CryptoPurpose, StrKeyMapping[object] | None], ...] = (
             ("authn.api_key", CryptoPurpose.BEARER_SECRET, self.api_key_verifiers),
             ("authn.password", CryptoPurpose.PASSWORD_HASH, self.password_verifiers),
@@ -679,7 +696,7 @@ class AuthnDepsModule(DepsModule):
                     )
                 )
 
-        return _CryptoEvidence(tuple(records))
+        return _CryptoEvidence(tuple(records), authn_suite_uses(shared))
 
     # ....................... #
 

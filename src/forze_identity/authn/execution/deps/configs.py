@@ -7,7 +7,15 @@ from typing import Final, final
 import attrs
 
 from forze.application.contracts.authn import AuthnMethod
-from forze.application.contracts.crypto import CryptoEvidence, CryptoProperty, CryptoPurpose
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    CryptoProperty,
+    CryptoPurpose,
+    CryptoSuiteUse,
+    KeyCustody,
+    SuiteId,
+)
+from forze.base.crypto import SUITE_CATALOGUE
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, StrKeyMapping
 
@@ -20,6 +28,8 @@ from ...services import (
     Hs256Signer,
     InviteTokenConfig,
     InviteTokenService,
+    LocalAsymmetricSigner,
+    MlDsaSigner,
     PasswordConfig,
     PasswordService,
     PepperRing,
@@ -30,6 +40,7 @@ from ...services import (
     ResetTokenService,
     RevocationStates,
     SignerPort,
+    WebAuthnConfig,
 )
 from ...services._hmac_token import HmacTokenService, as_pepper_ring
 from ...services.constants import MIN_SECRET_BYTES
@@ -44,11 +55,34 @@ _KEY_256: Final = frozenset({CryptoProperty.KEY_256})
 _ACCESS_TOKEN: Final = frozenset({"authn.access_token.issue", "authn.access_token.verify"})
 """The access token's HS256 keys: one purpose, so sharing a secret among them is not reuse."""
 
+_IN_PROCESS: Final = (LocalAsymmetricSigner, MlDsaSigner)
+"""The asymmetric signers whose private key this process holds."""
+
+_COSE_SUITES: Final[dict[int, str]] = {
+    -7: "cose/es256",
+    -8: "cose/eddsa",
+    -35: "cose/es384",
+    -36: "cose/es512",
+    -37: "cose/ps256",
+    -257: "cose/rs256",
+    -47: "cose/es256k",
+    -48: "cose/ml-dsa-44",
+    -49: "cose/ml-dsa-65",
+    -50: "cose/ml-dsa-87",
+}
+"""The catalogued suite of each COSE algorithm fido2 verifies; any other reports no suite."""
+
 # ....................... #
 
 
 def _ring(value: bytes | PepperRing | None) -> PepperRing | None:
     return None if value is None else as_pepper_ring(value)
+
+
+def _suite_for_alg(algorithm: str) -> SuiteId:
+    """The suite id a JWS ``alg`` names, catalogued or not."""
+
+    return SuiteId(f"jws/{algorithm.lower()}")
 
 
 def _signer_tuple(value: Iterable[SignerPort]) -> tuple[SignerPort, ...]:
@@ -317,8 +351,10 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
     - ``mac`` for an HMAC access-token issuer (``authn.access_token.issue``) and one per HMAC
       verifier kept beside it (``authn.access_token.verify``): whether it has a ``kid``, and for
       an :class:`Hs256Signer` the components sharing its secret, the access token's other
-      signers aside. Any other HMAC signer hides its key, so its record is ``unobservable``. An
-      asymmetric signer reports nothing here;
+      signers aside. Any other HMAC signer hides its key, so its record is ``unobservable``;
+    - ``signature`` for an asymmetric issuer or verifier, under the same names: its ``jws/``
+      suite when catalogued, whether it has a ``kid``, and ``software`` custody for a
+      :class:`LocalAsymmetricSigner` or :class:`MlDsaSigner`, whose key this process holds;
     - ``password_hash`` (``authn.password``): ``argon2id`` and its three costs.
 
     :param shared: The services built from the kernel.
@@ -393,8 +429,9 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
     )
 
     def signer_record(component: str, signer: SignerPort) -> CryptoEvidence | None:
+        suite = _suite_for_alg(signer.algorithm)
         parameters: dict[str, str] = {
-            "algorithm": f"jws/{signer.algorithm.lower()}",
+            "algorithm": suite,
             "kid": "unset" if signer.kid is None else "set",
         }
 
@@ -419,7 +456,14 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
                 limitations=frozenset({"unobservable"}),
             )
 
-        return None
+        return CryptoEvidence(
+            component=component,
+            purpose=CryptoPurpose.SIGNATURE,
+            implementation=type(signer).__qualname__,
+            configured_suite=suite if suite in SUITE_CATALOGUE else None,
+            custody=KeyCustody.SOFTWARE if isinstance(signer, _IN_PROCESS) else None,
+            parameters=parameters,
+        )
 
     records.extend(
         record
@@ -446,6 +490,64 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
         )
 
     return tuple(records)
+
+
+# ....................... #
+
+
+def authn_suite_uses(shared: AuthnSharedServices) -> tuple[CryptoSuiteUse, ...]:
+    """The suites the access token uses, for the policy to permit: the issuing signer's to
+    issue and to verify the tokens it issued, and each signer's in ``access_token_verifiers``
+    to verify.
+
+    :param shared: The services built from the kernel.
+    :returns: The uses, none without an access-token service.
+    """
+
+    access = shared.access_svc
+
+    if access is None:
+        return ()
+
+    issuing = _suite_for_alg(access.signer.algorithm)
+
+    return (
+        CryptoSuiteUse(component="authn.access_token.issue", operation="issue", suite=issuing),
+        CryptoSuiteUse(component="authn.access_token.issue", operation="verify", suite=issuing),
+        *(
+            CryptoSuiteUse(
+                component="authn.access_token.verify",
+                operation="verify",
+                suite=_suite_for_alg(verifier.algorithm),
+            )
+            for verifier in access.additional_verifiers
+        ),
+    )
+
+
+# ....................... #
+
+
+def webauthn_crypto_evidence(config: WebAuthnConfig) -> tuple[CryptoEvidence, ...]:
+    """``signature`` evidence for passkeys, read from *config* alone: one record per relying
+    party and COSE algorithm accepted for new passkeys, ``authn.webauthn.<rp_id>``, with its
+    ``cose/`` suite and the COSE id. The authenticator holds the key, so custody is not known.
+
+    :param config: The passkey configuration.
+    :returns: The records, relying party by relying party, in the configured order.
+    """
+
+    return tuple(
+        CryptoEvidence(
+            component=f"authn.webauthn.{rp.rp_id}",
+            purpose=CryptoPurpose.SIGNATURE,
+            implementation="fido2",
+            configured_suite=SuiteId(suite) if (suite := _COSE_SUITES.get(alg)) else None,
+            parameters={"cose_alg": alg},
+        )
+        for rp in config.relying_parties
+        for alg in config.algorithms
+    )
 
 
 # ....................... #
