@@ -791,7 +791,7 @@ class TestTheGate:
 
         assert _code(caught) == "core.crypto.policy_denied"
 
-    async def test_a_snapshot_taken_after_a_grant_ended_refuses_its_values(
+    async def test_a_batch_started_after_a_grant_ended_refuses_its_values(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         floor = SecurityFloorState(policy_epoch=2)  # no refresh: only an operation sees the end
@@ -803,15 +803,44 @@ class TestTheGate:
             floor=floor,
         )
         envelope = unpack_envelope(await ring.encrypt(b"kept", tenant=None))
-        await ring.ensure_unwrapped([envelope], tenant=None)
         advance_floor_clock(monkeypatch, timedelta(hours=2))
 
-        frozen = ring.freeze_decryptor([envelope], tenant=None)  # on the loop, then offloaded
+        # As a gateway reads a large batch: warm, then snapshot on the loop, then offload.
+        await ring.ensure_unwrapped([envelope], tenant=None)
+        frozen = ring.freeze_decryptor([envelope], tenant=None)
 
         with pytest.raises(CoreException) as caught:
             frozen.decrypt_envelope_sync(envelope)
 
         assert _code(caught) == "core.crypto.policy_below_floor"
+
+    async def test_a_batch_after_an_issue_grant_ended_still_reads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = utcnow()
+        grant = RecoveryGrant(
+            readmit={"issue": [_GCM]},
+            expires_at=now + timedelta(hours=1),
+            granted_at=now,
+            granted_by=_OPERATOR,
+            reason="restore",
+        )
+        floor = SecurityFloorState(policy_epoch=3)
+        floor.apply(floor_record(3, withdrawn={"issue": [_GCM]}, grants=(grant,)), now=now)
+        ring = Keyring(
+            kms=MockKeyManagement(),
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            floor=floor,
+        )
+        envelope = unpack_envelope(await ring.encrypt(b"kept", tenant=None))
+        advance_floor_clock(monkeypatch, timedelta(hours=2))
+
+        # As a gateway reads a large batch: warm, then snapshot with no await between.
+        await ring.ensure_unwrapped([envelope], tenant=None)
+        frozen = ring.freeze_decryptor([envelope], tenant=None)
+
+        assert frozen.decrypt_envelope_sync(envelope) == b"kept"  # read was never withdrawn
 
     @pytest.mark.parametrize("path", ["encrypt_stream", "decrypt_stream", "open_frame"])
     async def test_a_grant_that_ends_mid_stream_stops_it_at_the_next_chunk(

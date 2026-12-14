@@ -1451,9 +1451,17 @@ class Keyring:
         suite is checked against :attr:`policy` first, so a batch holding one the keyring may
         not read is refused before any key check or KMS call.
 
+        A recovery grant that has ended is dropped first, on the loop: a revoke that runs
+        empties the cache this fills, and a snapshot taken next judges the floor as held.
+
         :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when its second
             run leaves a key uncached too.
         """
+
+        floor = self._floor
+
+        if floor is not None and floor.restricting:
+            floor.drop_expired()
 
         scope = _scope(tenant)
         batch = list(envelopes)
@@ -1833,13 +1841,9 @@ class Keyring:
         missing (never warmed under this scope) is left out; decrypting its blob then
         raises ``cipher_not_warm``, exactly as the live path would. The snapshot answers
         only calls naming its own scope, and stops with ``core.crypto.key_revoked`` once
-        :meth:`revoke` runs; :meth:`purge` lets it finish. A recovery grant that has ended is
-        dropped here, on the loop, since the snapshot judges the floor as held."""
-
-        floor = self._floor
-
-        if floor is not None and floor.restricting:
-            floor.drop_expired()
+        :meth:`revoke` runs; :meth:`purge` lets it finish. It judges the floor as
+        :meth:`ensure_unwrapped` left it: a recovery grant that ended before then was dropped
+        there."""
 
         # Read before the envelopes: a revoke while a lazy iterable runs stops the snapshot too.
         fence = self._fence
