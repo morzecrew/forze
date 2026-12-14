@@ -850,6 +850,9 @@ def attach_realtime_ws_route(
             # sleep) so the ordinary teardown never has to cancel it — a live sibling
             # at TaskGroup exit races any external cancellation of the endpoint task.
             while True:
+                if floor is not None:
+                    floor.drop_expired()  # a grant's end that nothing else saw moves it here
+
                 if floor is not None and floor.revision != session.floor_revision:
                     # Verified under an older floor: reconnect, and be verified under this one.
                     await _close_socket(WS_RECONNECT_CLOSE, _FLOOR_CHANGED_REASON)

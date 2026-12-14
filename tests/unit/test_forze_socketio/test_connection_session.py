@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import io
 from collections.abc import Awaitable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -44,7 +44,7 @@ from forze_socketio import (
     attach_realtime_connection,
     sweep_expired_connections,
 )
-from tests.support.security_floor import floor_record
+from tests.support.security_floor import advance_floor_clock, epoch_grant, floor_record
 
 # ----------------------- #
 
@@ -296,9 +296,11 @@ class TestIdentityEndsWithTheConnection:
 class TestSecurityFloorChange:
     """The sweep ends a connection whose credential was verified under an earlier floor."""
 
-    def _attached(self) -> tuple[AsyncServer, SecurityFloorState]:
-        floor = SecurityFloorState(policy_epoch=5)
-        floor.apply(floor_record(3), now=utcnow())
+    def _attached(
+        self, record: SecurityFloorRecord | None = None, *, policy_epoch: int = 5
+    ) -> tuple[AsyncServer, SecurityFloorState]:
+        floor = SecurityFloorState(policy_epoch=policy_epoch)
+        floor.apply(record or floor_record(3), now=utcnow())
         ctx = context_from_deps(Deps.plain({SecurityFloorDepKey: floor}))
         server = _server()
         attach_realtime_connection(server, resolve=_resolve, ctx_dep=lambda: ctx)
@@ -322,6 +324,18 @@ class TestSecurityFloorChange:
 
         assert await sweep_expired_connections(server, namespace="/") == 1
         assert await _kept(server) == {}
+
+    async def test_a_grant_that_ends_unobserved_is_found_by_the_sweep(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        server, _ = self._attached(floor_record(3, grants=(epoch_grant(2),)), policy_epoch=2)
+        await _connect(server, "ok")
+
+        assert await sweep_expired_connections(server, namespace="/") == 0
+
+        advance_floor_clock(monkeypatch, timedelta(hours=2))  # no operation, no refresh
+
+        assert await sweep_expired_connections(server, namespace="/") == 1
 
     async def test_a_reauth_after_it_verifies_under_the_new_floor(self) -> None:
         server, floor = self._attached()

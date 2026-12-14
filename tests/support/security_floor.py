@@ -1,9 +1,10 @@
-"""A ``security_epoch`` record as a store returns it, for tests that feed a floor directly, and
-a clock moved forward for the floor alone."""
+"""A ``security_epoch`` record as a store returns it, for tests that feed a floor directly, a
+recovery grant to put in one, and a clock moved forward for the floor alone."""
 
 from __future__ import annotations
 
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 
@@ -40,6 +41,20 @@ def floor_record(
         grants=list(grants),
         raised_at=now,
         reason="incident",
+    )
+
+
+def epoch_grant(admit_epoch: int, *, lasting: timedelta = timedelta(hours=1)) -> RecoveryGrant:
+    """A recovery grant admitting *admit_epoch* from now, for *lasting*."""
+
+    now = utcnow()
+
+    return RecoveryGrant(
+        admit_epoch=admit_epoch,
+        expires_at=now + lasting,
+        granted_at=now,
+        granted_by=uuid4(),
+        reason="restore",
     )
 
 

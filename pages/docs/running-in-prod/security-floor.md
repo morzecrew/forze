@@ -180,7 +180,8 @@ it reached the store.
 A running process enforces each grant's expiry at its next crypto operation, with no I/O. Past
 it, the process is below the floor again: every operation refuses with
 `core.crypto.policy_below_floor`, and a readiness check on the floor reports it not ready. The
-keyring is revoked as on a raise, so in-flight streams stop at their next frame.
+keyring is revoked as on a raise, so in-flight streams stop at their next frame, and a realtime
+connection admitted before the grant ended is closed at its next check, as after a raise (below).
 
 ## What a raise does to a running process
 

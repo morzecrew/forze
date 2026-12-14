@@ -27,7 +27,6 @@ from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyRef,
     KeyringDepKey,
-    RecoveryGrant,
     SecurityFloorDepKey,
     SecurityFloorState,
     StaticKeyDirectory,
@@ -65,7 +64,7 @@ from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
 from forze.testing.context import context_from_deps
 from forze_mock import MockDepsModule, MockKeyManagement, MockRouteConfig, MockState
-from tests.support.security_floor import advance_floor_clock, floor_record
+from tests.support.security_floor import advance_floor_clock, epoch_grant, floor_record
 from tests.support.security_floor_conformance import SECURITY_FLOOR_BATTERY, Check, audit_deps
 from tests.support.sqlite_store import sqlite_store
 
@@ -686,16 +685,8 @@ class TestTheGate:
     async def test_a_grant_that_ends_mid_stream_stops_it_at_the_next_chunk(
         self, path: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        now = utcnow()
-        grant = RecoveryGrant(
-            admit_epoch=2,
-            expires_at=now + timedelta(hours=1),
-            granted_at=now,
-            granted_by=_OPERATOR,
-            reason="restore",
-        )
         floor = SecurityFloorState(policy_epoch=2)  # no refresh: only an operation sees the end
-        floor.apply(floor_record(3, grants=(grant,)), now=now)
+        floor.apply(floor_record(3, grants=(epoch_grant(2),)), now=utcnow())
         ring = Keyring(
             kms=MockKeyManagement(),
             aead=AesGcmAead(),

@@ -1231,6 +1231,10 @@ async def sweep_expired_connections(
             connection: RealtimeConnection | None = session.get(CONNECTION_SESSION_KEY)
 
             mark: tuple[SecurityFloorState, int] | None = session.get(_FLOOR_SESSION_KEY)
+
+            if mark is not None:
+                mark[0].drop_expired()  # a grant's end that nothing else saw moves it here
+
             stale = mark is not None and mark[0].revision != mark[1]
 
             if connection is not None and (stale or connection.is_expired(moment)):

@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from datetime import UTC
+from datetime import UTC, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -50,7 +50,7 @@ from forze_fastapi.realtime import (
 )
 from forze_mock import MockDepsModule, MockState
 from tests.support.execution_context import context_from_deps
-from tests.support.security_floor import floor_record
+from tests.support.security_floor import advance_floor_clock, epoch_grant, floor_record
 
 # ----------------------- #
 
@@ -1361,9 +1361,7 @@ _ROUTE_TENANT = uuid4()
 # A tenant resolver of the deployment's own, beside the mock's fallback one on "main": the
 # real-on-one-route, fallback-on-another hybrid is tenanted on every route.
 _TENANCY = (
-    pytest.param(
-        Deps.routed({TenantResolverDepKey: {"api": lambda _ctx: object()}}), id="routed"
-    ),
+    pytest.param(Deps.routed({TenantResolverDepKey: {"api": lambda _ctx: object()}}), id="routed"),
     pytest.param(Deps.plain({TenantResolverDepKey: lambda _ctx: object()}), id="plain"),
 )
 
@@ -1404,9 +1402,7 @@ class TestTheRouteRequiresATenant:
         client, _ = _build(resolve=_hand_written, extra=(tenancy,))
 
         with client.websocket_connect("/realtime/ws?token=t") as ws:
-            ws.send_json(
-                {"type": "realtime.reauth", "cid": "r1", "auth": {"token": "untenanted"}}
-            )
+            ws.send_json({"type": "realtime.reauth", "cid": "r1", "auth": {"token": "untenanted"}})
             refused = ws.receive_json()
             # Still bound to its tenant: a reauth resolving that same tenant is accepted.
             ws.send_json({"type": "realtime.reauth", "cid": "r2", "auth": {"token": "t"}})
@@ -1431,12 +1427,18 @@ class TestTheRouteRequiresATenant:
 class TestSecurityFloorChange:
     """A connection verified under an earlier floor reconnects, and is verified again."""
 
-    def _build(self, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, SecurityFloorState]:
+    def _build(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        record: SecurityFloorRecord | None = None,
+        *,
+        policy_epoch: int = 5,
+    ) -> tuple[TestClient, SecurityFloorState]:
         from forze_fastapi.realtime import ws as ws_module
 
         monkeypatch.setattr(ws_module, "_EXPIRY_CHECK_CEILING_SECONDS", 0.05)
-        floor = SecurityFloorState(policy_epoch=5)
-        floor.apply(floor_record(3), now=utcnow())
+        floor = SecurityFloorState(policy_epoch=policy_epoch)
+        floor.apply(record or floor_record(3), now=utcnow())
         client, _ = _build(extra=(Deps.plain({SecurityFloorDepKey: floor}),))
 
         return client, floor
@@ -1460,6 +1462,19 @@ class TestSecurityFloorChange:
 
         assert caught.value.code == 1012
         assert caught.value.reason == "security floor changed - reauthenticate"
+
+    def test_a_grant_that_ends_unobserved_gets_1012(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client, _ = self._build(
+            monkeypatch, floor_record(3, grants=(epoch_grant(2),)), policy_epoch=2
+        )
+
+        with client.websocket_connect("/realtime/ws?token=expiring-soon") as ws:
+            advance_floor_clock(monkeypatch, timedelta(hours=2))  # no operation, no refresh
+
+            with pytest.raises(WebSocketDisconnect) as caught:
+                ws.receive_json()
+
+        assert caught.value.code == 1012
 
     def test_a_connection_admitted_after_it_stays(self, monkeypatch: pytest.MonkeyPatch) -> None:
         client, floor = self._build(monkeypatch)
