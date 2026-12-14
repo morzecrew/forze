@@ -759,6 +759,28 @@ class TestTheGate:
 
         assert _code(caught) == "core.crypto.policy_denied"
 
+    async def test_a_snapshot_taken_after_a_grant_ended_refuses_its_values(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        floor = SecurityFloorState(policy_epoch=2)  # no refresh: only an operation sees the end
+        floor.apply(floor_record(3, grants=(epoch_grant(2),)), now=utcnow())
+        ring = Keyring(
+            kms=MockKeyManagement(),
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            floor=floor,
+        )
+        envelope = unpack_envelope(await ring.encrypt(b"kept", tenant=None))
+        await ring.ensure_unwrapped([envelope], tenant=None)
+        advance_floor_clock(monkeypatch, timedelta(hours=2))
+
+        frozen = ring.freeze_decryptor([envelope], tenant=None)  # on the loop, then offloaded
+
+        with pytest.raises(CoreException) as caught:
+            frozen.decrypt_envelope_sync(envelope)
+
+        assert _code(caught) == "core.crypto.policy_below_floor"
+
     @pytest.mark.parametrize("path", ["encrypt_stream", "decrypt_stream", "open_frame"])
     async def test_a_grant_that_ends_mid_stream_stops_it_at_the_next_chunk(
         self, path: str, monkeypatch: pytest.MonkeyPatch

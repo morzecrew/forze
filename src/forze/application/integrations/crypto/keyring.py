@@ -1833,7 +1833,13 @@ class Keyring:
         missing (never warmed under this scope) is left out; decrypting its blob then
         raises ``cipher_not_warm``, exactly as the live path would. The snapshot answers
         only calls naming its own scope, and stops with ``core.crypto.key_revoked`` once
-        :meth:`revoke` runs; :meth:`purge` lets it finish."""
+        :meth:`revoke` runs; :meth:`purge` lets it finish. A recovery grant that has ended is
+        dropped here, on the loop, since the snapshot judges the floor as held."""
+
+        floor = self._floor
+
+        if floor is not None and floor.restricting:
+            floor.drop_expired()
 
         # Read before the envelopes: a revoke while a lazy iterable runs stops the snapshot too.
         fence = self._fence
