@@ -7397,8 +7397,8 @@ primitives:</p>
 </tr>
 <tr>
 <td><code>core.crypto.policy_denied</code></td>
-<td><code>validation</code></td>
-<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite; <code>ensure_evidence()</code> in enforce mode, when the component's current evidence fails a requirement</td>
+<td><code>validation</code>; <code>configuration</code> at wiring</td>
+<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite; <code>ensure_evidence()</code> in enforce mode, when the component's current evidence fails a requirement; as <code>configuration</code>, freezing deps whose policy's <code>suites</code> do not permit a suite a component uses, such as an access-token signer's</td>
 </tr>
 <tr>
 <td><code>core.crypto.key_purpose_mismatch</code></td>
@@ -7443,8 +7443,10 @@ primitives:</p>
 </tbody>
 </table>
 <p>A suite id, code or key can come from a header someone else wrote, and a <code>validation</code>
-error's details reach the caller. So <code>unknown_suite</code>, <code>policy_denied</code> and <code>key_purpose_mismatch</code>
-carry a fixed summary and no details, and never repeat the suite id, code or key they refused.</p>
+error's details reach the caller. So, as <code>validation</code> errors, <code>unknown_suite</code>, <code>policy_denied</code>
+and <code>key_purpose_mismatch</code> carry a fixed summary and no details, and never repeat the suite id,
+code or key they refused. The <code>configuration</code> <code>policy_denied</code> raised at wiring reaches an
+operator instead, and names the suite when the catalogue holds it, never otherwise.</p>
 <p>The <a href="../../identity-tenancy-enc/encryption/#post-quantum-primitives">typed ML-DSA keys</a> and the
 native self-test raise the last four. A length refusal names the expected size; no message carries
 key or signature bytes. <code>core.crypto.key_invalid</code> is not the AEAD's <code>core.crypto.aead_key_invalid</code>.</p>

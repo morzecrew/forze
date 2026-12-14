@@ -7209,6 +7209,16 @@ every issuer:</p>
   The default, <code>None</code>, allows any host.</li>
 <li>An IdP's signature algorithm is the IdP's to choose; <code>algorithms</code> only says which
   of its algorithms you accept. Moving off a classical algorithm waits on the IdP.</li>
+<li><strong>Crypto evidence.</strong> Wired as an <code>AuthnDepsModule</code> <code>token_verifiers</code> entry,
+  <code>ConfigurableOidcIdpVerifier</code> reports one <code>signature</code> record per entry in <code>algorithms</code>,
+  <code>oidc.&lt;issuer&gt;</code>, with its <code>jws/</code> suite when catalogued (an HMAC algorithm reports <code>mac</code>
+  and reads <code>unknown</code>). Under the strict presets an RS256 verifier fails <code>signature</code> with
+  <code>property_missing</code>; under a requirement that names <code>jws/rs256</code> in <code>legacy_suites</code> it
+  passes with <code>legacy_until</code>
+  (<a href="../authn/#crypto-evidence">authn</a> shows one). Without <code>allowed_endpoint_hosts</code> each
+  record carries <code>not_enforced</code>, since nothing then bounds where the keys come from, so
+  none passes: a finding that would pass reads <code>unknown</code>. These records are not checked
+  against a policy's <code>suites</code>.</li>
 <li>Discovery, <abbr title="JSON Web Key Set">JWKS</abbr>, introspection and whoami endpoints must be <code>https</code> (plain <code>http</code>
   only on a loopback host), and so must a vendor preset's token, <abbr title="JSON Web Key Set">JWKS</abbr> and
   <code>public_info</code> endpoints. Discovery, <abbr title="JSON Web Key Set">JWKS</abbr>, introspection and whoami do not

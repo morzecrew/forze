@@ -12275,6 +12275,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>FASTAPI_LOGGER_NAMES</code> lists every <code>fastapi.*</code> logger <code>forze_fastapi</code> logs under.</strong> Pass it to <code>bootstrap_logging(logger_names=...)</code> so those streams get forze's rendering and scrubbing without copying the names by hand.</p>
 </li>
+<li>
+<p><strong>Token signatures report crypto evidence.</strong> Asymmetric access-token signers report <code>signature</code> with a <code>jws/</code> suite, passkey routes <code>authn.webauthn.&lt;rp_id&gt;</code> per COSE algorithm, and <code>ConfigurableOidcIdpVerifier</code> <code>oidc.&lt;issuer&gt;</code> per algorithm. ML-DSA suites pass <code>PQ_STANDARD</code>'s <code>signature</code> requirement.</p>
+</li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
@@ -12345,6 +12348,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A Postgres document route unchecked without a spec registry names the fix:</strong> wire <code>PostgresLifecycleModule(documents=, specs=)</code>, which reconciles no inventory, with <code>forze_identity.spec_contributions()</code> for identity routes (<code>second_factors=True</code> or <code>webauthn=True</code> for second-factor or passkey ones).</p>
+</li>
+<li>
+<p><strong>A crypto policy's <code>suites</code> must permit the access token's.</strong> Otherwise the freeze refuses with <code>core.crypto.policy_denied</code>, in either mode; see <code>CryptoSuiteUser</code>. <strong>Breaking</strong> for <code>suites</code> lacking <code>jws/hs256</code>, the default, under <code>issue</code> and <code>verify</code>, and for a custom signer on an uncatalogued algorithm.</p>
 </li>
 <li>
 <p><strong>An <code>Aead</code> outside the suite catalogue is refused.</strong> <strong>Breaking:</strong> building a <code>Keyring</code> or <code>EnvelopeCipher</code> over one, or wiring a <code>CryptoDepsModule</code> with one, raises <code>configuration</code> (<code>core.crypto.aead_uncatalogued</code>) instead of warning. Re-seal its values under <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code> before upgrading.</p>

@@ -9467,6 +9467,16 @@ its built <code>Deps</code>, as <code>local_identity_deps</code> returns.</p>
 <td>for an HMAC signer, its algorithm and whether it has a <code>kid</code>; for an <code>Hs256Signer</code>, <code>shared_with</code> too</td>
 </tr>
 <tr>
+<td>the same</td>
+<td><code>signature</code></td>
+<td>for an asymmetric signer, its <code>jws/</code> suite when catalogued, its algorithm and whether it has a <code>kid</code>; custody <code>software</code> for a <code>LocalAsymmetricSigner</code> or an <code>MlDsaSigner</code></td>
+</tr>
+<tr>
+<td><code>authn.webauthn.&lt;rp_id&gt;</code>, per relying party and per entry in <code>WebAuthnConfig.algorithms</code>, when a route verifies passkeys</td>
+<td><code>signature</code></td>
+<td>its <code>cose/</code> suite when catalogued and the COSE id; the authenticator holds the key, so custody is not reported</td>
+</tr>
+<tr>
 <td><code>authn.password</code></td>
 <td><code>password_hash</code></td>
 <td><code>argon2id</code>, its three costs, and <code>memory_hard</code></td>
@@ -9504,6 +9514,41 @@ access-token signer has a <code>kid</code>. A record that reports otherwise fail
 <code>parameter_mismatch</code>, and enforcing refuses it as <code>crypto:mac:&lt;component&gt;</code>, such as
 <code>crypto:mac:authn.refresh_token</code> for an unnamed refresh pepper. See
 <a href="../../running-in-prod/production-posture/#crypto-assurance">the strict presets</a>.</p>
+<p><strong>Signatures are judged by suite.</strong> An <code>MlDsaSigner</code>, and a passkey on an ML-DSA algorithm,
+pass <code>PQ_STANDARD</code>'s <code>signature</code> requirement, which asks for <code>pq_signature</code>. <code>PQ_HIGH</code> also asks
+for <code>remote</code> custody and <code>verified</code> evidence, which neither reports. RS256, ES256 and EdDSA fail
+the requirement with <code>property_missing</code>, and a <code>legacy_suites</code> entry does not change that. To
+accept a classical suite for a while, name the suites in the requirement instead:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">UTC</span><span class="p">,</span> <span class="n">datetime</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoPurpose</span><span class="p">,</span> <span class="n">CryptoRequirement</span><span class="p">,</span> <span class="n">SuiteId</span>
+
+<span class="n">signature</span> <span class="o">=</span> <span class="n">CryptoRequirement</span><span class="p">(</span>
+    <span class="nb">id</span><span class="o">=</span><span class="s2">"signature"</span><span class="p">,</span>
+    <span class="n">purpose</span><span class="o">=</span><span class="n">CryptoPurpose</span><span class="o">.</span><span class="n">SIGNATURE</span><span class="p">,</span>
+    <span class="n">permitted_suites</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">({</span><span class="n">SuiteId</span><span class="p">(</span><span class="s2">"jws/ml-dsa-65"</span><span class="p">),</span> <span class="n">SuiteId</span><span class="p">(</span><span class="s2">"cose/ml-dsa-65"</span><span class="p">)}),</span>
+    <span class="n">legacy_suites</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">({</span><span class="n">SuiteId</span><span class="p">(</span><span class="s2">"jws/es256"</span><span class="p">),</span> <span class="n">SuiteId</span><span class="p">(</span><span class="s2">"cose/es256"</span><span class="p">)}),</span>
+    <span class="n">legacy_allowed_until</span><span class="o">=</span><span class="n">datetime</span><span class="p">(</span><span class="mi">2027</span><span class="p">,</span> <span class="mi">12</span><span class="p">,</span> <span class="mi">31</span><span class="p">,</span> <span class="n">tzinfo</span><span class="o">=</span><span class="n">UTC</span><span class="p">),</span>
+    <span class="n">owner</span><span class="o">=</span><span class="s2">"identity"</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Under it an ES256 signer passes with <code>legacy_until</code> until the date, then fails with
+<code>legacy_expired</code>.</p>
+<p><strong>The passkey records cover the algorithms a new passkey may use.</strong> A passkey keeps the one it
+was registered with, so a passkey on an algorithm since removed from <code>WebAuthnConfig.algorithms</code>
+still logs in, and no record reports it. A passing <code>signature</code> finding speaks for every passkey
+only once none is left on a removed algorithm; the listing reports each passkey's <code>alg</code>
+(<a href="#passkeys">passkeys</a>).</p>
+<p><strong>A crypto policy's <code>suites</code> must permit the access token's.</strong> With a policy registered, the
+registry refuses to freeze with <code>configuration</code> (<code>core.crypto.policy_denied</code>) when its <code>suites</code>
+do not permit the issuing signer's suite for <code>issue</code> and <code>verify</code>, or a verifier's for <code>verify</code>.
+The refusal names the component and the operation, and the suite when it is catalogued. It
+applies in either <code>mode</code>, and no <code>Exempt</code> lifts it. A policy that sets <code>suites</code>, say for a
+keyring's <code>read</code>, must also list the access token's suite, <code>jws/hs256</code> by default, under both
+<code>issue</code> and <code>verify</code>. A policy that leaves <code>suites</code> unset, as the presets do, permits every
+catalogued suite, so it refuses only a signer of your own whose algorithm the catalogue does not
+hold, such as <code>PS256</code> or <code>HS512</code>. Without a policy nothing is refused. Passkey algorithms are
+reported, never checked against <code>suites</code>.</p>
 <p><strong>Moving to a strict preset</strong> from secrets with no <code>kid</code> and unnamed peppers passes through two
 configurations it refuses. <a href="#signing-keys">Rotating the HS256 secret</a> to one with a <code>kid</code> keeps
 the old secret as a verifier with none until its last token expires, and that verifier fails as

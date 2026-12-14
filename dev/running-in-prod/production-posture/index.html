@@ -7606,7 +7606,8 @@ forze component uses it. A deployment over a keyring and local keys sees seven s
 under <code>PQ_STANDARD</code>: <code>bearer_secret</code>, <code>commitment</code>, <code>deterministic</code> (with no deterministic
 root), <code>mac</code>, <code>password_hash</code>, <code>signature</code> and <code>transport.kex</code>. A component that reports a
 purpose turns its target into one finding per record: <code>AuthnDepsModule</code> reports
-<code>bearer_secret</code>, <code>mac</code> and <code>password_hash</code>. <code>CryptoDepsModule</code> reports its decoders as
+<code>bearer_secret</code>, <code>mac</code> and <code>password_hash</code>, and <code>signature</code> for an asymmetric access-token
+signer or a passkey route. <code>CryptoDepsModule</code> reports its decoders as
 <code>plaintext:*</code>, which fails <code>aead_storage.plaintext</code> until it is given
 <code>plaintext=PlaintextAcceptance(default="reject")</code>
 (<a href="../../identity-tenancy-enc/encryption/#turning-tolerance-off">turning tolerance off</a>). A TLS
@@ -7646,9 +7647,12 @@ finding, as <code>crypto_assessment</code>; without a policy it holds the record
 its one, <code>crypto.archive/fzec1</code>; each passes on its key backend's, so a backend held only inside
 one of them is judged too. Only what the registry keeps reports: a keyring another registration
 replaced is not judged, and nor is a sealer passed straight to an export or import.</p>
-<p><code>AuthnDepsModule</code> reports its token lengths, peppers, HMAC access-token signers and password
-costs, under <code>bearer_secret</code>, <code>mac</code> and <code>password_hash</code>, however it is wired
-(<a href="../../integrations/authn/#crypto-evidence">authn</a>).
+<p><code>AuthnDepsModule</code> reports its token lengths, peppers, access-token signers, passkey algorithms
+and password costs, under <code>bearer_secret</code>, <code>mac</code>, <code>signature</code> and <code>password_hash</code>, however it
+is wired (<a href="../../integrations/authn/#crypto-evidence">authn</a>). An <abbr title="OpenID Connect">OIDC</abbr> verifier reports the
+algorithms it accepts (<a href="../../integrations/oidc/#notes"><abbr title="OpenID Connect">OIDC</abbr></a>). A policy whose <code>suites</code> do not
+permit an access-token signer's suite refuses the freeze with <code>core.crypto.policy_denied</code>, in
+either mode.
 Other components use those purposes and report nothing yet, so a requirement on one still reads
 <code>unknown</code> wherever no record matches it.</p>
 <h3 id="refusals-that-need-no-policy">Refusals that need no policy<a class="headerlink" href="#refusals-that-need-no-policy" title="Permanent link">&para;</a></h3>
