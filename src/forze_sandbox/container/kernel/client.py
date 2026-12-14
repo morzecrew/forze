@@ -131,10 +131,9 @@ def leg(docker_host: str, *, target: str) -> TransportLeg:
     """The leg to the daemon at *docker_host*, an endpoint :func:`endpoint` accepts.
 
     ``unix://`` is a Unix socket, ``tcp://`` and ``http://`` are plaintext, and ``https://``
-    verifies the chain and the hostname, TLS 1.2 and up: on httpx's default context for the
-    API calls, and on Python's for the one that carries standard input. Neither takes a
-    context forze builds, and the client brings its own transport, so no environment proxy
-    carries it.
+    verifies the chain and the hostname, TLS 1.2 and up, on httpx's default context: the API
+    calls and the one that carries standard input alike. It takes no context forze builds,
+    and the client brings its own transport, so no environment proxy carries it.
 
     :param docker_host: The daemon's endpoint.
     :param target: What the leg is judged and exempted under.

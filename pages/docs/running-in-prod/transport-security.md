@@ -372,8 +372,8 @@ runs in. Either one refusing halts the run.
   the scope that runs it.
 - **Passes with:** `https://`, which verifies the chain and the hostname; or, in production, a
   Unix socket or loopback daemon the policy declares with a `LocalLeg`.
-- **Trust roots:** httpx's bundle (certifi's, or `SSL_CERT_FILE`) for API calls, and the system's
-  store for the call carrying standard input.
+- **Trust roots:** httpx's bundle (certifi's, or `SSL_CERT_FILE`), for the API calls and the call
+  carrying standard input alike.
 - **TLS floor:** TLS 1.2. No policy context reaches the client, so a TLS 1.3 policy floor is a
   `TLS floor below policy` finding.
 
