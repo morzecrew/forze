@@ -750,12 +750,6 @@ class HttpClient(HttpClientPort):
 
             return
 
-        if transport_guard is not None and transport_guard is not self.__guard:
-            # The service is among the open legs it judges.
-            self.__adopt(transport_guard, self.__target)
-            self.__admitted.append(base_url)
-            return
-
         held = self.__lane_context(target)
 
         # httpx reads the proxy environment as it builds a client: one built now must route as
@@ -771,7 +765,13 @@ class HttpClient(HttpClientPort):
                 "would route differently. Close and open the HTTP client again."
             )
 
-        self.__admit(base_url, target, held)
+        if transport_guard is not None and transport_guard is not self.__guard:
+            # The service is among the open legs it judges, on the context it runs on.
+            self.__adopt(transport_guard, self.__target)
+            self.__admitted.append(base_url)
+
+        else:
+            self.__admit(base_url, target, held)
 
         if held is not None:
             self.__open_lane(base_url, held)

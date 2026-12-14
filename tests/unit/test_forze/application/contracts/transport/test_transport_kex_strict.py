@@ -752,6 +752,36 @@ class TestAnHttpClient:
         assert ledger_peer.negotiated == ["SecP384r1MLKEM1024", "SecP384r1MLKEM1024"]
         assert _status(guard, ledger, "http_service:ledger")[0] == "pass"
 
+    async def test_a_service_a_new_guard_brings_gets_the_client_its_list_needs(
+        self, pki: Pki
+    ) -> None:
+        guard, _ = _two_lists(pki)
+        runtime, ledger = _two_lists(pki)
+        client = HttpClient()
+
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="good", pki=pki, groups="SecP384r1MLKEM1024") as ledger_peer,
+            TlsPeer(mode="tls12", pki=pki) as legacy,
+        ):
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            # Each with a guard the open client does not hold, as a runtime started after it.
+            client.admit_service(
+                ledger_peer.url, target="http_service:ledger", transport_guard=runtime
+            )
+            client.admit_service(legacy.url, target="http_service:legacy", transport_guard=runtime)
+
+            try:
+                await client.request("GET", f"{ledger_peer.url}/entries")
+                await client.request("GET", f"{legacy.url}/entries")
+
+            finally:
+                await client.close()
+
+        assert ledger_peer.negotiated == ["SecP384r1MLKEM1024", "SecP384r1MLKEM1024"]
+        assert legacy.received.count(b"GET /") == 1
+        assert _status(runtime, ledger, "http_service:ledger")[0] == "pass"
+
     async def test_a_service_declared_before_it_opens_gets_its_own_client_too(
         self, pki: Pki
     ) -> None:
