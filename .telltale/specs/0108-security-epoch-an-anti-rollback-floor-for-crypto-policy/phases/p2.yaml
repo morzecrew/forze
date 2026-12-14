@@ -353,3 +353,15 @@ entries:
   note: |-
     Close-out: drift total. The old log's last count, after D-1717: **Drift count: 5.** Eighteen entries, D-1700 to D-1717: D-1702, D-1705, D-1706, D-1716 and
     D-1717 `drift`; D-1700 and D-1714 `discovery`; the rest `spec-gap`. telltale counts 4 drift entries here: D-1716 (`drift`, decided, no proposed row) is carried as a note, as are D-1700, D-1713, D-1714 and D-1715.
+- n: 26
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-14T01:50:34Z"
+  attempt: 1
+  claim: |-
+    Under rows 5 and 7 (ASSUMED), found in review of #1166 (finding on src/forze/application/execution/crypto/floor.py:78): row 5 puts the security_epoch record on any document backend and row 7 makes a grant the way back from a withdrawal, but neither says what happens when the record's own store seals it with the keyring. On SQLite every row and the store's token key are sealed through the keyring's gated encrypt/decrypt, so withdrawing read of that suite made the record (and the whole store at its next probe) unreadable, and withdrawing issue of it made the record unwritable: no grant or further raise could ever be written. Owner chose to refuse at the command (option B): raise refuses withdrawing a pair the record's store needs with precondition core.crypto.floor_store_dependency; startup is untouched (row 8). Depended on: issue under the keyring's current sealing suite (every write of the record seals under it; a cipher with no aead falls back to the read suites); read under the suites the record's row and the store's token key are actually sealed under, read from their envelope headers without opening them, since after the keyring moves suites the row is re-sealed at the next raise but nothing re-seals the token key, so read of the store's original suite stays refused there. A store tells the floor through KeyringSealedStore.keyring_dependencies on its query port (SQLite's document adapter implements it); Postgres, Mongo and the mock hold the record unsealed, do not implement it, and refuse nothing. Also tests/unit/test_forze/application/execution/test_security_floor.py:407 (the token key's suite) and :442 (a store that does not seal accepts it); :378 failed before the change with DID NOT RAISE.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:378
+  action: decided
+  proposal: |-
+    ASSUMED: A withdrawal of a pair the security_epoch record's own store reads or writes it through is refused by `raise` with `precondition` (`core.crypto.floor_store_dependency`), never at startup. A store that seals the record with the keyring (SQLite) needs `issue` under the keyring's sealing suite, and `read` under the suites the record's row and the store's own key are sealed under, read from their envelope headers. A store that does not seal the record refuses nothing. The operator rotates the keyring onto another suite first.
