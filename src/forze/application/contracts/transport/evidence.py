@@ -195,7 +195,8 @@ class _Source:
     build: Callable[[], ssl.SSLContext] | None = None
     """Builds the probe's context, for a source a probe renews."""
     context: ssl.SSLContext | None = None
-    """The context it built, which each probe of the source reuses."""
+    """The context it built, which each probe of the source reuses; for a strict admission
+    refused before any probe, the context it brought."""
     host: str = ""
     port: int = 0
     probing: bool = False
@@ -410,13 +411,15 @@ class TransportEvidence:
 
             return entry is not None and (owner, "leg", (leg.host or "", leg.port)) in entry.sources
 
-    def shortfall(self, target: str, origin: Origin) -> str | None:
-        """What the latest admission to *origin* under *target* showed short of a pass:
-        ``failed`` where the peer refused the handshake, else its limitation, such as
-        ``not_verified`` for a handshake that did not complete or verify in time.
+    def shortfall(self, target: str, origin: Origin, context: ssl.SSLContext) -> str | None:
+        """What the latest admission to *origin* under *target* on *context* showed short of a
+        pass: ``failed`` where the peer refused the handshake or its certificate, else its
+        limitation, such as ``not_verified`` for a handshake that did not complete in time.
 
-        :returns: The shortfall, or ``None`` where no admission to *origin* is held or it showed
-            none.
+        :param context: The context the admission brought, which only its own client holds, so
+            another client's admission to the same origin is never read.
+        :returns: The shortfall, or ``None`` where no such admission is held, or it showed none
+            or no fact.
         """
 
         with self._lock:
@@ -424,7 +427,9 @@ class TransportEvidence:
             observations = [
                 source.observation
                 for key, source in (entry.sources.items() if entry is not None else ())
-                if key[1:3] == ("leg", origin) and source.observation is not None
+                if key[1:3] == ("leg", origin)
+                and source.context is context
+                and source.observation is not None
             ]
 
         latest = max(observations, key=lambda each: each.observed_at, default=None)
@@ -515,7 +520,7 @@ class TransportEvidence:
             or leg.host is None
             or leg.port is None
         ):
-            target.sources[key] = _Source(observation=_unobservable(route))
+            target.sources[key] = _Source(observation=_unobservable(route), context=context)
             self._refold(name, target)
             return False
 
@@ -536,7 +541,7 @@ class TransportEvidence:
 
         # Not held to the leg's own list: another requirement's, or none.
         if offered is None or not set(offered) <= set(groups):
-            target.sources[key] = _Source(observation=_not_enforced())
+            target.sources[key] = _Source(observation=_not_enforced(), context=context)
             self._refold(name, target)
             return False
 

@@ -152,8 +152,9 @@ def admit(
         # A server that completed no handshake left no evidence to read: it was not verified.
         shortfalls.append(
             None
-            if evidence is None
-            else evidence.shortfall(each.target, (each.host or "", each.port)) or "not_verified"
+            if evidence is None or context is None
+            else evidence.shortfall(each.target, (each.host or "", each.port), context)
+            or "not_verified"
         )
 
     raise exc.configuration(

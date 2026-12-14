@@ -382,6 +382,53 @@ class TestKafka:
             finally:
                 await routed.close()
 
+    @pytest.mark.usefixtures("quiet")
+    async def test_a_tenant_s_refusal_names_what_its_own_probes_showed(
+        self, pki: Pki, down: int
+    ) -> None:
+        one, two = UUID(int=1), UUID(int=2)
+        servers: dict[str, str] = {}
+
+        class _Secrets:
+            async def resolve_str(self, ref: SecretRef) -> str:
+                return servers[ref.path]
+
+            async def exists(self, ref: SecretRef) -> bool:
+                return True
+
+        routed = RoutedKafkaClient(
+            secrets=_Secrets(),
+            secret_ref_for_tenant={one: SecretRef(path="one"), two: SecretRef(path="two")},
+            tenant_provider=lambda: None,
+            connection_config=KafkaConfig(security_protocol="SSL"),
+        )
+        await routed.startup(
+            transport_guard=_strict(pki.ca_file), transport_target="forze_kafka:tenants"
+        )
+
+        try:
+            with TlsPeer(mode="good", pki=pki, raw=True) as hybrid:
+                with TlsPeer(mode="good", pki=pki, raw=True, groups="X25519") as classical:
+                    gone = classical.port
+                    servers["one"] = f"localhost:{gone},localhost:{hybrid.port}"
+
+                    # Built on its second server; its first stays in the record, failed.
+                    async with routed.client_scope(one):
+                        pass
+
+                # Nothing answers on the first tenant's failed server now.
+                servers["two"] = f"localhost:{gone},localhost:{down}"
+
+                with pytest.raises(CoreException) as caught:
+                    async with routed.client_scope(two):
+                        pass
+
+        finally:
+            await routed.close()
+
+        _refused(caught)
+        assert caught.value.details["servers"] == ["not_verified", "not_verified"]  # type: ignore[index]
+
     async def test_bootstrap_servers_none_of_which_passes_are_refused_each_named(
         self, pki: Pki, down: int
     ) -> None:
