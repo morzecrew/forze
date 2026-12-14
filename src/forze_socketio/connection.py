@@ -23,6 +23,7 @@ from datetime import datetime
 from inspect import isawaitable
 from typing import (
     Any,
+    Final,
     final,
 )
 from uuid import UUID
@@ -37,6 +38,7 @@ from forze.application.contracts.authn import (
     bind_authn_admission,
     current_authn_admission,
 )
+from forze.application.contracts.crypto import SecurityFloorDepKey, SecurityFloorState
 from forze.application.contracts.realtime import Audience
 from forze.application.contracts.tenancy import TenantIdentity, require_tenant_global
 from forze.application.execution import ExecutionContext, ExecutionRuntime
@@ -227,9 +229,9 @@ _ACCEPTED_KEY = "forze.accepted_namespaces"
 """Engine.IO session key holding the namespaces whose connect this layer accepted on the
 connection — not one still connecting — so a turn-away can tell what closing it would end."""
 
-_SharedIdentities = dict[tuple[int, str], "asyncio.Task[_Resolved]"]
-"""Keyed by the resolver's identity, so any callable can be one, and the credential's
-fingerprint."""
+_SharedIdentities = dict[tuple[int, str, tuple[int, int] | None], "asyncio.Task[_Resolved]"]
+"""Keyed by the resolver's identity, so any callable can be one, the credential's fingerprint,
+and the security floor with its revision, so a floor change verifies the credential again."""
 
 
 def _credential_key(auth: Any) -> str | None:
@@ -288,6 +290,11 @@ async def _best_effort[**P](
 
 
 # ....................... #
+
+
+_FLOOR_SESSION_KEY: Final[str] = "forze.security_floor"
+"""Session key holding the security floor and its revision when the connection's credential was
+last verified; the expiry sweep disconnects it once the revision moves."""
 
 
 def _serving_context(runtime: ExecutionRuntime) -> ExecutionContext:
@@ -484,6 +491,32 @@ class _ConnectionLifecycle:
 
     # ....................... #
 
+    def _floor_mark(self) -> tuple[SecurityFloorState, int] | None:
+        """The security floor the serving context registers, with its revision now; ``None``
+        without one, or with no context to ask."""
+
+        if self.ctx_dep is not None:
+            ctx = self.ctx_dep()
+
+        elif self.runtime is not None:
+            try:
+                ctx = self.runtime.get_context()
+
+            except CoreException:
+                return None
+
+        else:
+            return None
+
+        if not ctx.deps.exists(SecurityFloorDepKey):
+            return None
+
+        floor = ctx.deps.provide(SecurityFloorDepKey)
+
+        return floor, floor.revision
+
+    # ....................... #
+
     async def on_reauth(self, sid: str, data: Any = None) -> dict[str, Any]:
         """``realtime.reauth {token, ...}``: re-verify credentials in place.
 
@@ -509,6 +542,7 @@ class _ConnectionLifecycle:
             )
 
         connect = SocketIOConnect(sid=sid, namespace=self.namespace, environ={}, auth=data)
+        floor_mark = self._floor_mark()
 
         try:
             refreshed, authn_admission = await _resolve(self.resolve, connect)
@@ -554,6 +588,7 @@ class _ConnectionLifecycle:
         session[IDENTITY_SESSION_KEY] = refreshed.authn
         session[AUTHN_ADMISSION_SESSION_KEY] = authn_admission
         session[CONNECTION_SESSION_KEY] = refreshed
+        session[_FLOOR_SESSION_KEY] = floor_mark
         await self.sio.save_session(sid, session, namespace=self.namespace)
 
         return {"ok": True}
@@ -608,14 +643,17 @@ class _ConnectionLifecycle:
 
     # ....................... #
 
-    async def _identify(self, connect: SocketIOConnect) -> _Resolved:
+    async def _identify(
+        self, connect: SocketIOConnect, floor_mark: tuple[SecurityFloorState, int] | None
+    ) -> _Resolved:
         """Resolve the connect, or reuse what this Engine.IO connection already resolved.
 
         With :attr:`share_identity`, the namespaces one Engine.IO connection opens with the
-        same credential, through the same resolver, share one resolution: a connect arriving
-        while another is resolving waits for it rather than verifying the credential again.
-        A failed resolution is not kept, so the next connect tries afresh, and an identity
-        that has expired is resolved again.
+        same credential, through the same resolver, under the same *floor_mark*, share one
+        resolution: a connect arriving while another is resolving waits for it rather than
+        verifying the credential again. A failed resolution is not kept, so the next connect
+        tries afresh, and an identity that has expired, or one resolved before the security
+        floor last changed, is resolved again.
         """
 
         if not self.share_identity:
@@ -629,7 +667,8 @@ class _ConnectionLifecycle:
 
         eio_session = await self.sio.eio.get_session(eio_sid)
         shared: _SharedIdentities = eio_session.setdefault(_SHARED_IDENTITY_KEY, {})
-        key = (id(self.resolve), credential)
+        floor = None if floor_mark is None else (id(floor_mark[0]), floor_mark[1])
+        key = (id(self.resolve), credential, floor)
         task = shared.get(key)
 
         if task is None or not _reusable(task):
@@ -865,6 +904,7 @@ class _ConnectionLifecycle:
         session.pop(IDENTITY_SESSION_KEY, None)
         session.pop(AUTHN_ADMISSION_SESSION_KEY, None)
         connection: RealtimeConnection | None = session.pop(CONNECTION_SESSION_KEY, None)
+        session.pop(_FLOOR_SESSION_KEY, None)
         await self.sio.save_session(sid, session, namespace=self.namespace)
 
         return connection
@@ -899,12 +939,14 @@ class _ConnectionLifecycle:
             negotiate_realtime_protocol(auth.get("protocol") if isinstance(auth, Mapping) else None)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
 
         async def authenticate() -> _Resolved:
-            resolved = await self._identify(connect)
+            resolved = await self._identify(connect, floor_mark)
             self._require_tenancy(resolved[0])
 
             return resolved
 
         await self._staged("protocol", negotiate)
+        # Read before the credential is verified: a raise during authentication disconnects it.
+        floor_mark = self._floor_mark()
         connection, authn_admission = await self._staged("auth", authenticate)
 
         if not await self._goes_on(sid):
@@ -920,6 +962,7 @@ class _ConnectionLifecycle:
         session[IDENTITY_SESSION_KEY] = connection.authn
         session[AUTHN_ADMISSION_SESSION_KEY] = authn_admission
         session[CONNECTION_SESSION_KEY] = connection
+        session[_FLOOR_SESSION_KEY] = floor_mark
         await self.sio.save_session(sid, session, namespace=self.namespace)
 
         if self.replay_enabled:
@@ -1162,7 +1205,8 @@ async def sweep_expired_connections(
     namespace: str = "/",
     now: datetime | None = None,
 ) -> int:
-    """Disconnect connections whose credential has expired; return how many.
+    """Disconnect connections whose credential has expired, or that were verified before the
+    security floor last changed; return how many.
 
     Identity is bound once at connect, so without this a socket outlives the
     credential that authenticated it. Run it periodically (see
@@ -1186,7 +1230,14 @@ async def sweep_expired_connections(
 
             connection: RealtimeConnection | None = session.get(CONNECTION_SESSION_KEY)
 
-            if connection is not None and connection.is_expired(moment):
+            mark: tuple[SecurityFloorState, int] | None = session.get(_FLOOR_SESSION_KEY)
+
+            if mark is not None:
+                mark[0].drop_expired()  # a grant's end that nothing else saw moves it here
+
+            stale = mark is not None and mark[0].revision != mark[1]
+
+            if connection is not None and (stale or connection.is_expired(moment)):
                 await sio.disconnect(sid, namespace=namespace)
                 dropped += 1
 

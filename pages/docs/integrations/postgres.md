@@ -161,8 +161,13 @@ bound routes is a finding (see the rules below). Passing one to `build_runtime(s
 turns on inventory reconciliation, which refuses every other bound route the inventory leaves
 out, such as a counter or an idempotency route. To check the tables without adopting the
 inventory, give the registry to `PostgresLifecycleModule` only. It must catalogue your own
-document routes; the framework-owned ones it may leave out. The module opens the pool too, so
-it replaces a `postgres_lifecycle_step` of your own:
+document routes; the framework-owned ones it may leave out. With
+`CryptoDepsModule(floor_record=True)`, this setup alone does not run the floor: no deps module
+names its spec, so the floor step reads it only from `build_runtime(specs=...)`. Catalogue
+`security_floor_contributions()` there, and this registry may leave it out like the other
+framework specs. Left out of both, the boot refuses the floor route with
+`postgres_schema_spec_uncatalogued`. The module opens the pool too, so it replaces a
+`postgres_lifecycle_step` of your own:
 
 ```python
 from forze.application.contracts.inventory import SpecRegistry

@@ -2,11 +2,13 @@
 
 ``forze schema`` prints the table of each of these, so a test that covers "every framework
 spec" takes them from here: the identity plane's nineteen, its three second-factor ones and
-its passkey one, audit, progress jobs, the realtime mailbox and cursors, and stored files.
+its passkey one, audit, progress jobs, the realtime mailbox and cursors, stored files, and the
+security floor.
 """
 
 from typing import Any
 
+from forze.application.contracts.crypto import security_floor_contributions
 from forze.application.contracts.document import DocumentSpec
 from forze.application.contracts.inventory import (
     FrozenSpecRegistry,
@@ -41,6 +43,7 @@ def framework_contributions() -> SpecRegistry:
             mailbox=realtime_mailbox_spec(), cursor=realtime_cursor_spec()
         ),
         STORED_FILES.document_contributions(),
+        security_floor_contributions(),
     )
 
 
