@@ -261,7 +261,12 @@ class TransportEvidence:
             # A tenant's own client admits its leg again: the pool already recorded it, and
             # only the client being built for that source can settle it.
             if tenant is None and target.routed:
-                if building is not None and (building, "leg", origin) in target.sources:
+                if building is not None and (
+                    (building, "leg", origin) in target.sources
+                    # Another origin the client tries while it is built, such as a later
+                    # bootstrap server: the build's own, and forgotten with it.
+                    or (groups is not None and any(key[0] == building for key in target.sources))
+                ):
                     tenant = building
 
                 # Any other admission under the pool's target is a strict leg's own, judged on
@@ -335,6 +340,33 @@ class TransportEvidence:
                 self._refold(leg.target, entry)
 
         return passed
+
+    def shortfall(self, target: str, origin: Origin) -> str | None:
+        """What the latest admission to *origin* under *target* showed short of a pass:
+        ``failed`` where the peer refused the handshake, else its limitation, such as
+        ``not_verified`` for a handshake that did not complete or verify in time.
+
+        :returns: The shortfall, or ``None`` where no admission to *origin* is held or it showed
+            none.
+        """
+
+        with self._lock:
+            entry = self._targets.get(target)
+            observations = [
+                source.observation
+                for key, source in (entry.sources.items() if entry is not None else ())
+                if key[1:3] == ("leg", origin) and source.observation is not None
+            ]
+
+        latest = max(observations, key=lambda each: each.observed_at, default=None)
+
+        if latest is None:
+            return None
+
+        if latest.verification == "failed":
+            return "failed"
+
+        return min(latest.limitations, default=None)
 
     # ....................... #
 

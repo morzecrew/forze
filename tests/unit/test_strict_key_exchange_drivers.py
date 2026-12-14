@@ -6,6 +6,7 @@ OpenSSL 3.5) and are skipped on any other."""
 
 from __future__ import annotations
 
+import socket
 import ssl
 from datetime import timedelta
 from typing import Any, cast
@@ -200,40 +201,99 @@ class TestKafka:
         _refused(caught)
         assert bytes(peer.received) == b""
 
-    async def test_a_tenant_s_client_with_its_own_ca_file_is_built_and_held(self, pki: Pki) -> None:
+    async def _open_tenant(
+        self, bootstrap: str, guard: TransportGuard, config: KafkaConfig
+    ) -> None:
         tenant = UUID(int=1)
 
-        with TlsPeer(mode="good", pki=pki, raw=True) as peer:
+        class _Secrets:
+            async def resolve_str(self, ref: SecretRef) -> str:
+                return bootstrap
 
-            class _Secrets:
-                async def resolve_str(self, ref: SecretRef) -> str:
-                    return f"localhost:{peer.port}"
+            async def exists(self, ref: SecretRef) -> bool:
+                return True
 
-                async def exists(self, ref: SecretRef) -> bool:
-                    return True
+        routed = RoutedKafkaClient(
+            secrets=_Secrets(),
+            secret_ref_for_tenant={tenant: SecretRef(path="t")},
+            tenant_provider=lambda: None,
+            connection_config=config,
+        )
+        await routed.startup(transport_guard=guard, transport_target="forze_kafka:tenants")
 
-            # A CA file beside the policy's: the pool cannot tell what the client will run on,
-            # so the client's own admission settles it.
-            routed = RoutedKafkaClient(
-                secrets=_Secrets(),
-                secret_ref_for_tenant={tenant: SecretRef(path="t")},
-                tenant_provider=lambda: None,
-                connection_config=KafkaConfig(security_protocol="SSL", ssl_cafile=pki.ca_file),
-            )
-            await routed.startup(
-                transport_guard=_strict(pki.ca_file), transport_target="forze_kafka:tenants"
-            )
+        try:
+            async with routed.client_scope(tenant):
+                pass
 
-            try:
-                with pytest.raises(KafkaConnectionError):
-                    async with routed.client_scope(tenant):
-                        pass
+        finally:
+            await routed.close()
 
-            finally:
-                await routed.close()
+    @pytest.fixture
+    def down(self) -> int:
+        """A port nothing listens on."""
+
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+
+            return unused.getsockname()[1]
+
+    async def test_a_tenant_s_client_with_its_own_ca_file_is_built_and_held(self, pki: Pki) -> None:
+        # A CA file beside the policy's: the pool cannot tell what the client will run on, so the
+        # client's own admission settles it.
+        config = KafkaConfig(security_protocol="SSL", ssl_cafile=pki.ca_file)
+
+        with (
+            TlsPeer(mode="good", pki=pki, raw=True) as peer,
+            pytest.raises(KafkaConnectionError),
+        ):
+            await self._open_tenant(f"localhost:{peer.port}", _strict(pki.ca_file), config)
 
         assert b"aiokafka" in bytes(peer.received)
         assert set(peer.negotiated) == {HYBRID}
+
+    async def test_a_bootstrap_server_that_is_down_leaves_the_next_to_admit(
+        self, pki: Pki, down: int
+    ) -> None:
+        with (
+            TlsPeer(mode="good", pki=pki, raw=True) as peer,
+            pytest.raises(KafkaConnectionError),
+        ):
+            await self._open(f"localhost:{down},localhost:{peer.port}", _strict(pki.ca_file))
+
+        assert b"aiokafka" in bytes(peer.received)
+        assert set(peer.negotiated) == {HYBRID}
+
+    async def test_a_tenant_s_bootstrap_server_that_is_down_leaves_the_next_to_admit(
+        self, pki: Pki, down: int
+    ) -> None:
+        config = KafkaConfig(security_protocol="SSL")
+        guard = _strict(pki.ca_file)
+
+        with (
+            TlsPeer(mode="good", pki=pki, raw=True) as peer,
+            pytest.raises(KafkaConnectionError),
+        ):
+            await self._open_tenant(f"localhost:{down},localhost:{peer.port}", guard, config)
+
+        assert b"aiokafka" in bytes(peer.received)
+        assert set(peer.negotiated) == {HYBRID}
+        # What each server showed went with the build that tried it.
+        assert guard.evidence is not None
+        assert guard.evidence.ledger.current("forze_kafka:tenants", CryptoPurpose.TRANSPORT) is None
+
+    async def test_bootstrap_servers_none_of_which_passes_are_refused_each_named(
+        self, pki: Pki, down: int
+    ) -> None:
+        with (
+            TlsPeer(mode="good", pki=pki, raw=True, groups="X25519") as peer,
+            pytest.raises(CoreException) as caught,
+        ):
+            await self._open(f"localhost:{down},localhost:{peer.port}", _strict(pki.ca_file))
+
+        _refused(caught)
+        # By the order listed, never by host.
+        assert caught.value.details["servers"] == ["not_verified", "failed"]  # type: ignore[index]
+        assert bytes(peer.received) == b""
 
 
 class _Token:

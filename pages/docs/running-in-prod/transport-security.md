@@ -185,7 +185,8 @@ runs in. Either one refusing halts the run.
 ## Kafka
 
 - **Read from:** `KafkaConfig.security_protocol`. `SSL` and `SASL_SSL` are TLS, `PLAINTEXT` and
-  `SASL_PLAINTEXT` are plaintext. The first bootstrap server names the leg's host.
+  `SASL_PLAINTEXT` are plaintext. The first bootstrap server names the leg's host; under
+  strict key exchange, the first that passes does.
 - **Always a network leg:** the client goes on to every broker the cluster advertises, so a
   loopback bootstrap is not a local leg and a `LocalLeg` does not cover it.
 - **Passes with:** `SSL` or `SASL_SSL`, which always verify the chain and the hostname.
@@ -195,6 +196,12 @@ runs in. Either one refusing halts the run.
 - **Consumers:** each consumer a client creates is judged before it connects, under the client's
   target, by the latest guard the client was given. A consumer the client already holds connects
   nothing new and is not judged again.
+- **Strict key exchange:** the client probes each bootstrap server in the order listed and is
+  admitted on the first that passes, so a server that is down does not refuse the client while
+  a later one passes. Client creation then waits for up to one probe bound per listed server. A
+  client none of whose servers passes is refused, with what each server's handshake showed, by
+  the order listed, in the refusal's `servers` detail: `failed` where the peer refused the
+  permitted groups, `not_verified` where no handshake completed or verified in time.
 
 ## S3, SQS and SageMaker
 
@@ -484,7 +491,8 @@ posture = ProductionPosture(
   groups fails the handshake: the leg never falls back to a classical one.
 - **The admission.** Before the client's first connection, forze completes one handshake on that
   same context, writes no application byte, and closes. Client creation waits for it for up to 5
-  seconds, the name lookup included, on the calling thread. Only a handshake that is `pass`
+  seconds, the name lookup included, on the calling thread; a Kafka client, which probes its
+  bootstrap servers in turn, waits up to that per listed server. Only a handshake that is `pass`
   admits the leg. Anything else, a classical or TLS 1.2 peer, a certificate that does not verify,
   a timeout, is refused with code `core.transport.refused` and the rule
   `key exchange requirement unmet`, naming the target and never a host. A later client on the

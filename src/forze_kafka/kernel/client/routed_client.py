@@ -59,6 +59,14 @@ class RoutedKafkaClient(DsnRoutedTenantClientBase[KafkaClient], KafkaClientPort)
 
         return transport.leg(creds, self.connection_config, target=self.leg_target, policy=policy)
 
+    def admitted_legs(
+        self, client: KafkaClient, legs: tuple[TransportLeg, ...]
+    ) -> tuple[TransportLeg, ...]:
+        # The client was admitted on the first bootstrap server that passed.
+        opened = client.transport_leg
+
+        return legs if opened is None else (opened,)
+
     async def initialize_client(self, tenant_id: UUID, creds: str) -> KafkaClient:
         client = KafkaClient()
         await client.initialize(

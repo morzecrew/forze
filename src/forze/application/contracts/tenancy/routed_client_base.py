@@ -272,6 +272,15 @@ class RoutedTenantClientBase(Generic[C]):
 
         return None if leg is None else (leg,)
 
+    def admitted_legs(self, client: C, legs: tuple[TransportLeg, ...]) -> tuple[TransportLeg, ...]:
+        """The legs of *legs* the pool confirms once *client* is built: all of them, by default.
+
+        Override it for a client admitted on one of several alternatives, such as the first
+        bootstrap server that passes, to confirm the one it was admitted on.
+        """
+
+        return legs
+
     # ....................... #
 
     async def _create_client(self, tenant_id: UUID) -> C:
@@ -296,7 +305,7 @@ class RoutedTenantClientBase(Generic[C]):
             try:
                 # Admitted again: a strict leg the client's own admission never settled is
                 # refused here.
-                for leg in legs or ():
+                for leg in self.admitted_legs(client, legs or ()):
                     if guard.strict_groups(leg.target) is not None:
                         guard.admit(leg, tenant=source)
 

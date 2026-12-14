@@ -73,6 +73,15 @@ class KafkaClient(KafkaClientPort):
     """The latest guard :meth:`initialize` brought, which judges each consumer's leg."""
 
     # ....................... #
+
+    @property
+    def transport_leg(self) -> TransportLeg | None:
+        """The leg the open client was admitted on, by the bootstrap server that passed; ``None``
+        until it opens."""
+
+        return self.__opened
+
+    # ....................... #
     # Lifecycle
 
     async def initialize(
@@ -85,9 +94,10 @@ class KafkaClient(KafkaClientPort):
     ) -> None:
         """Start the producer and the admin client, once; later calls start nothing.
 
-        The leg is admitted before anything connects, and again, with the latest guard, before
-        each consumer this client creates connects. Where the policy asks for a CA file or a
-        TLS 1.3 floor, ``SSL`` and ``SASL_SSL`` run on the policy's context.
+        The leg is admitted before anything connects, on the first bootstrap server the guard
+        admits in the order listed, and again on that server, with the latest guard, before each
+        consumer this client creates connects. Where the policy asks for a CA file or a TLS 1.3
+        floor, ``SSL`` and ``SASL_SSL`` run on the policy's context.
 
         :param bootstrap_servers: Comma-separated ``host:port`` bootstrap servers.
         :param config: Client configuration.
@@ -105,9 +115,9 @@ class KafkaClient(KafkaClientPort):
             nonlocal opened
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
-            leg = transport.leg(bootstrap_servers, config, target=transport_target, policy=policy)
+            legs = transport.legs(bootstrap_servers, config, target=transport_target, policy=policy)
             context = transport.context(config, policy)
-            guard.admit(leg, context=context)
+            leg = transport.admit(guard, legs, context)
             self.__opened = self.__leg = leg
             self.__guard, self.__ca_file = guard, guard.policy.ca_file
             opened = True
