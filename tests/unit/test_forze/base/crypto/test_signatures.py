@@ -18,7 +18,9 @@ pytestmark = pytest.mark.unit
 # ----------------------- #
 
 _SIGNATURE_SUITES = sorted(
-    suite for suite, d in SUITE_CATALOGUE.items() if d.purpose is CryptoPurpose.SIGNATURE
+    suite
+    for suite, d in SUITE_CATALOGUE.items()
+    if d.purpose is CryptoPurpose.SIGNATURE and d.encoding == "fzsig1"
 )
 
 

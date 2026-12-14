@@ -9,13 +9,16 @@ import attrs
 import httpx
 
 from forze.application.contracts.authn import AuthnSpec, TokenVerifierPort
+from forze.application.contracts.crypto import CryptoEvidence, CryptoPurpose, Limitation, SuiteId
 from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
     TransportGuard,
     transport_guard_of,
 )
 from forze.application.execution import ExecutionContext
+from forze.base.crypto import SUITE_CATALOGUE
 from forze.base.exceptions import exc
+from forze.base.primitives import str_tuple
 from forze.base.validators import require_bool_flags
 
 from .claims import OidcClaimMapper
@@ -50,8 +53,9 @@ class OidcIdpPreset:
     audience: str | Sequence[str]
     """Required ``aud`` value(s) — typically your OAuth client id."""
 
-    algorithms: Sequence[str] = attrs.field(factory=lambda: ("RS256",))
-    """Allowed JWS algorithms."""
+    algorithms: Sequence[str] = attrs.field(factory=lambda: ("RS256",), converter=str_tuple)
+    """Allowed JWS algorithms, copied when the preset is built, so the verifiers and the crypto
+    evidence read one list."""
 
     tenant_claim: str | None = attrs.field(default=None)
     """Optional claim mapped to ``issuer_tenant_hint``."""
@@ -233,6 +237,43 @@ class ConfigurableOidcIdpVerifier:
                 else OidcClaimMapper(tenant_claim=self.preset.tenant_claim)
             ),
         )
+
+    # ....................... #
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        """Crypto evidence for the IdP's tokens, ``oidc.<issuer>``, one record per configured
+        algorithm: what this verifier accepts, never what the IdP signs with, which it alone
+        chooses.
+
+        An asymmetric algorithm is ``signature`` under its ``jws/`` suite when catalogued. An
+        HMAC one is ``mac`` and ``unobservable``, since its key is not seen here. Every record
+        carries ``not_enforced`` while :attr:`OidcIdpPreset.allowed_endpoint_hosts` is unset,
+        as nothing then bounds where the keys are fetched from.
+        """
+
+        unbounded: frozenset[Limitation] = (
+            frozenset({"not_enforced"})
+            if self.preset.allowed_endpoint_hosts is None
+            else frozenset()
+        )
+        records: list[CryptoEvidence] = []
+
+        for algorithm in self.preset.algorithms:
+            suite = SuiteId(f"jws/{algorithm.lower()}")
+            mac = algorithm.startswith("HS")
+            hidden: frozenset[Limitation] = frozenset({"unobservable"}) if mac else frozenset()
+            records.append(
+                CryptoEvidence(
+                    component=f"oidc.{self.preset.issuer}",
+                    purpose=CryptoPurpose.MAC if mac else CryptoPurpose.SIGNATURE,
+                    implementation=OidcTokenVerifier.__qualname__,
+                    configured_suite=suite if suite in SUITE_CATALOGUE and not mac else None,
+                    parameters={"algorithm": suite},
+                    limitations=unbounded | hidden,
+                )
+            )
+
+        return tuple(records)
 
     # ....................... #
 

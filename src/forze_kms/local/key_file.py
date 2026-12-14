@@ -657,7 +657,12 @@ class PrivateKeyFile:
 
         descriptor = SUITE_CATALOGUE.get(SuiteId(suite))
 
-        if descriptor is None or descriptor.purpose is not self.purpose:
+        # A suite with no seed, such as a JWS token's, is not one this file holds keys for.
+        if (
+            descriptor is None
+            or descriptor.purpose is not self.purpose
+            or "seed" not in descriptor.parameters
+        ):
             # The id is not echoed, as at every other refusal of a suite outside the catalogue.
             raise _invalid_input(f"Not a catalogued {self.purpose.value} suite")
 
