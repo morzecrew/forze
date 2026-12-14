@@ -464,6 +464,45 @@ class TestATenantRoutedClient:
         assert classical.received == b""
 
 
+@needs_groups
+class TestATenantClientThatIsBuilt:
+    """A built tenant client's later destinations are that tenant's sources."""
+
+    async def test_its_request_to_another_origin_is_judged_and_goes_with_it(self, pki: Pki) -> None:
+        tenant = UUID(int=1)
+        guard = _strict(pki.ca_file)
+
+        with TlsPeer(mode="good", pki=pki) as base, TlsPeer(mode="good", pki=pki) as other:
+
+            class _Secrets:
+                async def resolve_str(self, ref: SecretRef) -> str:
+                    return f'{{"base_url": "{base.url}"}}'
+
+                async def exists(self, ref: SecretRef) -> bool:
+                    return True
+
+            routed = RoutedHttpClient(
+                secrets=_Secrets(),
+                secret_ref_for_tenant={tenant: SecretRef(path="t")},
+                tenant_provider=lambda: None,
+            )
+            await routed.startup(transport_guard=guard, transport_target="forze_http:tenants")
+
+            try:
+                async with routed.client_scope(tenant) as client:
+                    # The response is observed as a connection of the client's own.
+                    await client.request("GET", "/")
+                    await client.request("POST", f"{other.url}/hook", data={"k": CANARY})
+
+            finally:
+                await routed.close()
+
+        assert CANARY.encode() in other.received
+        # Nothing the tenant's client showed outlives it.
+        assert guard.evidence is not None
+        assert guard.evidence.ledger.current("forze_http:tenants", CryptoPurpose.TRANSPORT) is None
+
+
 class TestATenantClientThatNeverAdmits:
     """The pool confirms its tenant's source after the build, on any runtime."""
 

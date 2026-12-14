@@ -303,16 +303,17 @@ class TransportEvidence:
                     tenant = building
 
                 # Any other admission under the pool's target is a strict leg's own, judged on
-                # the context it brings: a built tenant client's own is that tenant's source.
+                # the context it brings: a built tenant client's own, to whatever origin, is that
+                # tenant's source, and goes when the pool drops the client.
                 elif groups is None:
                     return True
 
                 else:
                     tenant = next(
                         (
-                            owner
-                            for (owner, _, at), source in target.sources.items()
-                            if at == origin and context is not None and source.context is context
+                            key[0]
+                            for key, source in target.sources.items()
+                            if context is not None and source.context is context
                         ),
                         None,
                     )
