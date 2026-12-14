@@ -523,7 +523,10 @@ posture = ProductionPosture(
   is reached. A request under a service's base
   URL that reaches it on another context, as a redirect another client follows, or a request
   under two services held to different lists, is judged under each service's target on the
-  context that carries it, and refused where a service does not permit that context's list.
+  context that carries it, and refused where a service does not permit that context's list. A
+  request under several services goes through the first of their clients, then the shared one,
+  whose list every one of them permits, whatever order they were declared in; where none is, it
+  goes through the first one's and is refused.
   A service declared after the client opened that needs a client no other service holds is
   refused while the environment's proxy settings differ from those the client opened with, since
   a client built then would route differently; close and open the client again.

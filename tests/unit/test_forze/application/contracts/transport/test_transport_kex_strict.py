@@ -978,6 +978,61 @@ class TestAnHttpClient:
         _refused(caught, "http_service:inner")
         assert service.received == b""
 
+    @pytest.mark.parametrize("outer_first", [True, False], ids=["outer-first", "inner-first"])
+    @pytest.mark.parametrize(
+        ("outer", "inner", "groups", "carried"),
+        [
+            (
+                ("secp384r1mlkem1024", "secp256r1mlkem768"),
+                "secp256r1mlkem768",
+                "SecP384r1MLKEM1024:SecP256r1MLKEM768",
+                "SecP256r1MLKEM768",
+            ),
+            (
+                ("x25519mlkem768", "secp384r1mlkem1024"),
+                "x25519mlkem768",
+                "X25519MLKEM768:SecP384r1MLKEM1024",
+                "X25519MLKEM768",
+            ),
+        ],
+        ids=["inner-s-own-client", "the-open-client"],
+    )
+    async def test_a_request_under_two_services_runs_on_a_client_both_permit(
+        self,
+        pki: Pki,
+        outer: tuple[str, ...],
+        inner: str,
+        groups: str,
+        carried: str,
+        outer_first: bool,
+    ) -> None:
+        guard, _ = _two_lists(pki, outer=outer, inner=inner)
+        client = HttpClient()
+
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="good", pki=pki, groups=groups) as service,
+        ):
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            services = [
+                (f"{service.url}/v1", "http_service:outer"),
+                (f"{service.url}/v1/search", "http_service:inner"),
+            ]
+
+            for base, target in services if outer_first else services[::-1]:
+                client.admit_service(base, target=target)
+
+            try:
+                # The outer service permits the inner one's list, which the open client holds
+                # where the inner service has no client of its own; whichever is declared first.
+                await client.request("GET", f"{service.url}/v1/search/entries")
+
+            finally:
+                await client.close()
+
+        assert service.received.count(b"GET /v1/search/entries") == 1
+        assert service.negotiated[-1] == carried
+
     async def test_services_on_one_base_url_are_each_held_to_their_own_list(self, pki: Pki) -> None:
         guard, _ = _two_lists(pki, inner="secp256r1mlkem768")
         client = HttpClient()
@@ -1060,10 +1115,12 @@ class TestAnHttpClient:
         assert ledger_peer.negotiated == []
 
 
-def _two_lists(pki: Pki, **lists: str) -> tuple[TransportGuard, InMemoryCryptoEvidenceLedger]:
+def _two_lists(
+    pki: Pki, **lists: str | tuple[str, ...]
+) -> tuple[TransportGuard, InMemoryCryptoEvidenceLedger]:
     """A strict guard holding the shared HTTP client to ``x25519mlkem768`` and the ledger service
     to ``secp384r1mlkem1024``: two requirements, two lists. Each of *lists* holds the services
-    under ``http_service:<name>`` to one suite more."""
+    under ``http_service:<name>`` to one list more, of its suite or suites."""
 
     ledger = InMemoryCryptoEvidenceLedger()
     requirements = (
@@ -1084,7 +1141,9 @@ def _two_lists(pki: Pki, **lists: str) -> tuple[TransportGuard, InMemoryCryptoEv
                 id=f"transport.kex.{name}",
                 purpose=CryptoPurpose.TRANSPORT,
                 component_prefix=f"http_service:{name}",
-                permitted_suites=frozenset({SuiteId(suite)}),
+                permitted_suites=frozenset(
+                    SuiteId(each) for each in ((suite,) if isinstance(suite, str) else suite)
+                ),
             )
             for name, suite in lists.items()
         ),

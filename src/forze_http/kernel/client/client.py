@@ -365,6 +365,9 @@ class HttpClient(HttpClientPort):
     """Each service target the guard holds to another group list than the client's, or to none
     while the client is held to one, with that list and the context it is admitted and run on,
     which every target on the list shares."""
+    __overlapping: bool = attrs.field(default=False, init=False)
+    """Whether a declared service's base URL is another's or holds it, so that a request may fall
+    under several services."""
 
     # ....................... #
 
@@ -643,13 +646,43 @@ class HttpClient(HttpClientPort):
         return self.__verify if held is None else held[1]
 
     def __client_for(self, url: str, client: httpx.AsyncClient) -> httpx.AsyncClient:
-        """The client a request to *url* goes through: its service's own, else *client*."""
+        """The client a request to *url* goes through: its service's own, else *client*. Under
+        several services, the first client every one of them permits."""
 
         for base, _, lane in self.__lanes:
             if _is_under(url, base):
-                return lane
+                return (self.__overlapping and self.__permitted_by_each(url, client)) or lane
 
         return client
+
+    def __permitted_by_each(self, url: str, client: httpx.AsyncClient) -> httpx.AsyncClient | None:
+        """The first of the clients the services holding *url* run on, then *client*, whose
+        group list every one of those services permits, whatever order they were declared in;
+        ``None`` where none is, and the first service's client carries the request to be
+        refused."""
+
+        shared = self.__built_with.policy_for(self.__target).kex_groups
+        listed = {id(context): groups for groups, context in self.__held.values()}
+        permits = [
+            self.__held[name][0] if name in self.__held else shared
+            for base, name in self.__services
+            if _is_under(url, base)
+        ]
+        clients = [
+            (listed.get(id(context)), lane)
+            for base, context, lane in self.__lanes
+            if _is_under(url, base)
+        ]
+
+        for offered, each in (*clients, (shared, client)):
+            # A service held to no list permits any.
+            if all(
+                permitted is None or (offered is not None and set(offered) <= set(permitted))
+                for permitted in permits
+            ):
+                return each
+
+        return None
 
     async def __connection(self, response: httpx.Response) -> None:
         stream = response.extensions.get("network_stream")
@@ -742,6 +775,10 @@ class HttpClient(HttpClientPort):
 
         # A runtime entered again runs its startup step again.
         if (base_url, target) not in self.__services:
+            self.__overlapping = self.__overlapping or any(
+                _is_under(base_url, base) or _is_under(base, base_url)
+                for base, _ in self.__services
+            )
             self.__services.append((base_url, target))
 
         if self.__client is None:
