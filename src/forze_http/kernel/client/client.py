@@ -747,6 +747,20 @@ class HttpClient(HttpClientPort):
             return
 
         held = self.__lane_context(target)
+
+        # httpx reads the proxy environment as it builds a client: one built now must route as
+        # the open client does, which the leg's facts are read from.
+        if (
+            held is not None
+            and all(each is not held for _, each, _ in self.__lanes)
+            and env_proxied_schemes() != self.__proxied
+        ):
+            raise exc.configuration(
+                "The proxy environment changed since the HTTP client opened, so a client built "
+                "now for a service held to a key-exchange group list of its own would route "
+                "differently. Close and open the HTTP client again."
+            )
+
         self.__admit(base_url, target, held)
 
         if held is not None:

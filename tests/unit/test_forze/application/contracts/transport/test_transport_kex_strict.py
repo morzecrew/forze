@@ -822,6 +822,30 @@ class TestAnHttpClient:
         _refused(caught, "http_service:inner")
         assert service.received == b""
 
+    async def test_a_service_s_own_client_is_not_opened_under_a_changed_proxy_environment(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        guard, _ = _two_lists(pki)
+        client = HttpClient()
+
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="good", pki=pki, groups="SecP384r1MLKEM1024") as ledger_peer,
+        ):
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            # The open client kept no proxy; one built now would read this one.
+            monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+
+            try:
+                with pytest.raises(CoreException) as caught:
+                    client.admit_service(ledger_peer.url, target="http_service:ledger")
+
+            finally:
+                await client.close()
+
+        assert caught.value.kind == "configuration"
+        assert ledger_peer.negotiated == []
+
 
 def _two_lists(pki: Pki, **lists: str) -> tuple[TransportGuard, InMemoryCryptoEvidenceLedger]:
     """A strict guard holding the shared HTTP client to ``x25519mlkem768`` and the ledger service
