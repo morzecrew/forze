@@ -798,10 +798,35 @@ class TestAnHttpClient:
         assert set(ledger_peer.negotiated) == {"SecP384r1MLKEM1024"}
         assert all(_status(guard, ledger, f"http_service:ledger-{n}")[0] == "pass" for n in "abc")
 
+    async def test_a_service_nested_in_another_s_is_held_to_its_own_list(self, pki: Pki) -> None:
+        guard, _ = _two_lists(pki, inner="secp256r1mlkem768")
+        client = HttpClient()
 
-def _two_lists(pki: Pki) -> tuple[TransportGuard, InMemoryCryptoEvidenceLedger]:
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="good", pki=pki, groups="SecP384r1MLKEM1024:SecP256r1MLKEM768") as service,
+        ):
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            client.admit_service(f"{service.url}/api", target="http_service:ledger")
+            client.admit_service(f"{service.url}/api/private", target="http_service:inner")
+
+            try:
+                # Under both services: it runs on the outer one's client, whose list the inner
+                # one does not permit.
+                with pytest.raises(CoreException) as caught:
+                    await client.request("GET", f"{service.url}/api/private/entries")
+
+            finally:
+                await client.close()
+
+        _refused(caught, "http_service:inner")
+        assert service.received == b""
+
+
+def _two_lists(pki: Pki, **lists: str) -> tuple[TransportGuard, InMemoryCryptoEvidenceLedger]:
     """A strict guard holding the shared HTTP client to ``x25519mlkem768`` and the ledger service
-    to ``secp384r1mlkem1024``: two requirements, two lists."""
+    to ``secp384r1mlkem1024``: two requirements, two lists. Each of *lists* holds the services
+    under ``http_service:<name>`` to one suite more."""
 
     ledger = InMemoryCryptoEvidenceLedger()
     requirements = (
@@ -816,6 +841,15 @@ def _two_lists(pki: Pki) -> tuple[TransportGuard, InMemoryCryptoEvidenceLedger]:
             purpose=CryptoPurpose.TRANSPORT,
             component_prefix="http_service:ledger",
             permitted_suites=frozenset({SuiteId("secp384r1mlkem1024")}),
+        ),
+        *(
+            CryptoRequirement(
+                id=f"transport.kex.{name}",
+                purpose=CryptoPurpose.TRANSPORT,
+                component_prefix=f"http_service:{name}",
+                permitted_suites=frozenset({SuiteId(suite)}),
+            )
+            for name, suite in lists.items()
         ),
     )
     evidence = TransportEvidence(
