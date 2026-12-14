@@ -323,6 +323,18 @@ class TestATenantPool:
 
         _refused(caught, leg.target)
 
+    def test_a_client_outside_the_tenant_s_build_is_judged_on_its_own(self) -> None:
+        guard, _ = _strict()
+        leg = _leg(443)
+        guard.admit(leg, tenant=object())
+
+        # Under the pool's target, but no tenant's build: a client of its own, or a built
+        # tenant client's later destination, brings no context forze built.
+        with pytest.raises(CoreException) as caught:
+            guard.admit(leg)
+
+        _refused(caught, leg.target)
+
 
 class TestStartup:
     """Strict key exchange on a runtime that cannot hold a context to groups is refused once, at
@@ -512,6 +524,23 @@ class TestTheHandshake:
                 guard.admit(leg)
 
         _refused(caught, leg.target)
+
+    def test_a_built_tenant_client_is_admitted_again_on_its_own_pass(self, pki: Pki) -> None:
+        guard, _ = _strict(ca_file=pki.ca_file)
+        source = object()
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(peer.port)
+            guard.admit(leg, tenant=source)
+            context = guard.policy_for(leg.target).client_context()
+
+            with building_tenant_client(source):
+                guard.admit(leg, context=context)
+
+            # After the build, as for a consumer the tenant's client opens later.
+            guard.admit(leg, context=context)
+
+        assert peer.accepts == 1
 
     def test_a_new_context_is_probed_on_its_own(self, pki: Pki) -> None:
         guard, _ = _strict(ca_file=pki.ca_file)

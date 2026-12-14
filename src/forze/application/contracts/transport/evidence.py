@@ -256,16 +256,30 @@ class TransportEvidence:
                     routed=tenant is not None,
                 )
 
+            groups = self.strict_groups(leg.target) if refusing else None
+
             # A tenant's own client admits its leg again: the pool already recorded it, and
             # only the client being built for that source can settle it.
             if tenant is None and target.routed:
-                if building is None or (building, "leg", origin) not in target.sources:
+                if building is not None and (building, "leg", origin) in target.sources:
+                    tenant = building
+
+                # Any other admission under the pool's target is a strict leg's own, judged on
+                # the context it brings: a built tenant client's own is that tenant's source.
+                elif groups is None:
                     return True
 
-                tenant = building
+                else:
+                    tenant = next(
+                        (
+                            owner
+                            for (owner, _, at), source in target.sources.items()
+                            if at == origin and context is not None and source.context is context
+                        ),
+                        None,
+                    )
 
             key: _SourceKey = (tenant, "leg", origin)
-            groups = self.strict_groups(leg.target) if refusing else None
 
             if groups is not None:
                 settled = self._strict(leg, target, key, route, context, groups, pool=tenant)
