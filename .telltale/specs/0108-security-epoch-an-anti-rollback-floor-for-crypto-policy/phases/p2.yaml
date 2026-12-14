@@ -365,3 +365,22 @@ entries:
   action: decided
   proposal: |-
     ASSUMED: A withdrawal of a pair the security_epoch record's own store reads or writes it through is refused by `raise` with `precondition` (`core.crypto.floor_store_dependency`), never at startup. A store that seals the record with the keyring (SQLite) needs `issue` under the keyring's sealing suite, and `read` under the suites the record's row and the store's own key are sealed under, read from their envelope headers. A store that does not seal the record refuses nothing. The operator rotates the keyring onto another suite first.
+- n: 27
+  decision: 9
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-14T11:46:35Z"
+  attempt: 1
+  claim: |-
+    Under row 9 (ASSUMED), with row 2 (LOCKED) governing and the owner choosing B, found in review of #1166: `raise` judged `--to` against max(declared, record epoch), and `raise` and `grant` wrote the record's own epoch and withdrawals (as n=20 recorded). A process that had seen epoch 5 over a store restored to 3 accepted `--to 4`, and a withdrawal-only raise or a grant re-wrote 3 and dropped the withdrawals it held. Now `_held` gives the floor a write persists: max(held epoch, record epoch) and held withdrawals ∪ record withdrawals. The `--to` check uses that epoch, a grant may re-admit a pair withdrawn in either set, and every `raise` and `grant` writes it, so the next write from a process that saw the higher floor repairs a rolled-back store. A fresh process, the CLI included, holds max(declared, record), so it writes the record unchanged unless the declared floor is above the record, in which case the declared floor is persisted. Row 9's "leaves the epoch as it is" is read as the floor's epoch. The store-dependency refusal still checks only the new pairs: a held withdrawal already gates this process's keyring. Also tests/unit/test_forze/application/execution/test_security_floor.py:354 and :566; all three fail on 49193f31f.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:341
+  action: departed
+  proposal: |-
+    ASSUMED: `raise` refuses a target at or below the floor the process holds (the higher of the epoch it has seen and the record's) and one above the loaded composition's policy epoch. Without `--to` it only adds withdrawals and leaves the floor's epoch as it is. Every `raise` and `grant` writes the floor the process holds, the higher epoch and every withdrawal of both, so a store restored behind a process is brought back by its next write. A raise records an audit entry when an `AuditPort` is bound and logs a warning otherwise, because a raise only tightens.
+  options:
+  - |-
+    A: judge --to against the held floor only; writes keep the record epoch, so a store behind stays behind until a fresh process or a higher raise
+  - |-
+    C: keep the stored floor as row 9's current floor; the ratchet governs enforcement only
+  lean: "B: every raise and grant writes the floor held (owner's choice)"
