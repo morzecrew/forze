@@ -472,3 +472,33 @@ entries:
     leave it as p2#27 built: a server with an untrusted certificate vanishes from the record while another passes
   lean: |-
     a certificate that does not verify stays a source and fails the record under strict: the owner's correction; report mode keeps row 30's unknown
+- n: 29
+  decision: 12
+  grade: ASSUMED
+  class: spec-gap
+  at: "2026-12-14T13:23:00Z"
+  attempt: 1
+  claim: |-
+    A tenant pool confirms the client it built on the pass that client's own admission recorded. The rows do not say what the confirmation does when that pass lapsed while the client started (row 12 renews an idle tenant-routed leg on its next connection; the confirmation runs before the first). With a start longer than evidence_ttl the confirmation refused every build. Built: the confirmation probes again on the context the tenant's client brought, held to the leg's list, and refuses where that probe does not pass; a source the client never settled on a context of its own is still refused.
+  evidence: src/forze/application/contracts/transport/evidence.py:503
+  action: departed
+- n: 30
+  decision: 22
+  grade: ASSUMED
+  class: spec-gap
+  kind: blocked
+  at: "2026-12-14T13:23:00Z"
+  attempt: 1
+  claim: |-
+    Row 22 gives each static HTTP service held to another list a client of its own and never merges two requirements into one context, but does not say which client carries a request under two services whose bases both hold its URL. The client takes the first declared service's, and judges the request under each service on that context, so two compatible lists (an outer service permitting two groups, a nested one permitting one of them) are refused or admitted by declaration order: the outer one first carries the request on a context offering a group the nested one does not permit. Not built; the owner chooses.
+  evidence: src/forze_http/kernel/client/client.py:644
+  action: halted
+  options:
+  - |-
+    (a) carry it on the first client, of those its services hold and the open client, whose list every one of those services permits; else the first declared service's, refused as now: removes the order dependence among compatible lists, about 15 lines in routing
+  - |-
+    (b) the most specific base wins, its service's client: a few lines, but an outer service narrower than the nested one is still refused
+  - |-
+    (c) keep the first declared service's client and document the order: no code, declaration order keeps deciding
+  lean: |-
+    (a) carry it on the first client, of those its services hold and the open client, whose list every one of those services permits; else the first declared service's, refused as now: removes the order dependence among compatible lists, about 15 lines in routing
