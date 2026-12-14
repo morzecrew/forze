@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock
@@ -274,6 +276,59 @@ class TestWhereItIsAdmitted:
 
         assert otlp_endpoints() == {}
         build_runtime(posture=_posture(transport=TransportPolicy(enforce=True)))
+
+    async def test_a_shutdown_whose_caller_was_cancelled_still_drops_the_record(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The teardown outlives a cancelled caller, so the record must follow the teardown.
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-2207.example:4318")
+        handle = bootstrap_telemetry(service_name="orders-api", metric_export_interval=600.0)
+        assert handle.tracer_provider is not None
+        release = threading.Event()
+        close = handle.tracer_provider.shutdown
+
+        def slow() -> None:
+            release.wait(5)
+            close()
+
+        monkeypatch.setattr(handle.tracer_provider, "shutdown", slow)
+        caller = asyncio.ensure_future(handle.shutdown(timeout=1.0))
+        await asyncio.sleep(0.05)
+        caller.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+
+        release.set()
+        teardown = handle._gate.task  # pyright: ignore[reportPrivateUsage]
+        assert teardown is not None
+        await asyncio.shield(teardown)
+        await asyncio.sleep(0)
+
+        assert otlp_endpoints() == {}
+
+    async def test_an_exporter_whose_shutdown_failed_stays_judged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A provider whose shutdown raised may still be sending, so it stays on record.
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-2207.example:4318")
+        handle = bootstrap_telemetry(service_name="orders-api", metric_export_interval=600.0)
+        assert handle.meter_provider is not None
+        close = handle.meter_provider.shutdown
+
+        def failing(**_: object) -> None:
+            raise RuntimeError("the metric reader did not stop")
+
+        monkeypatch.setattr(handle.meter_provider, "shutdown", failing)
+
+        try:
+            await handle.shutdown(timeout=1.0)
+
+            assert set(otlp_endpoints()) == {"metrics"}
+
+        finally:
+            monkeypatch.undo()
+            close()
 
     def test_an_exemption_admits_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-2207.example:4318")

@@ -32,8 +32,8 @@ class _ShutdownGate:
     """Serializes entry. An ``asyncio.Lock`` binds to no event loop until it is first
     awaited, so building it here is safe."""
 
-    task: asyncio.Future[None] | None = None
-    """The one teardown in flight, shared by every caller.
+    task: asyncio.Future[tuple[object, ...]] | None = None
+    """The one teardown in flight, shared by every caller; it returns the providers it closed.
 
     Held rather than awaited inline because the work runs in a thread and cannot be
     cancelled: if the caller that started it goes away, the thread keeps closing providers
@@ -115,8 +115,10 @@ class TelemetryHandle:
         work finishing, never by a caller walking away from it. A retry after a cancelled
         shutdown waits for the original.
 
-        Once it has finished, :func:`~forze.base.telemetry.otlp_endpoints` no longer reports
-        the exporters it closed.
+        Once the teardown has finished, :func:`~forze.base.telemetry.otlp_endpoints` no longer
+        reports the exporters it closed, even when every caller was cancelled. A provider
+        whose shutdown failed or ran out of time may still be sending, so its exporter stays
+        reported.
 
         :param timeout: Budget in seconds for the flush and the meter provider's teardown.
             It does **not** bound the tracer provider's own teardown: the SDK's
@@ -132,9 +134,13 @@ class TelemetryHandle:
                 return
 
             if gate.task is None:
-                gate.task = asyncio.ensure_future(
+                teardown = asyncio.ensure_future(
                     asyncio.to_thread(self._shutdown_blocking, timeout)
                 )
+                # On the shared task, not after the await below: a caller cancelled while it
+                # waits leaves the teardown running, and the record has to follow the teardown.
+                teardown.add_done_callback(_forget_closed)
+                gate.task = teardown
 
             # Shielded, so a cancelled caller does not cancel the shared teardown out from
             # under everybody else. ``done`` is set *after* the await returns, so being
@@ -143,11 +149,6 @@ class TelemetryHandle:
             await asyncio.shield(gate.task)
 
             gate.done = True
-
-            # Bootstrap imports this module, so its record is reached at call time.
-            from .bootstrap import _forget_otlp_exports  # pyright: ignore[reportPrivateUsage]
-
-            _forget_otlp_exports(self.tracer_provider, self.meter_provider)
 
     # ....................... #
 
@@ -166,8 +167,14 @@ class TelemetryHandle:
 
     # ....................... #
 
-    def _shutdown_blocking(self, timeout: float) -> None:
+    def _shutdown_blocking(self, timeout: float) -> tuple[object, ...]:
+        """Flush, then shut each provider down.
+
+        :returns: The providers whose shutdown completed.
+        """
+
         deadline = monotonic() + max(0.0, timeout)
+        closed: list[object] = []
 
         # Flushing first is what guarantees the tail batch under a bounded budget; the
         # providers' own teardown drains again, but only on the SDK's terms.
@@ -176,21 +183,25 @@ class TelemetryHandle:
         # Each provider is torn down independently: a metric reader that fails to stop must
         # not leave the span processor running (and vice versa), because the process is on
         # its way out and nobody will get a second chance to close either one.
-        if self.tracer_provider is not None:
-            self._guarded("tracer provider shutdown", self.tracer_provider.shutdown)
+        if self.tracer_provider is not None and self._guarded(
+            "tracer provider shutdown", self.tracer_provider.shutdown
+        ):
+            closed.append(self.tracer_provider)
 
-        if self.meter_provider is not None:
-            self._guarded(
-                "meter provider shutdown",
-                lambda: self.meter_provider.shutdown(  # type: ignore[union-attr]
-                    timeout_millis=_remaining_millis(deadline)
-                ),
-            )
+        if self.meter_provider is not None and self._guarded(
+            "meter provider shutdown",
+            lambda: self.meter_provider.shutdown(  # type: ignore[union-attr]
+                timeout_millis=_remaining_millis(deadline)
+            ),
+        ):
+            closed.append(self.meter_provider)
+
+        return tuple(closed)
 
     # ....................... #
 
     @staticmethod
-    def _guarded(step: str, call: Callable[[], object]) -> None:
+    def _guarded(step: str, call: Callable[[], object]) -> bool:
         """Run one teardown step, absorbing whatever it does on the way out.
 
         Both shapes of failure are absorbed: a ``False`` return (the documented "did not
@@ -198,14 +209,37 @@ class TelemetryHandle:
         ``force_flush`` throws on a reader timeout and never returns ``False``). Every step
         after this one still has to run: the process is leaving, and a provider left
         running because an earlier one threw is a thread that outlives its own telemetry.
+
+        :returns: Whether the step completed.
         """
 
         try:
             if call() is False:
                 logger.warning("Telemetry %s did not complete within its budget", step)
 
+                return False
+
         except Exception:
             logger.warning("Telemetry %s failed", step, exc_info=True)
+
+            return False
+
+        return True
+
+
+# ....................... #
+
+
+def _forget_closed(teardown: asyncio.Future[tuple[object, ...]]) -> None:
+    """Drop the OTLP record of each provider a finished teardown closed."""
+
+    if teardown.cancelled() or teardown.exception() is not None:
+        return
+
+    # Bootstrap imports this module, so its record is reached at call time.
+    from .bootstrap import _forget_otlp_exports  # pyright: ignore[reportPrivateUsage]
+
+    _forget_otlp_exports(*teardown.result())
 
 
 # ....................... #
