@@ -375,6 +375,16 @@ class TransportEvidence:
 
         return passed
 
+    def holds(self, owner: Hashable, leg: TransportLeg) -> bool:
+        """Whether *owner*, a tenant pool's source, admitted *leg*: only such a leg can be
+        confirmed, since an admission it never made would read as the pool's first.
+        """
+
+        with self._lock:
+            entry = self._targets.get(leg.target)
+
+            return entry is not None and (owner, "leg", (leg.host or "", leg.port)) in entry.sources
+
     def shortfall(self, target: str, origin: Origin) -> str | None:
         """What the latest admission to *origin* under *target* showed short of a pass:
         ``failed`` where the peer refused the handshake, else its limitation, such as

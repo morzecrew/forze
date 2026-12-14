@@ -13,6 +13,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
+import attrs
 import httpx
 import pytest
 from aio_pika.exceptions import AMQPConnectionError
@@ -27,11 +28,14 @@ from forze.application.contracts.crypto import (
     SuiteId,
 )
 from forze.application.contracts.secrets import SecretRef
+from forze.application.contracts.tenancy.routed_client_base import RoutedTenantClientBase
 from forze.application.contracts.transport import (
     KEX_UNMET,
     TRANSPORT_REFUSED,
+    TlsFloor,
     TransportEvidence,
     TransportGuard,
+    TransportLeg,
     TransportPolicy,
     kex_capable,
 )
@@ -501,6 +505,69 @@ class TestATenantClientThatIsBuilt:
         # Nothing the tenant's client showed outlives it.
         assert guard.evidence is not None
         assert guard.evidence.ledger.current("forze_http:tenants", CryptoPurpose.TRANSPORT) is None
+
+
+@attrs.define(slots=True, kw_only=True)
+class _ConfirmsAForeignLeg(RoutedTenantClientBase[Any]):
+    """Builds a client that never admits, and confirms a leg its build never admitted."""
+
+    built: Any
+
+    async def resolve_credentials(self, tenant_id: UUID) -> str:
+        return "tenant.example"
+
+    async def initialize_client(self, tenant_id: UUID, creds: str) -> Any:
+        return self.built
+
+    async def ensure_access_fingerprint(self, tenant_id: UUID) -> None:
+        self._pool.set_fingerprint(tenant_id, "tenant.example")
+
+    def transport_leg(self, creds: Any) -> TransportLeg:
+        return TransportLeg(
+            target=self.leg_target,
+            kind="http",
+            host=creds,
+            port=443,
+            channel="tcp",
+            encrypted=True,
+            verifies_chain=True,
+            verifies_hostname=True,
+            min_tls=TlsFloor.TLS1_3,
+            stack="python-ssl",
+            policy_context=True,
+            accepts_context=True,
+        )
+
+    def _admitted_legs(
+        self, client: Any, legs: tuple[TransportLeg, ...]
+    ) -> tuple[TransportLeg, ...]:
+        return (attrs.evolve(legs[0], host="elsewhere.example"),)
+
+
+class TestATenantClientConfirmedOnALegItsBuildNeverAdmitted:
+    """The pool confirms only what the build admitted, on any runtime."""
+
+    async def test_it_is_refused_and_closed(self) -> None:
+        built = MagicMock(close=AsyncMock())
+        tenant = UUID(int=1)
+        routed = _ConfirmsAForeignLeg(
+            built=built,
+            secrets=MagicMock(),
+            secret_ref_for_tenant={tenant: SecretRef(path="t")},
+            tenant_provider=lambda: None,
+        )
+        await routed.startup(transport_guard=_strict(), transport_target="forze_http:tenants")
+
+        try:
+            with pytest.raises(CoreException) as caught:
+                async with routed.client_scope(tenant):
+                    pass
+
+        finally:
+            await routed.close()
+
+        assert caught.value.kind == "internal"
+        built.close.assert_awaited_once()
 
 
 class TestATenantClientThatNeverAdmits:

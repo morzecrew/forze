@@ -59,7 +59,7 @@ class RoutedKafkaClient(DsnRoutedTenantClientBase[KafkaClient], KafkaClientPort)
 
         return transport.leg(creds, self.connection_config, target=self.leg_target, policy=policy)
 
-    def admitted_legs(
+    def _admitted_legs(
         self, client: KafkaClient, legs: tuple[TransportLeg, ...]
     ) -> tuple[TransportLeg, ...]:
         # The client was admitted on the first bootstrap server that passed.
