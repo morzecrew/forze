@@ -131,6 +131,7 @@ class TransportGuard:
         *,
         tenant: Hashable | None = None,
         context: ssl.SSLContext | None = None,
+        alternative: bool = False,
     ) -> None:
         """Return, warn, or refuse *leg*, then record its key-exchange evidence where
         :attr:`evidence` is bound.
@@ -145,6 +146,9 @@ class TransportGuard:
             it, from :meth:`policy_for`. A strict leg without one is refused, except a tenant
             pool's first admission, which the tenant's client settles (see
             :func:`building_tenant_client`).
+        :param alternative: Whether *leg* is one of several origins the client may run on, tried
+            in turn, such as a Kafka bootstrap server: a strict probe of it that completes no
+            handshake, a peer down or silent, then leaves no evidence on the target.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, naming the
             target and the rules and never a value, when the policy enforces, the deployment is
             production and the target is not exempt. Otherwise each finding is logged once per
@@ -154,7 +158,12 @@ class TransportGuard:
         self._decide(leg.target, self.findings(leg))
 
         if self.evidence is not None and not self.evidence.admitted(
-            leg, self.policy, tenant=tenant, context=context, refusing=self.refuses(leg.target)
+            leg,
+            self.policy,
+            tenant=tenant,
+            context=context,
+            refusing=self.refuses(leg.target),
+            alternative=alternative,
         ):
             self._decide(leg.target, (KEX_UNMET,))
 

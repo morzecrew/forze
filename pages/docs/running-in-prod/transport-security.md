@@ -201,7 +201,10 @@ runs in. Either one refusing halts the run.
   a later one passes. Client creation then waits for up to one probe bound per listed server. A
   client none of whose servers passes is refused, with what each server's handshake showed, by
   the order listed, in the refusal's `servers` detail: `failed` where the peer refused the
-  permitted groups, `not_verified` where no handshake completed or verified in time.
+  permitted groups, `not_verified` where no handshake completed or verified in time. A server
+  that completed no handshake, down or silent, leaves nothing in the target's record, so a client
+  running on a later server reads as that server does. A server that handshook short of the
+  requirement stays in the record, which then fails.
 
 ## S3, SQS and SageMaker
 

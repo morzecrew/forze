@@ -250,6 +250,7 @@ class TransportEvidence:
         tenant: Hashable | None = None,
         context: ssl.SSLContext | None = None,
         refusing: bool = False,
+        alternative: bool = False,
     ) -> bool:
         """Record *leg*, admitted under *transport*.
 
@@ -265,6 +266,9 @@ class TransportEvidence:
         :param context: The context the driver's handshakes run on, where forze built it.
         :param refusing: Whether the guard refuses a finding on the leg's target, which a
             strict requirement needs.
+        :param alternative: Whether the leg is one of several origins the client may run on,
+            tried in turn, such as a bootstrap server: a strict probe of it that completes no
+            handshake then leaves no fact on the target.
         :returns: ``False`` only for a strict leg whose own handshake does not meet its
             requirement, which the guard then refuses.
         """
@@ -369,9 +373,23 @@ class TransportEvidence:
             passed = self._passes(leg.target, target, observation)
 
             if entry is not None and entry.sources.get(key) is probe:
-                probe.observation = observation
-                probe.passed_at = observation.observed_at if passed else None
-                self._refold(leg.target, entry)
+                # One of several origins the client may run on, that completed no handshake,
+                # observed nothing the client will run on: it holds no fact, and is kept only
+                # as the admission's place, which a build and its pool read.
+                if alternative and not observation.handshake:
+                    probe.observation = probe.passed_at = None
+
+                    if all(each.observation is None for each in entry.sources.values()):
+                        entry.lapses_at = None
+                        self.ledger.invalidate(leg.target)
+
+                    else:
+                        self._refold(leg.target, entry)
+
+                else:
+                    probe.observation = observation
+                    probe.passed_at = observation.observed_at if passed else None
+                    self._refold(leg.target, entry)
 
         return passed
 

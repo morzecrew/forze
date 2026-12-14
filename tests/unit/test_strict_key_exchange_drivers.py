@@ -48,6 +48,7 @@ from forze_http.kernel.client.routing_credentials import HttpRoutingCredentials
 from forze_identity import _transport as identity_transport
 from forze_inference.http.kernel.client import InferenceHttpClient
 from forze_kafka.kernel.client import KafkaClient, KafkaConfig, RoutedKafkaClient
+from forze_kafka.kernel.client import client as kafka_client_module
 from forze_rabbitmq.kernel.client import RabbitMQClient, RabbitMQConfig
 from forze_s3.kernel.client import S3Client
 from forze_s3.kernel.client import client as s3_client_module
@@ -284,6 +285,95 @@ class TestKafka:
         # What each server showed went with the build that tried it.
         assert guard.evidence is not None
         assert guard.evidence.ledger.current("forze_kafka:tenants", CryptoPurpose.TRANSPORT) is None
+
+    @pytest.fixture
+    def quiet(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The producer and admin client start without a byte, so a client the guard admits
+        opens."""
+
+        for name in ("AIOKafkaProducer", "AIOKafkaAdminClient"):
+            monkeypatch.setattr(kafka_client_module, name, MagicMock(return_value=AsyncMock()))
+
+    @staticmethod
+    def _verification(guard: TransportGuard, target: str) -> str | None:
+        assert guard.evidence is not None
+        record = guard.evidence.ledger.current(target, CryptoPurpose.TRANSPORT)
+
+        return None if record is None else record.verification
+
+    @pytest.mark.usefixtures("quiet")
+    async def test_a_server_that_completed_no_handshake_leaves_no_evidence(
+        self, pki: Pki, down: int
+    ) -> None:
+        guard = _strict(pki.ca_file)
+        client = KafkaClient()
+
+        with TlsPeer(mode="good", pki=pki, raw=True) as peer:
+            await client.initialize(
+                f"localhost:{down},localhost:{peer.port}",
+                config=KafkaConfig(security_protocol="SSL"),
+                transport_guard=guard,
+            )
+
+            try:
+                assert self._verification(guard, "forze_kafka:KafkaClient") == "passed"
+
+            finally:
+                await client.close()
+
+    @pytest.mark.usefixtures("quiet")
+    async def test_a_server_that_fell_short_of_the_requirement_stays_in_the_record(
+        self, pki: Pki
+    ) -> None:
+        guard = _strict(pki.ca_file)
+        client = KafkaClient()
+
+        with (
+            TlsPeer(mode="good", pki=pki, raw=True, groups="X25519") as classical,
+            TlsPeer(mode="good", pki=pki, raw=True) as peer,
+        ):
+            await client.initialize(
+                f"localhost:{classical.port},localhost:{peer.port}",
+                config=KafkaConfig(security_protocol="SSL"),
+                transport_guard=guard,
+            )
+
+            try:
+                assert self._verification(guard, "forze_kafka:KafkaClient") == "failed"
+
+            finally:
+                await client.close()
+
+    @pytest.mark.usefixtures("quiet")
+    async def test_a_tenant_s_server_that_completed_no_handshake_leaves_no_evidence(
+        self, pki: Pki, down: int
+    ) -> None:
+        tenant = UUID(int=1)
+        guard = _strict(pki.ca_file)
+
+        with TlsPeer(mode="good", pki=pki, raw=True) as peer:
+
+            class _Secrets:
+                async def resolve_str(self, ref: SecretRef) -> str:
+                    return f"localhost:{down},localhost:{peer.port}"
+
+                async def exists(self, ref: SecretRef) -> bool:
+                    return True
+
+            routed = RoutedKafkaClient(
+                secrets=_Secrets(),
+                secret_ref_for_tenant={tenant: SecretRef(path="t")},
+                tenant_provider=lambda: None,
+                connection_config=KafkaConfig(security_protocol="SSL"),
+            )
+            await routed.startup(transport_guard=guard, transport_target="forze_kafka:tenants")
+
+            try:
+                async with routed.client_scope(tenant):
+                    assert self._verification(guard, "forze_kafka:tenants") == "passed"
+
+            finally:
+                await routed.close()
 
     async def test_bootstrap_servers_none_of_which_passes_are_refused_each_named(
         self, pki: Pki, down: int

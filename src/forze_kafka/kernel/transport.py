@@ -125,7 +125,8 @@ def admit(
 
     Only a key exchange the guard finds short moves on to the next server: any other refusal
     holds for every server alike and is raised at once. A strict client so waits for at most
-    one probe per server.
+    one probe per server. A server whose probe completes no handshake, down or silent, leaves no
+    evidence on the target; one that handshakes short of the requirement stays in its record.
 
     :raises CoreException: ``configuration``, code ``core.transport.refused``, with the rule
         ``key exchange requirement unmet``, when no server passes. Its ``servers`` detail holds
@@ -138,7 +139,7 @@ def admit(
 
     for each in legs:
         try:
-            guard.admit(each, context=context)
+            guard.admit(each, context=context, alternative=True)
             return each
 
         except CoreException as error:
@@ -148,10 +149,11 @@ def admit(
             refusal = error
 
         evidence = guard.evidence
+        # A server that completed no handshake left no evidence to read: it was not verified.
         shortfalls.append(
             None
             if evidence is None
-            else evidence.shortfall(each.target, (each.host or "", each.port))
+            else evidence.shortfall(each.target, (each.host or "", each.port)) or "not_verified"
         )
 
     raise exc.configuration(
