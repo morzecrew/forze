@@ -1,5 +1,6 @@
 """Async HTTP client for model-serving endpoints, with inference error taxonomy."""
 
+import ssl
 from collections.abc import Callable, Mapping
 from typing import Any, cast, final
 
@@ -116,7 +117,7 @@ def endpoint_leg(
         base_url,
         target=target,
         kind="inference",
-        policy=guard.policy,
+        policy=guard.policy_for(target),
         injected=injected,
         proxied_schemes=proxied_schemes,
         driver_default=httpx.create_ssl_context,
@@ -136,6 +137,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __verify: ssl.SSLContext | None = attrs.field(default=None, init=False)
+    """The context the open client's handshakes run on, where forze built it."""
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
     """The guard a request to another origin is admitted with: the opening call's, or a later
     call's."""
@@ -189,8 +192,14 @@ class InferenceHttpClient(InferenceHttpClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             injected = transport is not None or transport_factory is not None
             leg = endpoint_leg(base_url, target=transport_target, guard=guard, injected=injected)
-            guard.admit(leg)
-            self.__leg = leg
+            policy = guard.policy_for(transport_target)
+            verify = (
+                policy.client_context(driver_default=httpx.create_ssl_context)
+                if not injected and policy.asks_for_context
+                else None
+            )
+            guard.admit(leg, context=verify)
+            self.__leg, self.__verify = leg, verify
             self.__guard = self.__built_with = guard
             self.__target = transport_target
             self.__injected = injected
@@ -204,10 +213,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
             }
 
             # On the client rather than a transport, so httpx keeps the environment proxy.
-            if not injected and guard.policy.asks_for_context:
-                client_kwargs["verify"] = guard.policy.client_context(
-                    driver_default=httpx.create_ssl_context
-                )
+            if verify is not None:
+                client_kwargs["verify"] = verify
 
             used = transport_factory() if transport_factory is not None else transport
             taken = True
@@ -242,7 +249,9 @@ class InferenceHttpClient(InferenceHttpClientPort):
         # Opened by an earlier call: a guard this one brings judges the open leg too, and every
         # request to another origin from then on.
         if not taken and transport_guard is not None and self.__leg is not None:
-            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+            transport_guard.admit(
+                attrs.evolve(self.__leg, target=transport_target), context=self.__verify
+            )
             self.__guard = transport_guard
             self.__target = transport_target
 
@@ -260,7 +269,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
                     guard=self.__built_with,
                     injected=self.__injected,
                     proxied_schemes=self.__proxied,
-                )
+                ),
+                context=self.__verify,
             )
 
     # ....................... #

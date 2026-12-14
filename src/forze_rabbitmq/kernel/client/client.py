@@ -7,6 +7,7 @@ require_rabbitmq()
 # ....................... #
 
 import asyncio
+import ssl
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
@@ -150,6 +151,8 @@ class RabbitMQClient(RabbitMQClientPort):
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     __ca_file: str | None = attrs.field(default=None, init=False)
     """The policy CA file the open connection's context was built with, if any."""
+    __context: ssl.SSLContext | None = attrs.field(default=None, init=False)
+    """The context the open connection's handshakes run on, where forze built it."""
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
 
     # ....................... #
@@ -185,16 +188,18 @@ class RabbitMQClient(RabbitMQClientPort):
             nonlocal opened
             resolved_dsn = dsn.get_secret_value() if isinstance(dsn, SecretStr) else dsn
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            leg = transport.leg(resolved_dsn, target=transport_target, policy=guard.policy)
-            guard.admit(leg)
-            self.__leg, self.__ca_file = leg, guard.policy.ca_file
+            policy = guard.policy_for(transport_target)
+            leg = transport.leg(resolved_dsn, target=transport_target, policy=policy)
+            context = transport.context(resolved_dsn, policy)
+            guard.admit(leg, context=context)
+            self.__leg, self.__ca_file, self.__context = leg, guard.policy.ca_file, context
             opened = True
 
             self.__config = config
             self.__connection = await connect_robust(
                 _with_heartbeat(resolved_dsn, config.heartbeat),
                 timeout=config.connect_timeout.total_seconds(),
-                ssl_context=transport.context(resolved_dsn, guard.policy),
+                ssl_context=context,
             )
             logger.trace("RabbitMQ connection opened")
 
@@ -213,7 +218,8 @@ class RabbitMQClient(RabbitMQClientPort):
                     self.__leg,
                     target=transport_target,
                     accepts_context=self.__leg.accepts_context and anchored,
-                )
+                ),
+                context=self.__context,
             )
 
     # ....................... #

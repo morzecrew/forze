@@ -20,6 +20,7 @@ from forze.application.contracts.transport import (
     TRANSPORT_REFUSED,
     TransportGuard,
     TransportLeg,
+    building_tenant_client,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives.fingerprint import stable_fingerprint
@@ -271,6 +272,16 @@ class RoutedTenantClientBase(Generic[C]):
 
         return None if leg is None else (leg,)
 
+    def _admitted_legs(self, client: C, legs: tuple[TransportLeg, ...]) -> tuple[TransportLeg, ...]:
+        """The legs the pool confirms once *client* is built: *legs*, by default.
+
+        Override it for a client admitted on one of several alternatives, such as the first
+        bootstrap server that passes, to confirm the one it was admitted on. Each must be a leg
+        the build admitted, or the build fails with an ``internal`` error.
+        """
+
+        return legs
+
     # ....................... #
 
     async def _create_client(self, tenant_id: UUID) -> C:
@@ -288,6 +299,39 @@ class RoutedTenantClientBase(Generic[C]):
             for leg in legs or ():
                 guard.admit(leg, tenant=source)
 
+            # A strict leg is settled by the client's own admission, on its own context.
+            with building_tenant_client(source):
+                client = await self.initialize_client(tenant_id, creds)
+
+            try:
+                # Admitted again: a strict leg the client's own admission never settled is
+                # refused here.
+                for leg in self._admitted_legs(client, legs or ()):
+                    if guard.strict_groups(leg.target) is None:
+                        continue
+
+                    if guard.evidence is not None and not guard.evidence.holds(source, leg):
+                        raise exc.internal(
+                            f"{type(self).__name__}._admitted_legs returned a leg this build "
+                            "never admitted, so the pool cannot confirm it."
+                        )
+
+                    guard.admit(leg, tenant=source)
+
+            except BaseException:
+                # The refusal is what the caller hears, whatever closing the client raises.
+                try:
+                    await self._dispose_client(client)
+
+                except Exception:
+                    logger.exception(
+                        "transport.tenant.dispose_failed",
+                        tenant_id=str(tenant_id),
+                        target=self.leg_target,
+                    )
+
+                raise
+
         except BaseException as error:
             # What legs admitted before the failure showed goes with the build.
             guard.forget(source)
@@ -301,13 +345,6 @@ class RoutedTenantClientBase(Generic[C]):
                     target=self.leg_target,
                 )
 
-            raise
-
-        try:
-            client = await self.initialize_client(tenant_id, creds)
-
-        except BaseException:
-            guard.forget(source)
             raise
 
         if legs is not None:
