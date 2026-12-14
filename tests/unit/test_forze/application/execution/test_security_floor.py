@@ -338,6 +338,34 @@ class TestInitAndRaise:
 
         assert (record.epoch, record.withdrawn) == (3, {"issue": [_GCM]})
 
+    async def test_a_store_behind_the_process_refuses_a_target_below_the_floor_held(
+        self, state: MockState
+    ) -> None:
+        await _at(state, 3)
+
+        async with _run(_runtime(state, epoch=5)) as (ctx, floor):
+            floor.observe(floor_record(5), now=utcnow())  # seen before the store went back to 3
+
+            with pytest.raises(CoreException) as caught:
+                await raise_security_floor(ctx, floor, to=4, reason="again")
+
+        assert _code(caught) == "core.crypto.floor_regression"
+
+    async def test_a_withdrawal_written_to_a_store_behind_restores_the_floor_held(
+        self, state: MockState
+    ) -> None:
+        await _at(state, 3)
+        audit = _Audit()
+
+        async with _run(_runtime(state, epoch=5, audit=audit)) as (ctx, floor):
+            floor.observe(floor_record(5, withdrawn={"read": [_CHACHA]}), now=utcnow())
+            record = await raise_security_floor(
+                ctx, floor, to=None, withdraw=[("issue", _GCM)], reason="weak suite"
+            )
+
+        assert (record.epoch, record.withdrawn) == (5, {"issue": [_GCM], "read": [_CHACHA]})
+        assert audit.entries[-1].metadata["epoch"] == 5
+
     async def test_a_raise_with_no_record_is_refused(self, state: MockState) -> None:
         async with _run(_runtime(state)) as (ctx, floor):
             with pytest.raises(CoreException) as caught:
@@ -534,6 +562,27 @@ class TestGrants:
             ("crypto.security_floor.grant", _OPERATOR, 2)
         ]
         assert [g.granted_by for g in record.grants] == [_OPERATOR]
+
+    async def test_a_grant_written_to_a_store_behind_restores_the_floor_held(
+        self, state: MockState
+    ) -> None:
+        await _at(state, 3)
+
+        async with _run(_runtime(state, epoch=5, audit=_Audit())) as (ctx, floor):
+            floor.observe(floor_record(5, withdrawn={"issue": [_GCM]}), now=utcnow())
+
+            with _operator(ctx):
+                record = await grant_recovery(
+                    ctx,
+                    floor,
+                    readmit=[("issue", _GCM)],  # withdrawn in the floor held, not in the store
+                    expires=timedelta(hours=1),
+                    verified=True,
+                    reason="restore",
+                )
+
+        assert (record.epoch, record.withdrawn) == (5, {"issue": [_GCM]})
+        assert [g.readmit for g in record.grants] == [{"issue": [_GCM]}]
 
 
 # ....................... #

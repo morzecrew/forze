@@ -164,7 +164,9 @@ async def raise_security_floor(
 ) -> SecurityFloorRecord:
     """Raise the ``security_epoch`` record to *to*, add the *withdraw* pairs, or both.
 
-    Without *to* the epoch stays where it is. Expired grants are pruned. When an
+    Without *to* the floor's epoch stays where it is. The write carries the floor this process
+    holds (see :func:`_held`), so a store behind it is brought back. Expired grants are pruned.
+    When an
     :class:`~forze.application.contracts.audit.AuditPort` is bound, the raise is audited
     (``crypto.security_floor.raise``) before it is written; without one it is written and a
     warning logged.
@@ -188,11 +190,11 @@ async def raise_security_floor(
         )
 
     record = await _require_record(ctx)
-    current = max(state.declared, record.epoch)
+    epoch, withdrawn = _held(state, record)
 
     if to is not None:
-        if to <= current:
-            raise _regression(to, current)
+        if to <= epoch:
+            raise _regression(to, epoch)
 
         if to > state.policy_epoch:
             raise exc.precondition(
@@ -210,8 +212,9 @@ async def raise_security_floor(
             code="core.crypto.floor_store_dependency",
         )
 
+    epoch = to if to is not None else epoch
     metadata: dict[str, AuditScalar] = {
-        "epoch": to if to is not None else current,
+        "epoch": epoch,
         "withdraw": ",".join(f"{op}:{suite}" for op, suite in sorted(pairs)),
     }
     await _audit(ctx, "crypto.security_floor.raise", metadata, required=False)
@@ -220,9 +223,9 @@ async def raise_security_floor(
         ctx,
         SECURITY_EPOCH,
         record,
-        epoch=to if to is not None else record.epoch,
+        epoch=epoch,
         reason=reason,
-        withdrawn=suite_pairs(record.withdrawn) | pairs,
+        withdrawn=withdrawn | pairs,
         grants=_live(record, state),
     )
 
@@ -241,7 +244,8 @@ async def grant_recovery(
     withdrawn pairs, until *expires* from now.
 
     The audit entry (``crypto.security_floor.grant``) is recorded first; a failed audit write
-    refuses the grant. Expired grants are pruned.
+    refuses the grant. The write carries the floor this process holds (see :func:`_held`), and
+    a grant re-admits a pair withdrawn there. Expired grants are pruned.
 
     :param verified: Whether the identity bound on *ctx* was verified.
     :raises CoreException: ``authorization`` (``core.crypto.floor_grant_refused``) for an
@@ -281,8 +285,9 @@ async def grant_recovery(
         raise _grant_refused(f"A recovery grant lasts at most {state.max_grant}")
 
     record = await _require_record(ctx)
+    epoch, withdrawn = _held(state, record)
 
-    if pairs - suite_pairs(record.withdrawn):
+    if pairs - withdrawn:
         raise exc.validation(
             "A grant re-admits only withdrawn pairs", code="core.crypto.floor_input_invalid"
         )
@@ -312,11 +317,11 @@ async def grant_recovery(
         ctx,
         SECURITY_EPOCH,
         record,
-        epoch=record.epoch,
+        epoch=epoch,
         reason=record.reason,
         raised_at=record.raised_at,
         raised_by=record.raised_by,
-        withdrawn=suite_pairs(record.withdrawn),
+        withdrawn=withdrawn,
         grants=(*_live(record, state), grant),
     )
 
@@ -333,6 +338,16 @@ def _regression(target: int, current: int) -> CoreException:
 
 def _grant_refused(summary: str) -> CoreException:
     return exc.authorization(summary, code="core.crypto.floor_grant_refused")
+
+
+def _held(
+    state: SecurityFloorState, record: SecurityFloorRecord
+) -> tuple[int, frozenset[tuple[str, str]]]:
+    """The floor a write persists: the higher epoch and every withdrawal of the floor *state*
+    holds and the *record* read. A store restored from a backup behind this process is brought
+    back to it; nothing written is lower than either."""
+
+    return max(state.epoch, record.epoch), state.withdrawn | suite_pairs(record.withdrawn)
 
 
 def _live(record: SecurityFloorRecord, state: SecurityFloorState) -> tuple[RecoveryGrant, ...]:
