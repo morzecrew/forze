@@ -336,9 +336,13 @@ class HttpClient(HttpClientPort):
     __target: str = attrs.field(default="forze_http:HttpClient", init=False)
     __injected: bool = attrs.field(default=False, init=False)
     __admitted: list[str] = attrs.field(factory=list, init=False)
-    """Base URLs whose leg was admitted; a destination under one is not judged again."""
+    """Base URLs whose leg was admitted; a destination under one is not judged again, unless a
+    service in :attr:`__unadmitted` holds it too."""
     __services: list[tuple[str, str]] = attrs.field(factory=list, init=False)
     """Each declared service's base URL and target, judged when the client opens."""
+    __unadmitted: list[tuple[str, str]] = attrs.field(factory=list, init=False)
+    """Each service declared on the open client whose leg was not admitted: a destination under
+    one is judged under its target, whatever admitted base URL holds it too."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
     __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
@@ -594,8 +598,12 @@ class HttpClient(HttpClientPort):
 
     async def __judge_destination(self, request: httpx.Request) -> None:
         url = str(request.url)
+        held = [target for base, target in self.__unadmitted if _is_under(url, base)]
 
-        if any(_is_under(url, admitted) for admitted in self.__admitted):
+        for target in held:
+            self.__guard.admit(self.__leg(url, target))
+
+        if held or any(_is_under(url, admitted) for admitted in self.__admitted):
             return
 
         # A destination of its own, judged under the client's target; not admitted for later.
@@ -606,7 +614,8 @@ class HttpClient(HttpClientPort):
     ) -> None:
         """Judge a declared service's leg, now if the client is open, else when it opens.
 
-        A request under *base_url* is then not judged again.
+        A request under *base_url* is then not judged again. Until its leg is admitted, each
+        one is judged under *target*, whatever admitted base URL holds it too.
 
         :param base_url: The service's base URL.
         :param target: Its target, ``http_service:<name>``.
@@ -618,15 +627,20 @@ class HttpClient(HttpClientPort):
             client is open and the guard refuses a leg.
         """
 
+        service = (base_url, target)
+
         # A runtime entered again runs its startup step again.
-        if (base_url, target) not in self.__services:
-            self.__services.append((base_url, target))
+        if service not in self.__services:
+            self.__services.append(service)
 
         if self.__client is None:
             if transport_guard is not None:
                 self.__guard = transport_guard
 
             return
+
+        if service not in self.__unadmitted:
+            self.__unadmitted.append(service)
 
         if transport_guard is not None and transport_guard is not self.__guard:
             # The service is among the open legs it judges.
@@ -635,6 +649,8 @@ class HttpClient(HttpClientPort):
 
         else:
             self.__admit(base_url, target)
+
+        self.__unadmitted.remove(service)
 
     # ....................... #
 
@@ -665,6 +681,7 @@ class HttpClient(HttpClientPort):
             self.__base_url = None
             self.__proxied = frozenset()
             self.__admitted = []
+            self.__unadmitted = []
             # What its connections showed goes with them.
             self.__guard.forget(id(self))
             self.__observing = False

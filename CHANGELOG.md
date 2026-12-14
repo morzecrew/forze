@@ -236,6 +236,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A routed tenant client is cached only once the transport guard and target in force admit it,** however long its build takes. A client they refuse is closed, and the access raises `core.transport.refused`.
 
+- **An `HttpClient` request under a service whose leg was not admitted is judged under that service's target,** even when an admitted base URL holds it too. An enforcing floor refuses it with `core.transport.refused` before it connects.
+
 ## [0.28.0] - 2026-12-05
 
 ### Deprecated
