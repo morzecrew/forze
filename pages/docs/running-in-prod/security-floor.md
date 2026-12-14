@@ -78,10 +78,10 @@ runtime = build_runtime(
 --specs` prints its table and the startup table check covers it. Bind it under the name
 `security_floor` on an `rw_documents` route, as you bind any other framework document.
 
-Unlike forze's identity and audit specs, no deps module names this one, so it is checked and read
-only where your registry catalogues it. A `PostgresLifecycleModule(documents=, specs=)` registry
-that leaves it out refuses the boot with `postgres_schema_spec_uncatalogued`, and without it in
-`build_runtime(specs=...)` the floor step does not run.
+Unlike forze's identity and audit specs, no deps module names this one, so the floor step reads it
+only from `build_runtime(specs=...)` and does not run without it there. Catalogued there, it counts
+as framework-owned, so a `PostgresLifecycleModule(documents=, specs=)` registry may leave it out.
+Left out of both, the boot refuses the floor route with `postgres_schema_spec_uncatalogued`.
 
 A startup step then reads the record, after every client the lifecycle starts:
 
