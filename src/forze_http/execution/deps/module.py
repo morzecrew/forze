@@ -150,7 +150,10 @@ class HttpDepsModule(DepsModule):
     # ....................... #
 
     def lifecycle_steps(
-        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: "FrozenLifecyclePlan",
+        framework: FrozenSpecRegistry,
     ) -> tuple[LifecycleStep, ...]:
         """One step judging every static service's leg, after the client opens, and one
         starting and closing the client of every service with its own
@@ -195,7 +198,10 @@ class HttpDepsModule(DepsModule):
         return tuple(steps)
 
     def startup_expectations(
-        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: "FrozenLifecyclePlan",
+        framework: FrozenSpecRegistry,
     ) -> tuple[WiringFinding, ...]:
         """None: the step :meth:`lifecycle_steps` adds judges every static service."""
 

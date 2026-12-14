@@ -1,5 +1,6 @@
 """Fleet-safe lifecycle helpers."""
 
+import functools
 from typing import final
 
 import attrs
@@ -115,9 +116,15 @@ def singleton_lifecycle_step(
         inner=step,
     )
 
+    async def startup(ctx: ExecutionContext) -> None:
+        await guard.startup(ctx)
+
+    # Whoever reads the plan for the hook this step runs still finds it, through inspect.unwrap.
+    functools.update_wrapper(startup, step.startup, assigned=(), updated=())
+
     return attrs.evolve(
         step,
-        startup=guard.startup,
+        startup=startup,
         shutdown=guard.shutdown,
         mutates_shared_state=True,
         singleton_guarded=True,

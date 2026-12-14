@@ -32,6 +32,7 @@ from forze.application.contracts.crypto import FieldEncryption
 from forze.application.contracts.deps import Deps, DepsModule
 from forze.application.contracts.document import DocumentSpec, DocumentWriteTypes
 from forze.application.contracts.execution import BeforeStep
+from forze.application.contracts.inventory import SpecSource
 from forze.application.execution import ExecutionContext, check_wiring
 from forze.application.execution.context import InvocationMetadata, InvocationSurface
 from forze.application.execution.operations import run_operation
@@ -42,7 +43,12 @@ from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import bind_time_source
 from forze.domain.models import BaseDTO, Document, ReadDocument
 from forze.testing import context_from_modules
-from forze_kits.integrations.audit import AuditDepsModule, AuditRecord, audit_record_spec
+from forze_kits.integrations.audit import (
+    AuditDepsModule,
+    AuditRecord,
+    audit_record_spec,
+    audit_spec_contributions,
+)
 from forze_mock import MockDepsModule
 
 # ----------------------- #
@@ -699,3 +705,13 @@ class TestWiring:
             audit_record_spec(encryption=FieldEncryption(encrypted=frozenset({"action"})))
 
         audit_record_spec(encryption=FieldEncryption(encrypted=frozenset({"metadata"})))
+
+    def test_the_module_names_the_collection_it_writes_as_forzes(self) -> None:
+        spec = audit_record_spec(name="trail")
+
+        named = AuditDepsModule(tx_route="tx", spec=spec).framework_specs().freeze()
+
+        assert named == audit_spec_contributions(spec).freeze()
+        assert [(entry.name, entry.source) for entry in named.entries] == [
+            ("trail", SpecSource.FRAMEWORK)
+        ]

@@ -40,7 +40,7 @@ from forze.application.contracts.execution import LifecycleStep
 from forze.application.contracts.hlc import HlcCheckpointDepKey
 from forze.application.contracts.idempotency import IdempotencyDepKey
 from forze.application.contracts.inbox import InboxDepKey
-from forze.application.contracts.inventory import FrozenSpecRegistry
+from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry
 from forze.application.contracts.outbox import (
     OutboxAdminDepKey,
     OutboxCommandDepKey,
@@ -124,7 +124,12 @@ from .factories import (
     ConfigurablePostgresSearch,
     postgres_txmanager,
 )
-from .keys import PostgresClientDepKey, PostgresIntrospectorDepKey, PostgresSessionSettingsDepKey
+from .keys import (
+    PostgresClientDepKey,
+    PostgresIntrospectorDepKey,
+    PostgresSessionSettingsDepKey,
+    PostgresStartupChecksDepKey,
+)
 from .session_settings import (
     PostgresSessionSettings,
     SessionSource,
@@ -193,8 +198,7 @@ _UNVALIDATED = "not validated at startup; wire PostgresLifecycleModule(documents
 _UNVALIDATED_NO_REGISTRY = (
     "not validated at startup: the runtime has no spec registry; wire "
     "PostgresLifecycleModule(documents=, specs=), which reconciles no inventory, with specs "
-    "cataloguing every bound route (forze_identity.spec_contributions() for the identity routes, "
-    "with second_factors=True or webauthn=True if you bind second-factor or passkey routes)"
+    "cataloguing every bound route"
 )
 _UNVALIDATED_PARTITIONED = (
     "not validated at startup: the introspector is partitioned, so only an Exempt accepts it"
@@ -213,13 +217,39 @@ def _provided(plan: FrozenLifecyclePlan) -> frozenset[str]:
     return frozenset(str(cap) for step in plan.graph.steps.values() for cap in step.provides)
 
 
+def _with_framework(
+    specs: FrozenSpecRegistry | None, framework: FrozenSpecRegistry
+) -> FrozenSpecRegistry:
+    """*specs* with the framework catalogue merged in, by
+    :meth:`~forze.application.contracts.inventory.SpecRegistry.register_entry`'s rules: an equal
+    spec folds and stays ``FRAMEWORK``, and a different spec under a framework spec's name is
+    refused. Only document entries are read from the result, so edges are not carried."""
+
+    if specs is None:
+        return framework
+
+    if not framework.entries:
+        return specs
+
+    merged = SpecRegistry()
+
+    for entry in (*specs.entries, *framework.entries):
+        merged.register_entry(entry)
+
+    return merged.freeze()
+
+
 # ....................... #
 
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class PostgresDepsModule(DepsModule):
-    """Dependency module that registers Postgres clients and adapters."""
+    """Dependency module that registers Postgres clients and adapters.
+
+    It contributes startup steps and checks (:meth:`lifecycle_steps`,
+    :meth:`startup_expectations`), and registers itself so the ``Deps`` it builds carry them
+    when the runtime is given those instead of the module."""
 
     client: PostgresClientPort
     """Pre-constructed Postgres client (single-DSN or routed). For :class:`~forze_postgres.kernel.client.RoutedPostgresClient`, set :attr:`introspector_cache_partition_key` to match tenant routing."""
@@ -802,6 +832,9 @@ class PostgresDepsModule(DepsModule):
                     cache_partition_key=self.introspector_cache_partition_key,
                     cache_ttl=self.introspector_cache_ttl,
                 ),
+                # Built ``Deps`` carry no module, so the module registers itself to carry its
+                # startup steps and checks there; wired as a module too, it counts once.
+                PostgresStartupChecksDepKey: self,
             }
         )
 
@@ -1120,36 +1153,54 @@ class PostgresDepsModule(DepsModule):
     # ....................... #
 
     def lifecycle_steps(
-        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: FrozenLifecyclePlan,
+        framework: FrozenSpecRegistry,
     ) -> tuple[LifecycleStep, ...]:
         """Validation of the framework-owned document routes *plan* leaves unchecked, run at
         startup after the pool.
 
-        A route counts when *specs* catalogues its spec as ``FRAMEWORK``: forze ships the model,
-        so it knows the table a release needs. Nothing is added without a spec registry, which
-        holds the models a table is checked against; with a partitioned introspector, which
-        cannot read a catalog before a tenant is bound; or when no step of *plan* provides
+        A route counts when *specs* merged with *framework* catalogues its spec as
+        ``FRAMEWORK``: forze ships the model, so it knows the table a release needs, with or
+        without the application's registry. Nothing is added with a partitioned introspector,
+        which cannot read a catalog before a tenant is bound, or when no step of *plan* provides
         ``postgres.client``, which the check needs to run. :meth:`startup_expectations` reports
         those routes instead.
+
+        A route a :class:`~forze_postgres.PostgresLifecycleModule` registry omits is covered
+        here when it is framework-owned, and refused otherwise, whatever the introspector.
+
+        :raises CoreException: ``configuration`` when *specs* catalogues a different spec under
+            a framework spec's name; code ``postgres_schema_spec_uncatalogued`` naming each
+            route a lifecycle module's registry omits that is not framework-owned.
         """
 
         # The lifecycle package builds on this module, so it is imported on use.
         from ..lifecycle.capabilities import POSTGRES_CLIENT_CAPABILITY
-        from ..lifecycle.document_schema import framework_document_schema_step
+        from ..lifecycle.document_schema import (
+            framework_document_schema_step,
+            refuse_uncatalogued_application_routes,
+        )
+
+        registry = _with_framework(specs, framework)
+        refuse_uncatalogued_application_routes(registry, self, plan)
 
         if (
-            specs is None
-            or self.introspector_cache_partition_key is not None
+            self.introspector_cache_partition_key is not None
             or POSTGRES_CLIENT_CAPABILITY not in _provided(plan)
         ):
             return ()
 
-        step = framework_document_schema_step(specs, self, covered=_covered(plan))
+        step = framework_document_schema_step(registry, self, covered=_covered(plan))
 
         return () if step is None else (step,)
 
     def startup_expectations(
-        self, specs: FrozenSpecRegistry | None, plan: FrozenLifecyclePlan
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: FrozenLifecyclePlan,
+        framework: FrozenSpecRegistry,
     ) -> tuple[WiringFinding, ...]:
         """One finding per bound document route no step of *plan* validates,
         ``postgres_document:<route>``, its rule naming why and, where wiring cannot fix it, that
@@ -1166,7 +1217,7 @@ class PostgresDepsModule(DepsModule):
 
         partitioned = self.introspector_cache_partition_key is not None
         covered = _covered(plan)
-        framework = framework_document_routes(specs, self) if specs is not None else frozenset()
+        framework_routes = framework_document_routes(_with_framework(specs, framework), self)
         no_client = POSTGRES_CLIENT_CAPABILITY not in _provided(plan)
         bound: dict[str, PostgresReadOnlyDocumentConfig | PostgresDocumentConfig] = {
             str(name): config
@@ -1195,11 +1246,11 @@ class PostgresDepsModule(DepsModule):
             elif target in covered:
                 continue
 
+            elif route in framework_routes and no_client:
+                rule = _UNVALIDATED_NO_CLIENT
+
             elif specs is None:
                 rule = _UNVALIDATED_NO_REGISTRY
-
-            elif route in framework and no_client:
-                rule = _UNVALIDATED_NO_CLIENT
 
             else:
                 rule = _UNVALIDATED
