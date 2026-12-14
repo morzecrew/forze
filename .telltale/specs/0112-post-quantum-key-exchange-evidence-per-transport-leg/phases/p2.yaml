@@ -450,3 +450,25 @@ entries:
     B: keep row 11 as it reads: every server tried stays in the fold, so a down first server caps a hybrid client's record at not_verified
   lean: |-
     C: a server that completed no handshake leaves nothing; one that handshook short stays in the fold: the owner's choice; a classical bootstrap server still fails the record
+- n: 28
+  decision: 11
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-14T12:52:38Z"
+  attempt: 1
+  claim: |-
+    Corrects p2#27, which counted a bootstrap server whose certificate did not verify among those that completed no handshake, because the probe recorded a verification failure as no handshake (not_run, not_verified) in every mode. Owner's correction: a certificate that does not verify, or names another host, is a handshake that fell short, and the most security-relevant one (a listed server presenting an untrusted certificate), so it stays a source; only connection-level failures (refused, unreachable, name lookup failure, a timeout) leave nothing. Built: probe_handshake records ssl.SSLCertVerificationError, which covers a hostname mismatch, as verification failed with limitation not_verified when the probe runs on a strict leg's own context (enforced); a report-mode probe still records it unknown, not_verified, as row 30 (ASSUMED) states for report mode, which this leaves as it reads. So a strict leg with an untrusted certificate now reads fail rather than unknown, a bootstrap server with one stays in the Kafka target's fold and fails it, and the refusal's servers detail names it failed. Other TLS errors outside the refusal set, such as a peer that does not speak TLS, still read as no handshake. Also ::test_a_server_that_fell_short_of_the_requirement_stays_in_the_record[wrong-hostname].
+  evidence: tests/unit/test_strict_key_exchange_drivers.py:331
+  action: departed
+  proposal: |-
+    ASSUMED: (supersedes p2#27's wording) An evidence record carries the leg target, never a tenant id, credential or URL path, as RFC 0099's export rules require. Every source that observes a target shares its one record: a routed client's tenant clients, a leg's probe and its per-response reads, and each origin under one client target. A strict probe of one of several origins a client may run on, tried in turn, such as a Kafka bootstrap server, that completed no handshake (refused, unreachable, name lookup failure, timeout) is not a source and leaves no fact in the record; one that handshook short of the requirement, a certificate that does not verify included, stays a source. A strict probe records a certificate that does not verify as `failed`. The record is refolded on every new observation so the least favourable fact wins (any failure fails it, any limitation caps it), with counts per outcome in `parameters`. An expired observation stays in the fold as `not_verified` until its source records again or goes away (§5.2). Its target's HTTP namespace follows RFC 0111 row 11 (`http_service:` for a declared service), and a requirement selects by it (§5.6).
+  options:
+  - |-
+    a certificate that does not verify stays a source and fails the record under strict: the owner's correction; report mode keeps row 30's unknown
+  - |-
+    keep it a source but record it unknown (not_verified) in every mode: no split by mode, but a listed server with an untrusted certificate only caps the record
+  - |-
+    leave it as p2#27 built: a server with an untrusted certificate vanishes from the record while another passes
+  lean: |-
+    a certificate that does not verify stays a source and fails the record under strict: the owner's correction; report mode keeps row 30's unknown
