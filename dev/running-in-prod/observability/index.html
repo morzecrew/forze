@@ -8074,6 +8074,11 @@ startup being dropped.</p>
 <p>Bringing your own SDK is still fine and still supported — <code>bootstrap_telemetry</code> never
 replaces a provider you installed; pass <code>on_existing_provider="error"</code> if you would rather
 find out loudly than have it quietly do nothing.</p>
+<ul>
+<li><strong>Transport floor.</strong> Each OTLP exporter <code>bootstrap_telemetry</code> installed is judged from its
+  endpoint when the runtime is built; <a href="../transport-security/#otlp-exporters">OTLP exporters</a>
+  lists what passes.</li>
+</ul>
 <h2 id="where-the-signals-go">Where the signals go<a class="headerlink" href="#where-the-signals-go" title="Permanent link">&para;</a></h2>
 <p><a href="../grafana-stack/">The Grafana stack</a> is the prescriptive other half: one
 <code>docker compose up</code> for Alloy + Prometheus + Loki + Tempo + Grafana, four provisioned

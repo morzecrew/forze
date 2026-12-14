@@ -12234,6 +12234,18 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong>GCS and the Socket.IO Redis backplane meet the transport floor.</strong> A GCS client runs on an HTTP session built on the policy's context where the policy asks for one. The backplane is judged each time it connects; the realtime gateway step binds the runtime's guard, so a refused backplane stops the boot.</p>
 </li>
 <li>
+<p><strong>Meilisearch, ClickHouse, Neo4j, BigQuery and Firestore legs meet the transport floor.</strong> Clients and tenant clients are judged before they connect. A policy <code>ca_file</code> or TLS 1.3 floor builds the context Meilisearch, a verifying Neo4j URI and BigQuery run on; ClickHouse takes only the <code>ca_file</code>, Firestore neither.</p>
+</li>
+<li>
+<p><strong>DuckDB legs meet the transport floor.</strong> Clients judge their extension repository, object stores and <code>http(s)</code> sources; tenant clients their catalog, IdP, vended store and DuckLake metadata. <code>duckdb_lifecycle_step(install_extensions=False)</code> skips the plaintext default repository; routed clients gain <code>transport_legs</code>.</p>
+</li>
+<li>
+<p><strong>Temporal, Inngest and sandbox container legs meet the transport floor.</strong> Temporal clients are judged from <code>tls</code>; Inngest's two APIs at startup (<code>InngestClient.initialize</code>) or before a first send; each container run's daemon from <code>docker_host</code>. None takes a policy context, so a TLS 1.3 floor is a finding.</p>
+</li>
+<li>
+<p><strong>OTLP exporters meet the transport floor.</strong> The runtime judges each exporter <code>bootstrap_telemetry</code> installed, from <code>OTEL_EXPORTER_OTLP_*</code>, when it is built, under <code>forze:OTLPSpanExporter</code> and <code>forze:OTLPMetricExporter</code>; <code>otlp_endpoints()</code> reports where they send.</p>
+</li>
+<li>
 <p><strong><code>InboundTransportGuard</code> refuses plaintext requests and caps credential headers.</strong> For FastAPI, Socket.IO and <abbr title="Model Context Protocol">MCP</abbr> apps; <code>Direct()</code> or <code>Gateway(trusted=...)</code> says where TLS ends. Plaintext follows the transport floor via <code>ctx_dep</code>; a credential header over <code>max_credential_bytes</code> (12,288) gets 431.</p>
 </li>
 <li>
@@ -12379,6 +12391,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>A container sandbox run whose deadline had already passed closes its daemon client.</strong> It returns <code>killed_cancel</code> as before, without leaving the client open.</p>
+</li>
 <li>
 <p><strong>A deps module passed to the registry twice adds its startup steps and expected checks once.</strong> Before, its steps were refused as not unique.</p>
 </li>

@@ -7203,6 +7203,7 @@ plaintext listener. See <a href="../#connection-settings">connection settings</a
   <code>{field:Type}</code> params bound from the params model. Read SQL isn't rewritten.</li>
 <li>The lifecycle step takes <code>connection=ClickHouseConfig(...)</code> (host, port,
   credentials, database).</li>
+<li><strong>Transport floor.</strong> Each client and tenant client is judged from <code>secure</code> and <code>port</code> before it connects; <a href="../../running-in-prod/transport-security/#clickhouse">ClickHouse</a> lists what passes.</li>
 <li>For stable deep pagination, set <code>cursor_column</code> on the query config (keyset)
   instead of offset cursors.</li>
 <li>Each query is bounded by its <code>timeout</code> (60 s unless set), sent as

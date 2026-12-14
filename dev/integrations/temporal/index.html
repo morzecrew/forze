@@ -7424,6 +7424,7 @@ expression.</p>
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> Each client and tenant client is judged from its address and <code>TemporalConfig.tls</code> before it connects; <a href="../../running-in-prod/transport-security/#temporal">Temporal</a> lists what passes.</li>
 <li><strong>Workers are separate processes</strong>, by deployment design — the route's <code>queue</code> must
   match what the worker polls. Being a separate process does not mean being
   hand-written: use the worker step above.</li>

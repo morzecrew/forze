@@ -7197,6 +7197,7 @@ environment variable).</p>
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> Each client and tenant client is judged from <code>FIRESTORE_EMULATOR_HOST</code> before it connects; <a href="../../running-in-prod/transport-security/#firestore">Firestore</a> lists what passes.</li>
 <li><strong>You own collections and indexes.</strong> Forze reads existing collections; it
   doesn't create them.</li>
 <li>Relations are <code>(database, collection)</code>; the emulator is selected by the

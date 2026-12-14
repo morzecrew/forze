@@ -7502,6 +7502,7 @@ adapter: the gates then refuse under test exactly where production would.</p>
   carries whatever secrets the request resolved, so cleartext to another host is
   refused. <code>unix://</code>, loopback <code>tcp://</code>, and <code>https://</code> all work, standard input
   included.</li>
+<li><strong>Transport floor.</strong> Each run's daemon connection is judged from <code>docker_host</code> before it connects; <a href="../../running-in-prod/transport-security/#sandbox-containers">Sandbox containers</a> lists what passes.</li>
 <li><strong>The wall-clock ceiling bounds the run, not the daemon.</strong> It is enforced
   around the child's own execution; a container daemon that stops answering
   will hold the calls that follow — waiting on the exit status, reading the

@@ -7256,6 +7256,7 @@ shutdown window.</p>
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> The startup step judges the Event API and REST API origins the SDK resolved, and a client never sends before they are judged; <a href="../../running-in-prod/transport-security/#inngest">Inngest</a> lists what passes.</li>
 <li>A function binding maps a <code>DurableFunctionSpec</code> to either an operation
   (<code>for_registry_operation</code>) or a handler factory — set exactly one.</li>
 <li>The execution-context metadata travels in a <code>_forze</code> envelope. The worker restores its

@@ -7679,6 +7679,7 @@ the application writes, can call them.</p>
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> Each client is judged before it connects: the extension repository it installs from, its typed object stores and HTTP(S) sources, and a tenant's catalog, IdP, store and DuckLake metadata database; <a href="../../running-in-prod/transport-security/#duckdb">DuckDB</a> lists what passes and what is not judged.</li>
 <li><strong>Query-only.</strong> Writing/maintaining tables (Iceberg/Delta compaction, ingest)
   is an ETL/ops concern, not a domain port — keep it out of the adapter.</li>
 <li><strong>Source styles compose.</strong> Register named views (<code>sources=</code>) and reference them

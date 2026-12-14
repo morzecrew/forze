@@ -7216,6 +7216,7 @@ cannot route.</p>
   for a per-tenant instance/credentials resolved from secrets. Declare the minimum you
   require with <code>Neo4jDepsModule(required_tenant_isolation=...)</code>.</li>
 <li>Credentials are passed at lifecycle time (<code>auth=</code>), not held on <code>Neo4jConfig</code>.</li>
+<li><strong>Transport floor.</strong> Each client and tenant client is judged from its URI's scheme before it connects; <a href="../../running-in-prod/transport-security/#neo4j">Neo4j</a> lists what passes.</li>
 </ul>
 
 

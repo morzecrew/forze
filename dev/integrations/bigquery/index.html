@@ -7190,6 +7190,7 @@ warehouse reads, not OLTP document storage.</p>
 </table>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
+<li><strong>Transport floor.</strong> Each client and tenant client is judged from its API root before it connects; <a href="../../running-in-prod/transport-security/#bigquery">BigQuery</a> lists what passes.</li>
 <li><strong>Tables are pre-provisioned</strong>; queries are named Standard SQL with <code>@param</code>
   placeholders bound from each query's params model. Forze does <strong>not</strong> rewrite
   read SQL — qualify tables yourself.</li>
