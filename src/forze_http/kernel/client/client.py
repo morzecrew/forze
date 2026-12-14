@@ -356,13 +356,15 @@ class HttpClient(HttpClientPort):
     __lanes: list[tuple[str, ssl.SSLContext, httpx.AsyncClient]] = attrs.field(
         factory=list, init=False
     )
-    """Each service held to a key-exchange group list of its own: its base URL, and the context
-    and client its requests go through, since one context holds one list."""
-    __held: dict[str, tuple[tuple[str, ...], ssl.SSLContext]] = attrs.field(
+    """Each service held to another key-exchange group list than the client's, or to none: its
+    base URL, and the context and client its requests go through, since one context holds one
+    list."""
+    __held: dict[str, tuple[tuple[str, ...] | None, ssl.SSLContext]] = attrs.field(
         factory=dict, init=False
     )
-    """Each service target the guard holds to another group list than the client's, with that
-    list and the context it is admitted and run on, which every target on the list shares."""
+    """Each service target the guard holds to another group list than the client's, or to none
+    while the client is held to one, with that list and the context it is admitted and run on,
+    which every target on the list shares."""
 
     # ....................... #
 
@@ -585,7 +587,9 @@ class HttpClient(HttpClientPort):
 
     def __lane_context(self, target: str) -> ssl.SSLContext | None:
         """The context of the services the guard holds to another group list than the client's,
-        one per list, built under the policy their targets are given; ``None`` for any other."""
+        one per list, built under the policy their targets are given. Those it holds to none,
+        while the client is held to one, share one on the policy's own floor. ``None`` for any
+        other."""
 
         if self.__injected:
             return None
@@ -594,17 +598,16 @@ class HttpClient(HttpClientPort):
             return self.__held[target][1]
 
         guard = self.__built_with
-        groups = guard.policy_for(target).kex_groups
+        policy = guard.policy_for(target)
+        groups = policy.kex_groups
 
-        if groups is None or groups == guard.policy_for(self.__target).kex_groups:
+        if groups == guard.policy_for(self.__target).kex_groups:
             return None
 
         context = next(
             (each for listed, each in self.__held.values() if listed == groups), None
-        ) or policy_verify(guard.policy_for(target))
-
-        if context is not None:
-            self.__held[target] = (groups, context)
+        ) or policy.client_context(driver_default=httpx.create_ssl_context)
+        self.__held[target] = (groups, context)
 
         return context
 
@@ -764,8 +767,8 @@ class HttpClient(HttpClientPort):
         ):
             raise exc.configuration(
                 "The proxy environment changed since the HTTP client opened, so a client built "
-                "now for a service held to a key-exchange group list of its own would route "
-                "differently. Close and open the HTTP client again."
+                "now for a service held to another key-exchange group list than the client's "
+                "would route differently. Close and open the HTTP client again."
             )
 
         self.__admit(base_url, target, held)

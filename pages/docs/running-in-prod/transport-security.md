@@ -498,7 +498,10 @@ posture = ProductionPosture(
   again.
 - **HTTP services.** An `HttpClient` runs on one context, and one client, per group list. Static
   services whose requirement permits other groups than the client's share a client held to their
-  list, and the requests under their base URLs go through it. A request under a service's base
+  list, and the requests under their base URLs go through it. While the client is held to a list,
+  static services held to none, whether no requirement selects them or an `Exempt` names them,
+  share one client on the transport policy's own context, so a peer the policy's floor admits
+  is reached. A request under a service's base
   URL that reaches it on another context, as a redirect another client follows, or a request
   under two services held to different lists, is judged under each service's target on the
   context that carries it, and refused where a service does not permit that context's list.

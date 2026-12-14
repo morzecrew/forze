@@ -827,6 +827,43 @@ class TestAnHttpClient:
         assert set(ledger_peer.negotiated) == {"SecP384r1MLKEM1024"}
         assert all(_status(guard, ledger, f"http_service:ledger-{n}")[0] == "pass" for n in "abc")
 
+    async def test_services_held_to_no_list_share_one_client_on_the_policy_s_floor(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        guard, _ = _two_lists(pki)
+        client = HttpClient()
+        built: list[httpx.AsyncClient] = []
+        build = httpx.AsyncClient.__init__
+
+        def spy(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+            built.append(self)
+            build(self, *args, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "__init__", spy)
+
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="tls12", pki=pki) as legacy,
+        ):
+            # No requirement selects either: the policy's own floor, TLS 1.2, is theirs.
+            client.admit_service(f"{legacy.url}/a", target="http_service:legacy-a")
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            client.admit_service(f"{legacy.url}/b", target="http_service:legacy-b")
+
+            try:
+                for name in "ab":
+                    await client.request("GET", f"{legacy.url}/{name}/entries")
+
+                await client.request("GET", "/")
+
+            finally:
+                await client.close()
+
+        # The shared client, held to its list, and one for both services on the policy's floor.
+        assert len(built) == 2
+        assert legacy.received.count(b"GET /") == 2
+        assert api.negotiated == ["X25519MLKEM768", "X25519MLKEM768"]
+
     async def test_a_service_nested_in_another_s_is_held_to_its_own_list(self, pki: Pki) -> None:
         guard, _ = _two_lists(pki, inner="secp256r1mlkem768")
         client = HttpClient()
