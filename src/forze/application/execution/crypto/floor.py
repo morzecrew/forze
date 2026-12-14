@@ -191,7 +191,7 @@ async def raise_security_floor(
         )
 
     record = await _require_record(ctx)
-    epoch, withdrawn = _held(state, record)
+    epoch, withdrawn = await _held(ctx, state, record)
 
     if to is not None:
         if to <= epoch:
@@ -286,9 +286,9 @@ async def grant_recovery(
         raise _grant_refused(f"A recovery grant lasts at most {state.max_grant}")
 
     record = await _require_record(ctx)
-    epoch, withdrawn = _held(state, record)
+    epoch, withdrawn = await _held(ctx, state, record)
 
-    if pairs - withdrawn:
+    if pairs - (state.withdrawn | suite_pairs(record.withdrawn)):
         raise exc.validation(
             "A grant re-admits only withdrawn pairs", code="core.crypto.floor_input_invalid"
         )
@@ -341,14 +341,22 @@ def _grant_refused(summary: str) -> CoreException:
     return exc.authorization(summary, code="core.crypto.floor_grant_refused")
 
 
-def _held(
-    state: SecurityFloorState, record: SecurityFloorRecord
+async def _held(
+    ctx: "ExecutionContext", state: SecurityFloorState, record: SecurityFloorRecord
 ) -> tuple[int, frozenset[tuple[str, str]]]:
-    """The floor a write persists: the higher epoch and every withdrawal of the floor *state*
-    holds and the *record* read. A store restored from a backup behind this process is brought
-    back to it; nothing written is lower than either."""
+    """The floor a write persists: the higher epoch of the floor *state* holds and the *record*
+    read, and every withdrawal of both, so a store restored from a backup behind this process
+    is brought back to it and nothing written is lower than the record. A held withdrawal the
+    record lacks and its own store needs stays out, enforced by this process alone: written,
+    it would leave the record unreadable or unwritable once no grant re-admits it."""
 
-    return max(state.epoch, record.epoch), state.withdrawn | suite_pairs(record.withdrawn)
+    stored = suite_pairs(record.withdrawn)
+    carried = state.withdrawn - stored
+
+    if carried:
+        carried -= await _store_needs(ctx)
+
+    return max(state.epoch, record.epoch), stored | carried
 
 
 def _live(record: SecurityFloorRecord, state: SecurityFloorState) -> tuple[RecoveryGrant, ...]:

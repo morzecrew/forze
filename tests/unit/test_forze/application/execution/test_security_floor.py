@@ -27,6 +27,7 @@ from forze.application.contracts.crypto import (
     DeterministicCipherDepKey,
     KeyRef,
     KeyringDepKey,
+    RecoveryGrant,
     SecurityFloorDepKey,
     SecurityFloorState,
     StaticKeyDirectory,
@@ -457,6 +458,37 @@ class TestAStoreSealedByTheKeyring:
                         )
 
             assert _code(caught) == "core.crypto.floor_store_dependency"
+
+        finally:
+            await store.close()
+
+    async def test_a_held_withdrawal_the_store_needs_stays_out_of_the_write(
+        self, tmp_path: Path
+    ) -> None:
+        store = sqlite_store(tmp_path, documents=["security_floor"], extra=audit_deps())
+        floor = SecurityFloorState(policy_epoch=3)
+        now = utcnow()
+        grant = RecoveryGrant(
+            readmit={"read": [_GCM]},
+            expires_at=now + timedelta(hours=1),
+            granted_at=now,
+            granted_by=_OPERATOR,
+            reason="restore",
+        )
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+                # Seen before the store went back: read of the store's own suite withdrawn
+                # under a grant re-admitting it, and read of a suite the store does not need.
+                held = floor_record(0, withdrawn={"read": [_GCM, _CHACHA]}, grants=(grant,))
+                floor.observe(held, now=now)
+                written = await raise_security_floor(
+                    store.ctx, floor, to=None, withdraw=[("issue", _CHACHA)], reason="r"
+                )
+
+            assert written.withdrawn == {"issue": [_CHACHA], "read": [_CHACHA]}
+            assert ("read", _GCM) in floor.withdrawn  # still enforced by this process
 
         finally:
             await store.close()

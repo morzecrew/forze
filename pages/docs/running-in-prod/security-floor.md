@@ -198,6 +198,8 @@ The refresh loop needs a long-running runtime: a `SERVERLESS` one refuses it. On
   ignored and logged once, so a store restored from an old backup does not lower a running
   process's floor. The next `raise` or `grant` that process runs writes the floor it holds, the
   higher epoch and every withdrawal it has seen, back to the store, and judges `--to` against it.
+  A withdrawal the record's own store needs is left out of that write and stays enforced by the
+  process alone.
 - **Every raise and every new withdrawal revokes the keyring.** No cached data key is used again,
   and in-flight streams stop at their next frame. Each one also moves the floor's revision.
 - **Realtime connections are verified again.** A WebSocket connection admitted under an earlier
