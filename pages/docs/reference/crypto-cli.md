@@ -184,7 +184,8 @@ key from its environment variable.
 `--reason` is 1 to 200 characters, stored with the write. `init`, `raise` and `grant` print the
 record as JSON: `name`, `epoch`, `withdrawn` (`{operation: [suite, ...]}`), `grants`, `raised_at`,
 `raised_by` (a principal id, or `null`), `reason`, `rev`, and `declare`, the floor to set as
-`CryptoDepsModule(security_floor=...)`, which stderr repeats.
+`CryptoDepsModule(security_floor=...)`, which stderr repeats. Anything the app prints or logs
+while it loads and runs goes to stderr, so stdout carries the JSON document alone.
 
 ### Exit codes
 

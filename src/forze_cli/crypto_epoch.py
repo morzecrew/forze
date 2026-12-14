@@ -37,7 +37,11 @@ from forze.application.execution.crypto.floor import (
 from forze.application.execution.ingress.invoke import mint_invocation_metadata
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze_cli.loader import loading
-from forze_cli.ops.call import _identity, _read_api_key  # pyright: ignore[reportPrivateUsage]
+from forze_cli.ops.call import (  # pyright: ignore[reportPrivateUsage]
+    _identity,
+    _read_api_key,
+    document_stream,
+)
 from forze_cli.ops.commands import _APP_OPTION, _load  # pyright: ignore[reportPrivateUsage]
 from forze_cli.ops.contract import EXIT_CONFIG, EXIT_INTERNAL, KIND_EXIT_CODES
 from forze_cli.ops.declaration import ApiKeyIdentity, OpsIdentity
@@ -112,24 +116,26 @@ async def _scoped(runtime: ExecutionRuntime, identity: OpsIdentity, action: _Act
 
 
 def _run(app: str | None, action: _Action) -> None:
-    ops = _load(app)
+    # The app's own output (logs, prints) goes to stderr; stdout carries the document alone.
+    with document_stream() as out:
+        ops = _load(app)
 
-    with loading("Cannot build the OpsApp's runtime", EXIT_CONFIG, ref=app):
-        runtime = ops.runtime()
+        with loading("Cannot build the OpsApp's runtime", EXIT_CONFIG, ref=app):
+            runtime = ops.runtime()
 
-    if runtime.deployment is not DeploymentProfile.SERVERLESS:
-        _fail("The OpsApp's runtime must be SERVERLESS-profiled", EXIT_CONFIG)
+        if runtime.deployment is not DeploymentProfile.SERVERLESS:
+            _fail("The OpsApp's runtime must be SERVERLESS-profiled", EXIT_CONFIG)
 
-    try:
-        document = asyncio.run(_scoped(runtime, ops.identity, action))
+        try:
+            document = asyncio.run(_scoped(runtime, ops.identity, action))
 
-    except CoreException as error:
-        _report(error)
+        except CoreException as error:
+            _report(error)
 
-    except Exception as error:  # its message may echo configuration
-        _fail(f"Internal error: {type(error).__name__}", EXIT_INTERNAL)
+        except Exception as error:  # its message may echo configuration
+            _fail(f"Internal error: {type(error).__name__}", EXIT_INTERNAL)
 
-    typer.echo(json.dumps(document, indent=2))
+        out.write(json.dumps(document, indent=2) + "\n")
 
     if "declare" in document:
         typer.echo(

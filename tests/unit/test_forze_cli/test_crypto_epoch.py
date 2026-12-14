@@ -81,6 +81,12 @@ class TestShowAndInit:
 
         _refused(result, 78, "cli_no_security_floor")
 
+    def test_what_the_app_prints_at_startup_goes_to_stderr(self) -> None:
+        result = _epoch("show", app_name="CHATTY")
+
+        assert _doc(result)["status"] == "uninitialized"
+        assert "printed at startup" in result.stderr
+
     def test_a_runtime_that_is_not_serverless_is_refused(self) -> None:
         result = _epoch("show", app_name="NOT_SERVERLESS")
 

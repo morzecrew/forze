@@ -20,6 +20,7 @@ from forze.application.contracts.crypto import (
     security_floor_contributions,
 )
 from forze.application.contracts.deps import Deps
+from forze.application.contracts.execution import LifecycleStep
 from forze.application.execution import (
     CryptoDepsModule,
     DeploymentProfile,
@@ -55,7 +56,7 @@ def reset() -> None:
     SETTINGS.update(epoch=3, declared=0, audit=True)
 
 
-def runtime() -> ExecutionRuntime:
+def runtime(lifecycle_steps: tuple[LifecycleStep, ...] = ()) -> ExecutionRuntime:
     return build_runtime(
         (
             MockDepsModule(
@@ -74,7 +75,13 @@ def runtime() -> ExecutionRuntime:
         deps=Deps.plain({AuditDepKey: lambda ctx: _Audit()}) if SETTINGS["audit"] else (),
         specs=security_floor_contributions(),
         deployment=DeploymentProfile.SERVERLESS,
+        lifecycle_steps=lifecycle_steps,
     )
+
+
+async def _print_at_startup(ctx: Any) -> None:
+    _ = ctx
+    print("printed at startup")  # noqa: T201
 
 
 FLOOR = OpsApp(registry=ops.REGISTRY, runtime=runtime, identity=ApiKeyIdentity(ops.AUTHN))
@@ -87,6 +94,13 @@ FLOOR_STATIC = OpsApp(
         acknowledge_unverified_identity=True,
     ),
 )
+
+CHATTY = OpsApp(
+    registry=ops.REGISTRY,
+    runtime=lambda: runtime((LifecycleStep(id="chatty", startup=_print_at_startup),)),
+    identity=ApiKeyIdentity(ops.AUTHN),
+)
+"""Prints to stdout while its runtime starts, as an application may."""
 
 NOT_SERVERLESS = OpsApp(
     registry=ops.REGISTRY,
