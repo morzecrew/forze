@@ -358,6 +358,8 @@ class HttpClient(HttpClientPort):
     )
     """Each service held to a key-exchange group list of its own: its base URL, and the context
     and client its requests go through, since one context holds one list."""
+    __lane_contexts: dict[tuple[str, ...], ssl.SSLContext] = attrs.field(factory=dict, init=False)
+    """The context each such group list's services share, and with it their client."""
 
     # ....................... #
 
@@ -452,6 +454,7 @@ class HttpClient(HttpClientPort):
                 None if transport is not None else policy_verify(guard.policy_for(transport_target))
             )
             self.__verify = verify
+            self.__lane_contexts = {}
             lanes: list[tuple[str, ssl.SSLContext]] = []
 
             if base_url is not None:
@@ -571,15 +574,15 @@ class HttpClient(HttpClientPort):
         if not group_readable():
             return
 
-        for each in (client, *(lane for _, _, lane in self.__lanes)):
+        for each in (client, *dict.fromkeys(lane for _, _, lane in self.__lanes)):
             hooks = each.event_hooks
             each.event_hooks = {**hooks, "response": [*hooks["response"], self.__connection]}
 
         self.__observing = True
 
     def __lane_context(self, target: str) -> ssl.SSLContext | None:
-        """A context of its own for a service the guard holds to another group list than the
-        client's, built under the policy its target is given; ``None`` for any other."""
+        """The context of the services the guard holds to another group list than the client's,
+        one per list, built under the policy their targets are given; ``None`` for any other."""
 
         if self.__injected:
             return None
@@ -590,21 +593,30 @@ class HttpClient(HttpClientPort):
         if groups is None or groups == guard.policy_for(self.__target).kex_groups:
             return None
 
-        return policy_verify(guard.policy_for(target))
+        context = self.__lane_contexts.get(groups) or policy_verify(guard.policy_for(target))
+
+        if context is not None:
+            self.__lane_contexts[groups] = context
+
+        return context
 
     def __open_lane(self, base_url: str, context: ssl.SSLContext) -> None:
-        """Open a client of the service's own on *context*, hooked as the open client is, but
-        judging a destination on *context*."""
+        """Route the service through the client on *context*, opening it if none is: hooked as
+        the open client is, but judging a destination on *context*."""
 
-        hooks = self._require_client().event_hooks
-        lane = httpx.AsyncClient(
-            **self.__settings,
-            verify=context,
-            event_hooks={
-                "request": [partial(self.__judge_destination, lane=context)],
-                "response": list(hooks["response"]),
-            },
-        )
+        lane = next((each for _, held, each in self.__lanes if held is context), None)
+
+        if lane is None:
+            hooks = self._require_client().event_hooks
+            lane = httpx.AsyncClient(
+                **self.__settings,
+                verify=context,
+                event_hooks={
+                    "request": [partial(self.__judge_destination, lane=context)],
+                    "response": list(hooks["response"]),
+                },
+            )
+
         self.__lanes.append((base_url, context, lane))
 
     def __context_for(self, url: str) -> ssl.SSLContext | None:
@@ -758,11 +770,12 @@ class HttpClient(HttpClientPort):
     async def aclose(self) -> None:
         if self.__client is not None:
             # Every client closes, whichever fails; the first failure is raised after.
-            clients = (*(lane for _, _, lane in self.__lanes), self.__client)
+            clients = (*dict.fromkeys(lane for _, _, lane in self.__lanes), self.__client)
             closed = await asyncio.gather(
                 *(each.aclose() for each in clients), return_exceptions=True
             )
             self.__lanes = []
+            self.__lane_contexts = {}
             self.__verify = None
             self.__client = None
             self.__transport = None

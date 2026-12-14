@@ -763,6 +763,41 @@ class TestAnHttpClient:
         assert shared.is_closed
         assert client.in_flight_requests() is None
 
+    async def test_services_held_to_one_list_share_one_client(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        guard, ledger = _two_lists(pki)
+        client = HttpClient()
+        built: list[httpx.AsyncClient] = []
+        build = httpx.AsyncClient.__init__
+
+        def spy(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
+            built.append(self)
+            build(self, *args, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "__init__", spy)
+
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="good", pki=pki, groups="SecP384r1MLKEM1024") as ledger_peer,
+        ):
+            client.admit_service(f"{ledger_peer.url}/a", target="http_service:ledger-a")
+            client.admit_service(f"{ledger_peer.url}/b", target="http_service:ledger-b")
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            client.admit_service(f"{ledger_peer.url}/c", target="http_service:ledger-c")
+
+            try:
+                for name in "abc":
+                    await client.request("GET", f"{ledger_peer.url}/{name}/entries")
+
+            finally:
+                await client.close()
+
+        # The shared client and one for the list the three services are held to.
+        assert len(built) == 2
+        assert set(ledger_peer.negotiated) == {"SecP384r1MLKEM1024"}
+        assert all(_status(guard, ledger, f"http_service:ledger-{n}")[0] == "pass" for n in "abc")
+
 
 def _two_lists(pki: Pki) -> tuple[TransportGuard, InMemoryCryptoEvidenceLedger]:
     """A strict guard holding the shared HTTP client to ``x25519mlkem768`` and the ledger service
