@@ -7177,20 +7177,26 @@ build runs in the database, it then leaves every invalid index alone and prints 
 for each.</p>
 <h2 id="start-a-new-database">Start a new database<a class="headerlink" href="#start-a-new-database" title="Permanent link">&para;</a></h2>
 <p>Print the statements into your first forze migration:</p>
-<div class="highlight"><pre><span></span><code><span class="gp">$ </span>forze<span class="w"> </span>schema<span class="w"> </span>sql<span class="w"> </span>--deps<span class="w"> </span>app.wire:postgres<span class="w"> </span>&gt;<span class="w"> </span>migrations/V1__forze_tables.sql
+<div class="highlight"><pre><span></span><code><span class="gp">$ </span>forze<span class="w"> </span>schema<span class="w"> </span>sql<span class="w"> </span>--deps<span class="w"> </span>app.wire:postgres<span class="w"> </span>--specs<span class="w"> </span>app.wire:specs<span class="w"> </span>&gt;<span class="w"> </span>migrations/V1__forze_tables.sql
 </code></pre></div>
 <p>The file holds each table, then its indexes, each with a one-line comment saying why it
 exists. The same SQL, for example relation names, is on the
 <a href="../../reference/durable-schema/">durable execution</a>, <a href="../../reference/outbox-schema/">outbox and inbox</a>
 and <a href="../../reference/store-schema/">store</a> schema pages.</p>
 <h2 id="upgrade-forze">Upgrade forze<a class="headerlink" href="#upgrade-forze" title="Permanent link">&para;</a></h2>
+<p>Run the diff with <code>--specs</code> before you deploy a new release. Startup refuses a document table
+of forze's that lacks a column the release needs, naming the column and the release, so a
+missed migration stops the boot. A table on a per-tenant relation resolver, or behind a
+partitioned introspector, is one startup cannot read: it logs a warning instead, and a
+production posture refuses the boot until an <code>Exempt</code> accepts the route. See
+<a href="../../integrations/postgres/#schema-checks-at-startup">Schema checks at startup</a>.</p>
 <ol>
 <li>Bump forze in your lock file.</li>
 <li>
 <p>Run the diff against a database migrated to your current head, such as staging, and
    write its output into your next migration:</p>
 <div class="highlight"><pre><span></span><code><span class="gp">$ </span><span class="nb">export</span><span class="w"> </span><span class="nv">FORZE_SCHEMA_DSN</span><span class="o">=</span><span class="s1">'postgresql://forze_schema_reader:…@db/app'</span>
-<span class="gp">$ </span>forze<span class="w"> </span>schema<span class="w"> </span>diff<span class="w"> </span>--deps<span class="w"> </span>app.wire:postgres<span class="w"> </span>&gt;<span class="w"> </span>migrations/V42__forze_upgrade.sql
+<span class="gp">$ </span>forze<span class="w"> </span>schema<span class="w"> </span>diff<span class="w"> </span>--deps<span class="w"> </span>app.wire:postgres<span class="w"> </span>--specs<span class="w"> </span>app.wire:specs<span class="w"> </span>&gt;<span class="w"> </span>migrations/V42__forze_upgrade.sql
 </code></pre></div>
 <p>The DSN is read from <code>FORZE_SCHEMA_DSN</code> only. A flag would leave it in your shell
 history and in <code>ps</code>, so <code>--dsn</code> is refused.</p>
@@ -7279,7 +7285,7 @@ exits by what it found:</p>
 </tr>
 </tbody>
 </table>
-<div class="highlight"><pre><span></span><code><span class="gp">$ </span>forze<span class="w"> </span>schema<span class="w"> </span>diff<span class="w"> </span>--deps<span class="w"> </span>app.wire:postgres<span class="w"> </span>--check
+<div class="highlight"><pre><span></span><code><span class="gp">$ </span>forze<span class="w"> </span>schema<span class="w"> </span>diff<span class="w"> </span>--deps<span class="w"> </span>app.wire:postgres<span class="w"> </span>--specs<span class="w"> </span>app.wire:specs<span class="w"> </span>--check
 </code></pre></div>
 <p>A forze bump with no migration then fails the job with <code>10</code>. The other codes (<code>2</code>, <code>75</code>,
 <code>78</code>) mean the check did not run, so the job fails with those too.</p>
