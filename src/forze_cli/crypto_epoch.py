@@ -9,7 +9,6 @@ app does not load, its runtime refuses to start, or its composition reads no per
 ``1`` internal.
 """
 
-import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
@@ -46,6 +45,7 @@ from forze_cli.ops.commands import _APP_OPTION, _load  # pyright: ignore[reportP
 from forze_cli.ops.contract import EXIT_CONFIG, EXIT_INTERNAL, KIND_EXIT_CODES
 from forze_cli.ops.declaration import ApiKeyIdentity, OpsIdentity
 from forze_cli.schema import EXIT_USAGE, _fail  # pyright: ignore[reportPrivateUsage]
+from forze_cli.schema import _run as _run_loop  # pyright: ignore[reportPrivateUsage]
 
 # ----------------------- #
 
@@ -133,7 +133,8 @@ def _run(app: str | None, action: _Action) -> None:
             _fail("The OpsApp's runtime must be SERVERLESS-profiled", EXIT_CONFIG)
 
         try:
-            document = asyncio.run(_scoped(runtime, ops.identity, action))
+            # A loop psycopg accepts: startup reads the floor, maybe from Postgres.
+            document = _run_loop(_scoped(runtime, ops.identity, action))
 
         except CoreException as error:
             _report(error)

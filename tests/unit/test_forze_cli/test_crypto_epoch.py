@@ -94,6 +94,28 @@ class TestShowAndInit:
         assert "SERVERLESS" in result.stderr
 
 
+@pytest.mark.parametrize(("platform", "selector"), [("win32", True), ("linux", False)])
+def test_a_command_runs_on_a_loop_psycopg_accepts(
+    monkeypatch: pytest.MonkeyPatch, platform: str, selector: bool
+) -> None:
+    # A Postgres-backed floor is read at startup, and psycopg refuses Windows' proactor loop.
+    import asyncio
+    import sys
+
+    seen: dict[str, object] = {}
+
+    def run(coroutine: Any, **kwargs: object) -> dict[str, Any]:
+        coroutine.close()
+        seen.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(asyncio, "run", run)
+
+    assert _doc(_epoch("show")) == {}
+    assert (seen.get("loop_factory") is asyncio.SelectorEventLoop) is selector
+
+
 class TestRaise:
     def test_a_raise_prints_the_record_and_the_value_to_declare(self) -> None:
         _doc(_epoch("init", "--reason", "first"))
