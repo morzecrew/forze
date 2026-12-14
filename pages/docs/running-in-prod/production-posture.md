@@ -252,6 +252,11 @@ own leg upstream, and forze cannot see it. Name the upstream arrangement in the 
 `attested_by`; a remote proxy is judged as a normal leg to the proxy. The guard also reads each
 leg's configuration, not the wire: a clean log means every leg is configured to encrypt and verify.
 
+**Inbound requests.** The same floor decides whether `InboundTransportGuard` refuses a request
+that did not arrive over TLS, under the target `forze_fastapi:InboundTransportGuard`; see
+[FastAPI → Refuse requests that did not arrive over
+TLS](../integrations/fastapi.md#refuse-requests-that-did-not-arrive-over-tls).
+
 [Transport security](transport-security.md) lists what each driver's leg reads and how it passes.
 
 ## Crypto assurance
@@ -347,7 +352,8 @@ forze component uses it. A deployment over a keyring and local keys sees seven s
 under `PQ_STANDARD`: `bearer_secret`, `commitment`, `deterministic` (with no deterministic
 root), `mac`, `password_hash`, `signature` and `transport.kex`. A component that reports a
 purpose turns its target into one finding per record: `AuthnDepsModule` reports
-`bearer_secret`, `mac` and `password_hash`. `CryptoDepsModule` reports its decoders as
+`bearer_secret`, `mac` and `password_hash`, and `signature` for an asymmetric access-token
+signer or a passkey route. `CryptoDepsModule` reports its decoders as
 `plaintext:*`, which fails `aead_storage.plaintext` until it is given
 `plaintext=PlaintextAcceptance(default="reject")`
 ([turning tolerance off](../identity-tenancy-enc/encryption.md#turning-tolerance-off)). A TLS
@@ -393,9 +399,12 @@ its one, `crypto.archive/fzec1`; each passes on its key backend's, so a backend 
 one of them is judged too. Only what the registry keeps reports: a keyring another registration
 replaced is not judged, and nor is a sealer passed straight to an export or import.
 
-`AuthnDepsModule` reports its token lengths, peppers, HMAC access-token signers and password
-costs, under `bearer_secret`, `mac` and `password_hash`, however it is wired
-([authn](../integrations/authn.md#crypto-evidence)).
+`AuthnDepsModule` reports its token lengths, peppers, access-token signers, passkey algorithms
+and password costs, under `bearer_secret`, `mac`, `signature` and `password_hash`, however it
+is wired ([authn](../integrations/authn.md#crypto-evidence)). An OIDC verifier reports the
+algorithms it accepts ([OIDC](../integrations/oidc.md#notes)). A policy whose `suites` do not
+permit an access-token signer's suite refuses the freeze with `core.crypto.policy_denied`, in
+either mode.
 Other components use those purposes and report nothing yet, so a requirement on one still reads
 `unknown` wherever no record matches it.
 

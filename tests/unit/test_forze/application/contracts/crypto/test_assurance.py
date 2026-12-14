@@ -1054,6 +1054,19 @@ class TestPolicySuites:
 
         assert not policy.permits("read", "fzev9/x")
 
+    @pytest.mark.parametrize("suites", [None, {"recover": frozenset({GCM})}])
+    def test_an_operation_outside_the_four_is_never_permitted(
+        self, suites: dict[str, frozenset[str]] | None
+    ) -> None:
+        policy = CryptoPolicy(name="t/1", suites=suites)  # type: ignore[arg-type]
+
+        assert not policy.permits("recover", GCM)  # type: ignore[arg-type]
+
+        with pytest.raises(CoreException) as caught:
+            policy.require("recover", GCM)  # type: ignore[arg-type]
+
+        assert caught.value.code == "core.crypto.policy_denied"
+
     def test_unset_suites_never_permit_a_suite_awaiting_review(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

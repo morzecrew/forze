@@ -12,6 +12,7 @@ FASTAPI_LOGGER_NAMES: Final[tuple[str, ...]] = (
     "fastapi.metrics",
     "fastapi.openapi",
     "fastapi.server",
+    "fastapi.transport",
 )
 """Every logger forze_fastapi logs under.
 

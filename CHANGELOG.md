@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **GCS and the Socket.IO Redis backplane meet the transport floor.** A GCS client runs on an HTTP session built on the policy's context where the policy asks for one. The backplane is judged each time it connects; the realtime gateway step binds the runtime's guard, so a refused backplane stops the boot.
 
+- **`InboundTransportGuard` refuses plaintext requests and caps credential headers.** For FastAPI, Socket.IO and MCP apps; `Direct()` or `Gateway(trusted=...)` says where TLS ends. Plaintext follows the transport floor via `ctx_dep`; a credential header over `max_credential_bytes` (12,288) gets 431.
+
 - **Each transport leg reports its key-exchange group, in report mode.** With a posture and `CryptoDepsModule(required_crypto=...)`, the runtime records one `transport` record per leg target in the evidence ledger and renews it. On Python 3.15 with OpenSSL 3.5, an HTTP, identity provider or served-model leg is probed with one handshake held to hybrid groups, writing nothing, and each new `HttpClient` connection reports its group. Other legs read `unknown`. Nothing is refused.
 
 - **`TransportPolicy.client_context(groups=...)` holds a context to hybrid groups** from a closed table (`HYBRID_GROUPS`), with a TLS 1.3 floor; it raises `configuration` on a runtime that cannot (`kex_capable()`). `InMemoryCryptoEvidenceLedger.crypto_evidence()` returns its live records, which the inventory exports.
@@ -92,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`FrameworkSpecSource` lets a deps module, or a provider it registers, name the framework specs it resolves.** The deps registry collects them as `FrozenDepsRegistry.framework_specs`, for startup validation only.
 
 - **`FASTAPI_LOGGER_NAMES` lists every `fastapi.*` logger `forze_fastapi` logs under.** Pass it to `bootstrap_logging(logger_names=...)` so those streams get forze's rendering and scrubbing without copying the names by hand.
+
+- **Token signatures report crypto evidence.** Asymmetric access-token signers report `signature` with a `jws/` suite, passkey routes `authn.webauthn.<rp_id>` per COSE algorithm, and `ConfigurableOidcIdpVerifier` `oidc.<issuer>` per algorithm. ML-DSA suites pass `PQ_STANDARD`'s `signature` requirement.
 
 ### Changed
 
@@ -145,6 +149,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Both `LifecycleContributor` methods take a third parameter, `framework`:** the framework specs the deps registry collected. **Breaking:** add it to every implementer.
 
 - **`PostgresDepsModule` passed as the `Deps` it builds runs the same startup checks as the module:** the framework-table check, the unchecked-route findings and the `postgres_schema_spec_uncatalogued` refusal. **Breaking:** under a production posture such a boot refuses each document route no step validates.
+
+- **A crypto policy's `suites` must permit the access token's.** Otherwise the freeze refuses with `core.crypto.policy_denied`, in either mode; see `CryptoSuiteUser`. **Breaking** for `suites` lacking `jws/hs256`, the default, under `issue` and `verify`, and for a custom signer on an uncatalogued algorithm.
 
 - **An `Aead` outside the suite catalogue is refused.** **Breaking:** building a `Keyring` or `EnvelopeCipher` over one, or wiring a `CryptoDepsModule` with one, raises `configuration` (`core.crypto.aead_uncatalogued`) instead of warning. Re-seal its values under `AesGcmAead` or `ChaCha20Poly1305Aead` before upgrading.
 

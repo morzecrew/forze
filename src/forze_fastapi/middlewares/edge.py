@@ -612,11 +612,17 @@ class EdgeGuardMiddleware:
 # ....................... #
 
 
+_RESPONSE_STARTS: Final[frozenset[str]] = frozenset(
+    {"http.response.start", "websocket.accept", "websocket.http.response.start"}
+)
+
+
 def _with_headers(send: Send, extra: list[tuple[bytes, bytes]]) -> Send:
-    """*send*, adding each of *extra* to the response start unless it already carries it."""
+    """*send*, adding each of *extra* to the response start, or to the upgrade's accept or
+    denial, unless it already carries it."""
 
     async def send_with_headers(message: Message) -> None:
-        if message["type"] == "http.response.start":
+        if message["type"] in _RESPONSE_STARTS:
             headers = list(message.get("headers") or ())
             present = {bytes(name).lower() for name, _ in headers}
             headers.extend(pair for pair in extra if pair[0] not in present)
