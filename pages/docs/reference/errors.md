@@ -143,7 +143,7 @@ primitives:
 |------|------|-----------|
 | `core.crypto.unknown_suite` | `validation` | `suite()`, `suite_by_code()`, `v1_suite()` and `CryptoPolicy.require`, for a suite id, wire code or label outside the catalogue |
 | `core.crypto.aead_uncatalogued` | `configuration` | building a `Keyring` or an `EnvelopeCipher`, or calling a `CryptoDepsModule`, over an AEAD whose name no catalogued suite carries; the message names the class and says to wire `AesGcmAead` or `ChaCha20Poly1305Aead` ([Reading more than one AEAD](../identity-tenancy-enc/encryption.md#reading-more-than-one-aead)) |
-| `core.crypto.policy_denied` | `validation` | `CryptoPolicy.require`, when the policy does not let the operation use the suite; `ensure_evidence()` in enforce mode, when the component's current evidence fails a requirement |
+| `core.crypto.policy_denied` | `validation`; `configuration` at wiring | `CryptoPolicy.require`, when the policy does not let the operation use the suite; `ensure_evidence()` in enforce mode, when the component's current evidence fails a requirement; as `configuration`, freezing deps whose policy's `suites` do not permit a suite a component uses, such as an access-token signer's |
 | `core.crypto.key_purpose_mismatch` | `validation` | `CryptoPolicy.require(..., key=...)`, when the key's purpose, or its algorithm where known, does not match the suite |
 | `core.crypto.evidence_unknown` | `unavailable` | `ensure_evidence()` in enforce mode, when the component's current evidence is absent, expired or `unknown` under a requirement |
 | `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive `legacy_allowed_until`, `observed_at` or `expires_at`, an unknown mode or limitation), calling `assess()` with a naive `now`, freezing deps that register something other than a `CryptoPolicy` under `CryptoPolicyDepKey`, or a `CryptoDepsModule(security_floor=...)` that is not an `int` of at least `0` |
@@ -154,8 +154,10 @@ primitives:
 | `core.crypto.pq_argument_invalid` | `validation` | a context over 255 bytes is passed for signing or to `mu_hasher()`, or a mu that is not 64 bytes is passed for signing |
 
 A suite id, code or key can come from a header someone else wrote, and a `validation`
-error's details reach the caller. So `unknown_suite`, `policy_denied` and `key_purpose_mismatch`
-carry a fixed summary and no details, and never repeat the suite id, code or key they refused.
+error's details reach the caller. So, as `validation` errors, `unknown_suite`, `policy_denied`
+and `key_purpose_mismatch` carry a fixed summary and no details, and never repeat the suite id,
+code or key they refused. The `configuration` `policy_denied` raised at wiring reaches an
+operator instead, and names the suite when the catalogue holds it, never otherwise.
 
 The [typed ML-DSA keys](../identity-tenancy-enc/encryption.md#post-quantum-primitives) and the
 native self-test raise the last four. A length refusal names the expected size; no message carries

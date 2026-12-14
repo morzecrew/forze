@@ -1,0 +1,301 @@
+# telltale: the log of phase 3 of spec 0109: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 109
+phase: 3
+entries:
+- n: 1
+  at: "2026-12-13T23:01:54Z"
+  note: |-
+    Carried over from unit 94 of the execution log, kept in rfcs/EXECUTION-LOG.md on this branch before the RFCs moved to telltale specs. Each entry's claim starts with its old D-number; timestamps are the day it was carried over.
+- n: 2
+  at: "2026-12-13T23:01:54Z"
+  note: |-
+    Unit 94 · RFC 0109 P3 — token signatures report evidence, and the policy's suites gate the access token (#1164)
+
+    Branch `feature/rfc0109-p3`, from `main` at `8a4ba0b2c`. This is §12's P3, one PR, built
+    against RFC 0100 P1 and P2 and RFC 0108 P1 as shipped:
+
+    - §5.6's evidence: `signature` records for an asymmetric access-token issuer and each asymmetric
+      verifier, one per relying party and COSE algorithm for passkeys, and one per accepted algorithm
+      for `ConfigurableOidcIdpVerifier`, under `jws/` and `cose/` suites the catalogue gains;
+    - §5.6's wiring check: a registered policy whose `suites` do not permit the access token's
+      issuing or verifying suite refuses the freeze with `core.crypto.policy_denied`;
+    - §5.7's strict-preset requirement and the OIDC classification that D-870 moved here;
+    - §6's evidence and OIDC tests, and §7's P3 docs (`authn.md`, `oidc.md`,
+      `production-posture.md`, `errors.md`).
+
+    Not built: §5.3's floor revision and miss-path check, which need RFC 0108 P2's floor state
+    (D-1750), and §5.6's browser-route limitation (D-1759). Nothing from P4 or the demand-gated items:
+    no opaque sessions, no ML-DSA passkey default (row 9 stays `OPEN`), no KMS signer. RFC 0108 P2's
+    and RFC 0110 P3's types are not used, and RFC 0110's HMAC records are unchanged (D-1755).
+
+    **Drift count: 0.** Ten entries, D-1750 to D-1759: eight `spec-gap` and two `discovery`.
+- n: 3
+  decision: 7
+  grade: ASSUMED
+  class: spec-gap
+  kind: blocked
+  at: "2026-12-13T23:01:54Z"
+  attempt: 1
+  claim: |-
+    D-1750: row 7's P3 cache inputs `(kid, suite, key, issuer, audience, floor_revision)` and its miss-path check against the effective `verify` set need RFC 0108 P2's floor revision and withdrawals, which RFC 0108 P1 does not ship, so neither they nor §6's two Cache P3 tests were built; the cache entry already holds the `kid` and compares `(key, algorithm, issuer, audience)`, so a changed key or suite under one `kid` misses today. It ships with the first change after RFC 0108 P2 merges.
+  evidence: src/forze_identity/authn/services/access_token.py:583-586
+  action: halted
+- n: 4
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:54Z"
+  attempt: 1
+  claim: |-
+    D-1751: §5.6's table names example token suites and leaves the set and their descriptors open; the catalogue gains codes 16 to 36 after `fzsig1/ed25519`: `jws/hs256`, the ten asymmetric `jws/` algorithms forze's signers issue and the ten `cose/` algorithms `check_algorithms` admits, each asymmetric one `publicly_verifiable`, an ML-DSA one with `pq_signature`, FIPS 204's lengths and `context: 0`; another algorithm, such as `PS256` in a JWS, reports no `configured_suite`. Appended under RFC 0100 row 3 (LOCKED, append-only) and D-1351's rule for codes taken by parallel branches; pinned by test_suites.py:269 and :275.
+  evidence: src/forze/base/crypto/suites.py:341-371
+  action: decided
+  proposal: |-
+    ASSUMED: The catalogue holds `jws/<alg>` for each JWS algorithm forze's signers issue and `cose/<name>` for each COSE algorithm the passkey verifier accepts, codes 16 to 36; ML-DSA entries carry FIPS 204's lengths and the empty context. Another algorithm reports no suite. A branch that merges after another takes the next free codes.
+- n: 5
+  at: "2026-12-13T23:01:54Z"
+  note: |-
+    D-1752 — The signing contract and the key file take `fzsig1` suites only
+
+    - **Touches:** `signature_suite()` (`contracts/crypto/signing.py`), which accepted any catalogued
+      suite of purpose `signature`; `PrivateKeyFile._new_entry` (`forze_kms/local/key_file.py`),
+      which did the same and then read the descriptor's `seed`.
+    - **Found:** `test_signatures.py::TestSuiteSizes::test_the_signature_suites_are_the_three_this_release_signs`
+      failed once D-1751's entries existed: the token suites share the purpose and primitives of the
+      `fzsig1/` ones, but frame another input. `VerificationKey(suite="jws/ml-dsa-65")` would have
+      been accepted, and `PrivateKeyFile.create(suite="jws/ml-dsa-65")` would have raised
+      `KeyError` on the missing `seed`.
+    - **Built:** `signature_suite()` also refuses a suite whose encoding is not `fzsig1`
+      (`policy_declaration`, as before); `_new_entry` refuses a suite without a `seed` parameter
+      (`key_file_input_invalid`, as before).
+    - **Evidence:** `test_signing_contracts.py::TestVerificationKey::test_a_suite_that_is_not_a_catalogued_signature_suite_is_refused`
+      (`jws-token`, `passkey`); `::TestPolicy::test_a_symmetric_suite_is_refused`
+      (`jws/ml-dsa-65`, `cose/ml-dsa-87`); `test_signer.py::TestPrivateKeyFile::test_a_suite_outside_the_files_purpose_is_refused`
+      (`jws/ml-dsa-65`, `cose/eddsa`).
+    - **Class:** `discovery`: the check was sound while every signature suite was an `fzsig1/` one.
+    - **Proposed row:** none.
+
+    Evidence located: tests/unit/test_forze/base/crypto/test_signatures.py:54; tests/unit/test_forze/application/contracts/crypto/test_signing_contracts.py:123 and :216; tests/unit/test_forze_kms/local/test_signer.py:237; built at src/forze/application/contracts/crypto/signing.py:72-79 and src/forze_kms/local/key_file.py:660-667. Carried as a note: it decided something no row covers and proposed no row.
+- n: 6
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:54Z"
+  attempt: 1
+  claim: |-
+    D-1753: under row 17 (ASSUMED): the wiring check is a `CryptoSuiteUser` protocol (`crypto_suite_uses()`) the freeze asks of every module and registered provider, raising `configuration` (`core.crypto.policy_denied`) in `report` mode as in `enforce`, with the issuing signer's suite checked for both `issue` and `verify` and passkey and OIDC suites reported, not checked. §5.6 names the code but not the kind; at wiring the error reaches an operator, so it is `configuration` and names what to fix, as `policy_below_floor` does; RFC 0100 row 5 (LOCKED) is read as not covering it, flagged in case the maintainers read it otherwise. Tests: test_crypto_assurance_wiring.py:895 (TestSuitesThePolicyMustPermit), test_crypto_evidence.py:1051, :1065, :1097.
+  evidence: src/forze/application/execution/deps/registry.py:233-265
+  action: decided
+  proposal: |-
+    ASSUMED: Evidence (P3): the authn module reports RFC 0100 `CryptoEvidence` per issuing signer, per verifier, per passkey algorithm set and per OIDC verifier. The issue and verify suites are checked against the policy's `suites` when the registry freezes, the issuing signer's for both: a suite it does not permit raises `configuration` (`core.crypto.policy_denied`) in either mode, not a finding, so no `Exempt` lifts it. Passkey and OIDC suites are reported, not checked. HS256 is classified as a symmetric MAC in one trust domain (RFC 0110), classical public-key suites as legacy, and external IdPs as legacy or `unknown`. The evidence records configuration, not what remote verifiers accept.
+- n: 7
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:54Z"
+  attempt: 1
+  claim: |-
+    D-1754: §5.6's table names `authn.access_token.verify:<kid>` and a limitation on each record, which RFC 0100 rows 23 (no key id in evidence, D-933) and 37 (LOCKED: every closed limitation caps a finding at `unknown`) rule out; `signer_record()` now reports an asymmetric signer as `signature` under `authn.access_token.issue` or `authn.access_token.verify`, with its `jws/` suite, `algorithm`, `kid` as `set`/`unset`, `software` custody for `LocalAsymmetricSigner` and `MlDsaSigner`, level `configured` and no limitation. Tests: test_crypto_evidence.py:979, :1022, :449.
+  evidence: src/forze_identity/authn/execution/deps/configs.py:431-466
+  action: decided
+  proposal: |-
+    ASSUMED: An asymmetric access-token signer reports `signature` as `authn.access_token.issue` or `authn.access_token.verify`, with its `jws/` suite, its algorithm, whether it has a `kid`, and `software` custody for forze's in-process signers; never the `kid`, and no limitation. Amends §5.6's table.
+- n: 8
+  at: "2026-12-13T23:01:54Z"
+  note: |-
+    D-1755 — HS256 keeps RFC 0110's records; the wiring check covers it
+
+    - **Touches:** §5.6's table (`mac` (HS256) under `authn.access_token.issue`); §5.6 ("an HS256
+      issuer is a symmetric MAC within one trust domain, which RFC 0110 governs"); RFC 0110 P3,
+      built in parallel in the same files.
+    - **Built:** the HMAC records (Unit 77) are unchanged: no `configured_suite`, though `jws/hs256`
+      now exists. The wiring check reads the signer's algorithm, so an HS256 issuer's `jws/hs256`
+      must be in a policy's `issue` and `verify` sets like any other.
+    - **Evidence:** `test_crypto_evidence.py::test_a_policy_that_does_not_permit_the_issuing_suite_refuses_wiring`
+      (the default HS256 issuer, refused by a policy permitting only `jws/ml-dsa-65`).
+    - **Class:** `spec-gap`: §5.6 and RFC 0110 both describe the HS256 record.
+    - **Proposed row:** none. Whether the `mac` record names `jws/hs256` is RFC 0110's to settle.
+
+    Evidence located: tests/unit/test_forze_identity/authn/test_crypto_evidence.py:1051 (the default HS256 issuer, refused by a policy permitting only `jws/ml-dsa-65`); the issuing suite is read from the signer's algorithm at src/forze_identity/authn/execution/deps/configs.py:512. Carried as a note: it decided something no row covers and proposed no row.
+- n: 9
+  at: "2026-12-13T23:01:55Z"
+  note: |-
+    D-1756 — Passkey records, per relying party and algorithm
+
+    - **Touches:** §5.6's table (`authn.webauthn.<rp_id>`, "one per configured algorithm"); row 17
+      ("per passkey algorithm set").
+    - **Built:** `webauthn_crypto_evidence(config)` (`configs.py`): one `signature` record per
+      relying party in `WebAuthnConfig.relying_parties` (the primary and `extra_relying_parties`) and
+      per entry in `algorithms`, with its `cose/` suite and `cose_alg`. `implementation` is `fido2`;
+      custody is not reported, since the authenticator holds the key. The module adds them only when
+      a route verifies passkeys and `webauthn_config` is set.
+    - **Evidence:** `test_crypto_evidence.py::test_passkeys_report_each_relying_party_s_algorithms`,
+      which also shows a module without a passkey route reports none.
+    - **Class:** `spec-gap`: the table names one relying party; a configuration may serve several.
+    - **Proposed row:** none beyond row 17.
+
+    Evidence located: tests/unit/test_forze_identity/authn/test_crypto_evidence.py:1109; built at src/forze_identity/authn/execution/deps/configs.py:531-553. Carried as a note: it decided under row 17 (ASSUMED) without departing from it and proposed no row.
+- n: 10
+  decision: 16
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-13T23:01:55Z"
+  attempt: 1
+  claim: |-
+    D-1757: row 16 makes `allowed_endpoint_hosts` required only under strict presets (otherwise `unknown`), but a limitation acts under every policy: `ConfigurableOidcIdpVerifier.crypto_evidence()` reports one record per entry in `OidcIdpPreset.algorithms` as `oidc.<issuer>` (an `HS*` one as `mac`, `unobservable`), each carrying `not_enforced` while `allowed_endpoint_hosts` is `None`, so none passes under any requirement; these replace the presence record (D-936), as D-870 moved here. Tests: test_oidc_preset.py:205 (TestCryptoEvidence).
+  evidence: src/forze_identity/oidc/preset.py:243-276
+  action: departed
+  proposal: |-
+    ASSUMED: OIDC requirements: `JwksKeyProvider.cache_ttl` is capped at 5 minutes, and a key absent from the most recently fetched set stops verifying within it, so the provider's per-key cache is bounded by the same TTL, or off; `OidcIdpPreset.allowed_endpoint_hosts` is optional and covers every endpoint the preset uses, and an OIDC verifier's records carry `not_enforced` while it is unset, so none passes under any policy; algorithms are never read from a JWK or a document; the JWKS fetch takes RFC 0111's TLS context. **Amended by row 22.**
+- n: 11
+  decision: 8
+  grade: LOCKED
+  class: discovery
+  kind: contradicted
+  at: "2026-12-13T23:01:55Z"
+  attempt: 1
+  claim: |-
+    D-1758: row 8's 'recorded legacy under strict presets' does not hold: RFC 0100's `_judge` checks `required_properties` before `legacy_suites`, so an ES256 issuer under `PQ_STANDARD` fails `signature` with `property_missing`, and only a requirement naming the suite in `permitted_suites` reads it as `legacy_until` (row 17's 'classical public-key suites as legacy' likewise). The records are judged as RFC 0100 judges them, its presets and `_judge` unchanged, that part halted; row 8's carrier half is untouched. Tests: test_crypto_evidence.py:1022, :1031.
+  evidence: tests/unit/test_forze_identity/authn/test_crypto_evidence.py:1022
+  action: halted
+  options:
+  - |-
+    a preset whose `signature` requirement lists suites with a dated legacy allowance
+  - |-
+    amend row 8's clause: a strict preset fails the classical token, and only a requirement listing it reads legacy
+- n: 12
+  at: "2026-12-13T23:01:55Z"
+  note: |-
+    D-1759 — The browser-route limitation is not built
+
+    - **Touches:** §5.6 ("a browser route on a classical suite is legacy with the limitation 'browser
+      path awaits opaque sessions'"); RFC 0100 row 37 (`LOCKED`: the closed `Limitation` codes).
+    - **Built:** nothing. No closed code says it: `not_enforced`, `not_verified` and `unobservable`
+      each cap at `unknown`, which is not legacy, and a new code is row 37's to add. The module does
+      not know which routes a browser uses either: the cookie carrier is `forze_fastapi`'s.
+    - **Evidence:** row 37; `Limitation` in `assurance.py`.
+    - **Class:** `spec-gap`.
+    - **Proposed row:** none. It returns with P4, when opaque sessions give the browser route a
+      record of its own.
+
+    Evidence located: the closed codes at src/forze/application/contracts/crypto/assurance.py:104. Carried as a note: it left something open under no row of this spec (RFC 0100 row 37 is another spec's) and proposed no row, and an unlisted entry owes one.
+- n: 13
+  decision: 1
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T23:01:55Z"
+  attempt: 1
+  claim: |-
+    No PyJWT registration or private attribute: the branch adds no `register_algorithm`, `_jws` or `PyJWS`; the helper once named `_jws_suite` was renamed `_suite_for_alg` in the self-audit so the check stays empty.
+  evidence: |-
+    `git diff origin/main -- src | grep -cE "register_algorithm|_jws|PyJWS"` 0
+  action: decided
+- n: 14
+  decision: 3
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T23:01:55Z"
+  attempt: 1
+  claim: |-
+    Untouched: the suites come from each signer's configured `algorithm`, never a token header; `_decode` and the cache are unchanged, and the verifier still fixes the suite the header must agree with.
+  evidence: src/forze_identity/authn/services/access_token.py:595-597
+  action: decided
+- n: 15
+  decision: 4
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T23:01:55Z"
+  attempt: 1
+  claim: |-
+    Untouched: the `jws/ml-dsa-*` entries record the empty context (`context: 0`).
+  evidence: src/forze/base/crypto/suites.py:264-270
+  action: decided
+- n: 16
+  at: "2026-12-13T23:01:55Z"
+  note: |-
+    Close-out of other specs' LOCKED rows, as the unit recorded them (they are not rows of this spec, so they are carried as a note):
+
+    - **RFC 0100 row 3, honored.** Entries appended at codes 16 to 36; every earlier snapshot in
+      `test_suites.py` is unchanged and the live catalogue equals the new one. No registration API.
+    - **RFC 0100 row 5, honored as read.** The suite check is not a finding: it is the policy's
+      `suites`, which `require` already enforces outside the finding channel, moved to the freeze,
+      as `policy_below_floor` refuses outside it. No finding is refused any other way. Flagged with
+      D-1753 in case the maintainers read the row as covering every crypto refusal.
+    - **RFC 0100 row 37, honored.** No new limitation; `not_enforced` and `unobservable` used as
+      defined; no limitation where §5.6 expects a pass (D-1754).
+    - **RFC 0108 rows 1, 2 and 4, honored.** Untouched: nothing reads or writes a floor (D-1750).
+    - **RFC 0110 rows 5 and 6, honored.** Untouched: no pepper or digest changes.
+- n: 17
+  at: "2026-12-13T23:01:55Z"
+  note: |-
+    Self-audit findings (2026-12-10)
+
+    A pass over the whole branch after the entries above: 22 files, about 1,150 added lines. It found
+    eight defects, all fixed on the branch.
+
+    - **Two docstrings said an unpermitted suite "would be refused at every call".** Nothing on the
+      access-token path calls `CryptoPolicy.require`. `CryptoSuiteUser` and
+      `_refuse_unpermitted_suites` now say that `suites` states what each operation may use and no
+      `mode` relaxes it.
+    - **The docs and the changelog said ML-DSA passes "the strict presets'" `signature`
+      requirement.** `PQ_HIGH`'s also asks for `remote` custody and `verified` evidence, which no
+      signer or passkey reports. They now name `PQ_STANDARD`.
+    - **The refusal told the operator to add an uncatalogued suite to the policy,** which no policy
+      can hold. It asks for another suite instead.
+    - **The changelog's break named only uncatalogued signers.** The wider one is a policy that sets
+      `suites`, say for a keyring's `read`, without `jws/hs256` under `issue` and `verify`. The
+      changelog and `authn.md` now say so.
+    - **The issuing signer's `verify` use had no test.** Dropping it from `authn_suite_uses` left
+      every test green. `test_the_issuing_suite_must_also_be_in_the_verify_set` fails without it.
+    - **The COSE table could fall behind fido2 unseen.**
+      `test_the_passkey_suite_table_is_the_set_fido2_verifies` pins it to
+      `CoseKey.supported_algorithms()` and to the catalogue.
+    - **A helper named `_jws_suite` matched row 1's `_jws` grep.** Renamed `_suite_for_alg`.
+    - **`oidc.md` said a record without hosts reads `unknown` under every requirement.** A limitation
+      never lifts a `fail`, so an RS256 record still fails `PQ_STANDARD`. The page says no finding
+      passes, and one that would reads `unknown`.
+
+    Eleven deliberate breaks, each applied alone and reverted: no wiring check; the issuer's
+    `verify` use dropped; an uncatalogued id echoed; `signature_suite()` taking token suites; the key
+    file taking them; no `not_enforced`; passkey records without a passkey route; `software` custody
+    for every signer; ML-DSA entries without `pq_signature`; the verifiers' uses dropped; an `HS*`
+    OIDC algorithm reported as `signature`. Each fails at least one test. Patch coverage of the added
+    `src/` lines, over the identity, OIDC, execution, crypto and local-KMS unit tests: 74 of 74.
+- n: 18
+  decision: 8
+  grade: LOCKED
+  class: discovery
+  kind: contradicted
+  at: "2026-12-13T23:01:55Z"
+  attempt: 1
+  claim: |-
+    D-1760: on 2026-12-10 the maintainer settled D-1758 by amending row 8's clause rather than adding a preset whose `signature` requirement lists suites with a dated legacy allowance, since shipped presets never change (RFC 0100 row 18) and the strict presets ask for `pq_signature`. Nothing was built beyond D-1758; `authn.md` already shows the requirement that reads a classical suite as legacy.
+  evidence: pages/docs/integrations/authn.md:1651-1673
+  action: halted
+  proposal: |-
+    LOCKED: An ML-DSA access token never rides a browser cookie, and no token is split across cookies. The browser's post-quantum path is RFC 0058's opaque session; until it ships, browsers keep a classical token. A strict preset's `signature` requirement fails it (`property_missing`); only a requirement that lists the suite in `permitted_suites` reads it as legacy, and report mode shows the gap. Grounded in a measurement: an ML-DSA-65 token is 4,878 bytes against a 4 KB cookie. Locked because the carrier guard, the machine-client scope of P2 and RFC 0058's sequencing all rest on it.
+  options:
+  - |-
+    a preset whose `signature` requirement lists suites with a dated legacy allowance: a shipped preset would change, which RFC 0100 row 18 forbids
+  lean: "amend row 8's clause"
+- n: 19
+  decision: 17
+  grade: ASSUMED
+  class: spec-gap
+  kind: blocked
+  at: "2026-12-13T23:01:55Z"
+  attempt: 1
+  claim: |-
+    D-1761: row 17's passkey records read configuration, but a login verifies with the stored key and its stored `alg`, so a passkey on an algorithm removed from `WebAuthnConfig.algorithms` still logs in and no record shows it: a list of ML-DSA ids alone passes `PQ_STANDARD` while classical passkeys still log in (row 10's per-credential `alg`, §5.8; found in review, probed with `tests/support/webauthn_conformance`'s `register` and `login`, probe not committed; the login check is at webauthn.py:897-915). Nothing built in code, as evidence is read from configuration without I/O; `authn.md` now says the records cover new passkeys only and that the listing's `alg` finds the rest (authn.md:1675-1679).
+  evidence: src/forze_identity/authn/adapters/webauthn.py:686
+  action: halted
+  options:
+  - |-
+    keep it as documented: the records cover new passkeys only, and the listing's `alg` finds the rest
+  - |-
+    refuse at login a passkey whose algorithm is no longer listed: changes what `algorithms` means and locks out every user not yet enrolled on a listed one
+  - |-
+    a limitation on the passkey records: RFC 0100 row 37's to add, and it caps every such finding at `unknown`

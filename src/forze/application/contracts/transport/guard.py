@@ -171,6 +171,19 @@ class TransportGuard:
                 details={"target": target, "rules": list(rules)},
             )
 
+        self.report(target, rules)
+
+    def report(self, target: str, rules: tuple[str, ...]) -> None:
+        """Log each of *rules* on *target* as a finding that does not refuse, once per target and
+        rule in the process, under ``transport.leg.below_floor``.
+
+        For a check that refuses in its own way where :meth:`refuses` says so, such as a request
+        refused at the edge, and reports here otherwise.
+
+        :param target: What the finding is on, as an ``Exempt`` names it.
+        :param rules: The rules broken, by name.
+        """
+
         for rule in rules:
             if (target, rule) in _REPORTED:
                 continue

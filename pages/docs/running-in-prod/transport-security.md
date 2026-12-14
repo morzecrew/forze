@@ -36,6 +36,7 @@ leg is read from, the settings it treats as verification off, and how to make it
 | `forze_inngest` | the Event API and REST API each client and tenant client sends to | `forze_inngest:InngestClient` |
 | `forze_sandbox` | the container daemon, for each run | `forze_sandbox:ContainerEngine` |
 | `forze` | the OTLP exporters `bootstrap_telemetry` installed | `forze:OTLPSpanExporter`, `forze:OTLPMetricExporter` |
+| `forze_fastapi` | each inbound request that did not arrive over TLS, through `InboundTransportGuard` ([FastAPI](../integrations/fastapi.md#refuse-requests-that-did-not-arrive-over-tls)) | `forze_fastapi:InboundTransportGuard` |
 
 A tenant-routed client of your own, built on the routed base without `transport_leg` or
 `transport_legs`, reports `transport not judged`. The load generator, `forze_load`, is not
