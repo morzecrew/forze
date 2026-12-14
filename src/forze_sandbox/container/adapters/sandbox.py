@@ -187,7 +187,10 @@ class ContainerSandbox:
             # Nothing has been created yet, so there is nothing to kill: the run is over
             # before it began. Reported the way the process tier reports it, because one
             # plane telling two stories about a spent deadline is the divergence a caller
-            # cannot see coming.
+            # cannot see coming. A plain await, not `_finish`: no connection is open, and a
+            # cancellation landing here must reach the caller instead of being absorbed.
+            await engine.aclose()
+
             yield SandboxEvent(
                 kind="result",
                 result=SandboxResult(

@@ -176,6 +176,51 @@ class TestCleanupUnderCancellation:
         await _finish(work())
 
 
+class TestARunWhoseDeadlineHadAlreadyPassed:
+    async def test_it_closes_the_engine_it_built(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The engine is built before the budget is read, so a run that stops there still
+        # owns its HTTP client and closes it, as every other path does.
+        closed: list[ContainerEngine] = []
+        close = ContainerEngine.aclose
+
+        async def recording(engine: ContainerEngine) -> None:
+            closed.append(engine)
+            await close(engine)
+
+        monkeypatch.setattr(ContainerEngine, "aclose", recording)
+        box = _sandbox()
+
+        with box.ctx.inv_ctx.bind_deadline(0.01):
+            await asyncio.sleep(0.05)
+            result = await box.run(SandboxRequest(command=("true",)))
+
+        assert result.outcome == "killed_cancel"
+        assert len(closed) == 1
+
+    async def test_a_caller_cancelled_while_it_closes_stays_cancelled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # No exception is unwinding when this close runs, so a cancellation landing on it
+        # must reach the caller rather than end in a result its handler would act on.
+        closing = asyncio.Event()
+
+        async def slow(engine: ContainerEngine) -> None:
+            closing.set()
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(ContainerEngine, "aclose", slow)
+        box = _sandbox()
+
+        with box.ctx.inv_ctx.bind_deadline(0.01):
+            await asyncio.sleep(0.05)
+            running = asyncio.ensure_future(box.run(SandboxRequest(command=("true",))))
+            await closing.wait()
+            running.cancel()
+
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(running, timeout=5)
+
+
 class TestReportingACaptureThatEndedEarly:
     """Asserted at the logger rather than at its output.
 
