@@ -227,7 +227,7 @@ class TestTheStartupStep:
         (floor,) = [
             c for c in runtime.deps.lifecycle_contributors if isinstance(c, SecurityFloorState)
         ]
-        findings = floor.startup_expectations(None, runtime.lifecycle)  # type: ignore[attr-defined]
+        findings = floor.startup_expectations(None, runtime.lifecycle, runtime.deps.framework_specs)  # type: ignore[attr-defined]
         assert [(f.target, f.rule) for f in findings] == [
             (
                 "security_floor",

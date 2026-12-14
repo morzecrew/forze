@@ -499,11 +499,15 @@ class ContributedSecurityFloor(SecurityFloorState):
     the startup step that reads the record, and the refresh loop when one is configured."""
 
     def lifecycle_steps(
-        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: "FrozenLifecyclePlan",
+        framework: FrozenSpecRegistry,
     ) -> tuple[LifecycleStep, ...]:
         """The startup step, covering ``security_floor``, when *specs* catalogues the floor
         spec (so a route binds it), run after every capability *plan* provides; the refresh
-        loop beside it when configured."""
+        loop beside it when configured. *framework* is not read: the application's catalogue
+        decides whether a route binds the floor spec."""
 
         if specs is None or specs.find(SpecPlane.DOCUMENT, SECURITY_FLOOR_SPEC_NAME) is None:
             return ()
@@ -535,7 +539,10 @@ class ContributedSecurityFloor(SecurityFloorState):
         return tuple(steps)
 
     def startup_expectations(
-        self, specs: FrozenSpecRegistry | None, plan: "FrozenLifecyclePlan"
+        self,
+        specs: FrozenSpecRegistry | None,
+        plan: "FrozenLifecyclePlan",
+        framework: FrozenSpecRegistry,
     ) -> tuple[WiringFinding, ...]:
         """One finding, target ``security_floor``, when no step reads the persisted floor."""
 
