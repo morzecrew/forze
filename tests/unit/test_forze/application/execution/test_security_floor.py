@@ -33,7 +33,9 @@ from forze.application.contracts.crypto import (
     keyset_floor_name,
     migration_floor_name,
     security_floor_contributions,
+    security_floor_spec,
 )
+from forze.application.contracts.crypto.floor import KeyringSealedStore
 from forze.application.contracts.deps import Deps
 from forze.application.contracts.execution import LifecycleStep
 from forze.application.execution import (
@@ -58,6 +60,7 @@ from forze.application.execution.crypto.floor import (
     read_floor_record,
     read_named_floor,
 )
+from forze.application.execution.interception import CooperativeInterceptor, bind_interceptors
 from forze.application.integrations.crypto import Keyring
 from forze.base.crypto import parse_frame, unpack_envelope
 from forze.base.exceptions import CoreException, exc
@@ -428,6 +431,32 @@ class TestAStoreSealedByTheKeyring:
                 )
 
             assert written.withdrawn == {operation: [_CHACHA]}
+
+        finally:
+            await store.close()
+
+    async def test_a_wrapped_port_still_reports_what_the_record_depends_on(
+        self, tmp_path: Path
+    ) -> None:
+        store = sqlite_store(tmp_path, documents=["security_floor"], extra=audit_deps())
+        floor = SecurityFloorState(policy_epoch=3)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+
+                # An ambient interceptor hands the store's port out behind a proxy.
+                with bind_interceptors(CooperativeInterceptor()):
+                    assert not isinstance(
+                        store.ctx.doc.query(security_floor_spec()), KeyringSealedStore
+                    )
+
+                    with pytest.raises(CoreException) as caught:
+                        await raise_security_floor(
+                            store.ctx, floor, to=None, withdraw=[("issue", _GCM)], reason="r"
+                        )
+
+            assert _code(caught) == "core.crypto.floor_store_dependency"
 
         finally:
             await store.close()

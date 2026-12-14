@@ -9,7 +9,7 @@ Nothing here raises a floor on its own. :func:`init_security_floor`,
 import asyncio
 from collections.abc import Iterable
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, Final, final
+from typing import TYPE_CHECKING, Any, Final, cast, final
 
 import attrs
 
@@ -38,6 +38,7 @@ from forze.application.contracts.crypto.floor import (
     suite_mapping,
     suite_pairs,
 )
+from forze.application.contracts.deps import implements
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.tenancy import require_tenant_global
@@ -358,14 +359,17 @@ def _live(record: SecurityFloorRecord, state: SecurityFloorState) -> tuple[Recov
 
 async def _store_needs(ctx: "ExecutionContext") -> frozenset[tuple[str, str]]:
     """The pairs the ``security_epoch`` record's store reads and writes it through, when that
-    store seals it with the keyring; none otherwise."""
+    store seals it with the keyring; none otherwise. Asked of the backend behind any wrapper
+    resolution added, and called through the port."""
 
     port = ctx.doc.query(security_floor_spec())
 
-    if not isinstance(port, KeyringSealedStore):
+    if not implements(port, KeyringSealedStore):
         return frozenset()
 
-    return await port.keyring_dependencies(floor_record_id(SECURITY_EPOCH))
+    return await cast(KeyringSealedStore, port).keyring_dependencies(
+        floor_record_id(SECURITY_EPOCH)
+    )
 
 
 async def _require_record(ctx: "ExecutionContext") -> SecurityFloorRecord:
