@@ -372,8 +372,12 @@ class TestATenantRoutedClient:
 class TestATenantClientThatNeverAdmits:
     """The pool confirms its tenant's source after the build, on any runtime."""
 
-    async def test_it_is_refused_and_closed(self) -> None:
-        built = MagicMock(close=AsyncMock())
+    # A client whose close raises still leaves the refusal as what the caller hears.
+    @pytest.mark.parametrize(
+        "closing", [None, RuntimeError("close failed")], ids=["closes", "close_raises"]
+    )
+    async def test_it_is_refused_and_closed(self, closing: Exception | None) -> None:
+        built = MagicMock(close=AsyncMock(side_effect=closing))
 
         class _Unadmitted(RoutedHttpClient):
             async def initialize_client(

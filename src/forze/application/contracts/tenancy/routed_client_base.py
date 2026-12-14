@@ -301,7 +301,17 @@ class RoutedTenantClientBase(Generic[C]):
                         guard.admit(leg, tenant=source)
 
             except BaseException:
-                await self._dispose_client(client)
+                # The refusal is what the caller hears, whatever closing the client raises.
+                try:
+                    await self._dispose_client(client)
+
+                except Exception:
+                    logger.exception(
+                        "transport.tenant.dispose_failed",
+                        tenant_id=str(tenant_id),
+                        target=self.leg_target,
+                    )
+
                 raise
 
         except BaseException as error:
