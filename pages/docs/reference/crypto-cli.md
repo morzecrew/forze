@@ -194,7 +194,7 @@ while it loads and runs goes to stderr, so stdout carries the JSON document alon
 | `0` | Done |
 | `1` | Internal error |
 | `2` | Usage error, such as a malformed `--expires` |
-| `4` | Refused: `floor_regression`, `floor_ahead_of_policy`, `floor_record_exists`, `floor_input_invalid`, or `revision_mismatch` when another write won |
+| `4` | Refused: `floor_regression`, `floor_ahead_of_policy`, `floor_store_dependency`, `floor_record_exists`, `floor_input_invalid`, or `revision_mismatch` when another write won |
 | `5` | `floor_grant_refused`: an unverified identity, no audit sink, or an expiry over `max_grant`; or no API key |
 | `78` | Configuration: the app does not load or its runtime is not `SERVERLESS`, its startup refuses (`policy_below_floor`, `floor_record_missing`, `tenant_global_required`), `raise` or `grant` finds no record (`floor_record_missing`), or its composition reads no persisted floor (`cli_no_security_floor`) |
 

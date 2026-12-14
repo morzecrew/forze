@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +22,7 @@ from forze.application.contracts.audit import AuditDepKey, AuditEntry
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.crypto import (
     AesGcmAead,
+    ChaCha20Poly1305Aead,
     CryptoPolicy,
     DeterministicCipherDepKey,
     KeyRef,
@@ -64,12 +66,14 @@ from forze.testing.context import context_from_deps
 from forze_mock import MockDepsModule, MockKeyManagement, MockRouteConfig, MockState
 from tests.support.security_floor import advance_floor_clock, floor_record
 from tests.support.security_floor_conformance import SECURITY_FLOOR_BATTERY, Check, audit_deps
+from tests.support.sqlite_store import sqlite_store
 
 # ----------------------- #
 
 _GCM = "fzev1/aes-256-gcm"
 _GCM_CHUNKED = "fzec1/aes-256-gcm"
 _SIV = "fzsiv1/aes-256-siv"
+_CHACHA = "fzev1/chacha20-poly1305"
 _OPERATOR = UUID("00000000-0000-4000-8000-0000000000aa")
 
 
@@ -364,6 +368,85 @@ class TestInitAndRaise:
         lost = [r for r in results if isinstance(r, CoreException)]
         assert len(lost) == 1 and lost[0].code == "revision_mismatch"
         assert held is not None and held.epoch in (4, 5)
+
+
+class TestAStoreSealedByTheKeyring:
+    """SQLite seals each row, and its own key, with the keyring: the floor record there needs the
+    keyring's sealing suite to be written and its own suite to be read."""
+
+    @pytest.mark.parametrize("operation", ["issue", "read"])
+    async def test_a_withdrawal_the_record_depends_on_is_refused(
+        self, tmp_path: Path, operation: str
+    ) -> None:
+        store = sqlite_store(tmp_path, documents=["security_floor"], extra=audit_deps())
+        floor = SecurityFloorState(policy_epoch=3)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+
+                with pytest.raises(CoreException) as caught:
+                    await raise_security_floor(
+                        store.ctx, floor, to=None, withdraw=[(operation, _GCM)], reason="r"
+                    )
+
+                assert _code(caught) == "core.crypto.floor_store_dependency"
+                assert f"{operation}:{_GCM}" in caught.value.summary
+                assert "Rotate the keyring" in caught.value.summary
+
+                # A suite the store does not seal under is withdrawn as on any store.
+                written = await raise_security_floor(
+                    store.ctx, floor, to=None, withdraw=[(operation, _CHACHA)], reason="r"
+                )
+
+            assert written.withdrawn == {operation: [_CHACHA]}
+
+        finally:
+            await store.close()
+
+    async def test_the_suite_of_the_stores_own_key_stays_needed(self, tmp_path: Path) -> None:
+        first = sqlite_store(tmp_path, documents=["security_floor"], extra=audit_deps())
+
+        with _operator(first.ctx):
+            await init_security_floor(first.ctx, SecurityFloorState(policy_epoch=3), reason="r")
+
+        await first.close()
+
+        # The keyring moved to ChaCha20-Poly1305; the store's key stays sealed under AES-GCM.
+        moved = {"aead": ChaCha20Poly1305Aead(), "required_crypto": CryptoPolicy(name="both")}
+        store = sqlite_store(
+            tmp_path, documents=["security_floor"], extra=audit_deps(), crypto=moved
+        )
+        floor = SecurityFloorState(policy_epoch=3)
+
+        try:
+            with _operator(store.ctx):
+                await raise_security_floor(store.ctx, floor, to=1, reason="rewritten")
+
+                with pytest.raises(CoreException) as caught:
+                    await raise_security_floor(
+                        store.ctx, floor, to=None, withdraw=[("read", _GCM)], reason="r"
+                    )
+
+                assert _code(caught) == "core.crypto.floor_store_dependency"
+
+                written = await raise_security_floor(
+                    store.ctx, floor, to=None, withdraw=[("issue", _GCM)], reason="r"
+                )
+
+            assert written.withdrawn == {"issue": [_GCM]}
+
+        finally:
+            await store.close()
+
+    async def test_a_store_that_does_not_seal_the_record_accepts_it(self, state: MockState) -> None:
+        await _at(state, 3, withdraw=(("issue", _GCM), ("read", _GCM)))
+
+        async with _run(_runtime(state, epoch=3)) as (ctx, _):
+            record = await read_floor_record(ctx, "security_epoch")
+
+        assert record is not None
+        assert record.withdrawn == {"issue": [_GCM], "read": [_GCM]}
 
 
 class TestGrants:

@@ -138,6 +138,15 @@ from `issue`, or opening under one withdrawn from `read`, fails closed with `val
 withdrawal is never removed: a later write that drops it is ignored by every process that has
 seen it.
 
+A withdrawal the record's own store needs is refused. A SQLite store seals each row, and its own
+key, with the keyring: the record there is written under the keyring's sealing suite, and read
+under the suites its row and the store's key were sealed under. Withdrawn, that suite would leave
+the record unreadable or unwritable, so no grant could undo it, and `raise` refuses it with
+`precondition` (`core.crypto.floor_store_dependency`). Rotate the keyring onto another suite
+first; the next raise seals the record under it. The store's key stays sealed under the suite
+the store was created with, so `read` of that suite stays refused there. A store that does not
+seal the record, such as Postgres or Mongo, refuses nothing.
+
 ## Recover with a grant
 
 A grant is the one way to run below the floor: an exception beside it that expires, never a

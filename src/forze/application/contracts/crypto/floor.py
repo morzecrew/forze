@@ -16,7 +16,7 @@ import threading
 import weakref
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Final, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Final, Literal, Protocol, get_args, runtime_checkable
 from uuid import UUID, uuid5
 
 import attrs
@@ -309,6 +309,20 @@ class Revocable(Protocol):
     """What a floor raise fences: a keyring."""
 
     def revoke(self) -> None: ...  # pragma: no cover
+
+
+@runtime_checkable
+class KeyringSealedStore(Protocol):
+    """A document port whose store seals each row, and its own key, with the keyring.
+
+    A floor record held there is read and written through suites the floor can withdraw, so a
+    raise asks the port which before it withdraws one.
+    """
+
+    async def keyring_dependencies(self, record_id: UUID) -> frozenset[tuple[str, str]]:
+        """The ``(operation, suite)`` pairs reading the row *record_id* and writing it again
+        need."""
+        ...  # pragma: no cover
 
 
 @attrs.define(slots=True, kw_only=True, eq=False)

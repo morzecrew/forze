@@ -152,6 +152,7 @@ primitives:
 | `core.crypto.floor_record_exists` | `conflict` | `forze crypto epoch init` when the record exists |
 | `core.crypto.floor_regression` | `precondition` | a raise to an epoch at or below the floor, or a named floor written at or below its record |
 | `core.crypto.floor_ahead_of_policy` | `precondition` | a raise above the running policy's epoch |
+| `core.crypto.floor_store_dependency` | `precondition` | a withdrawal of a suite the floor record's own store reads or writes it through: on SQLite, the keyring's sealing suite for `issue`, and for `read` the suites the record and the store's key are sealed under ([Security floor](../running-in-prod/security-floor.md#withdraw-a-suite)) |
 | `core.crypto.floor_grant_refused` | `authorization` | a recovery grant from an unverified identity, with no audit sink bound, over `max_grant`, or whose audit entry failed |
 | `core.crypto.floor_input_invalid` | `validation` | a malformed suite pair, reason, epoch or record name; a raise naming nothing; a grant naming both or neither of an epoch and pairs, or re-admitting a pair not withdrawn |
 | `core.crypto.native_unsupported` | `configuration` | a key is built for a primitive the installed `cryptography` build did not pass the self-test for |

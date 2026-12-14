@@ -25,6 +25,7 @@ from forze.application.contracts.crypto.floor import (
     SECURITY_EPOCH,
     SECURITY_FLOOR_SPEC_NAME,
     SECURITY_FLOOR_TARGET,
+    KeyringSealedStore,
     RecoveryGrant,
     SecurityFloorCreate,
     SecurityFloorRecord,
@@ -170,7 +171,9 @@ async def raise_security_floor(
 
     :raises CoreException: ``precondition``: ``core.crypto.floor_regression`` for a target at or
         below the current floor, ``core.crypto.floor_ahead_of_policy`` for one above the
-        running policy's epoch, ``revision_mismatch`` when another writer won;
+        running policy's epoch, ``core.crypto.floor_store_dependency`` for a withdrawal of a pair
+        the record's own store reads or writes it through, ``revision_mismatch`` when another
+        writer won;
         ``configuration`` (``core.crypto.floor_record_missing``) with no record;
         ``validation`` (``core.crypto.floor_input_invalid``) for neither *to* nor *withdraw*.
     """
@@ -197,6 +200,15 @@ async def raise_security_floor(
                 f"{state.policy_epoch}",
                 code="core.crypto.floor_ahead_of_policy",
             )
+
+    if pairs and (needed := pairs & await _store_needs(ctx)):
+        raise exc.precondition(
+            "The security floor record's own store needs "
+            + ", ".join(f"{op}:{suite}" for op, suite in sorted(needed))
+            + ": withdrawn, the record could not be read or written again, so no grant could "
+            "undo it. Rotate the keyring onto another suite first.",
+            code="core.crypto.floor_store_dependency",
+        )
 
     metadata: dict[str, AuditScalar] = {
         "epoch": to if to is not None else current,
@@ -327,6 +339,18 @@ def _live(record: SecurityFloorRecord, state: SecurityFloorState) -> tuple[Recov
     now = utcnow()
 
     return tuple(g for g in record.grants if g.live(now, state.max_grant))
+
+
+async def _store_needs(ctx: "ExecutionContext") -> frozenset[tuple[str, str]]:
+    """The pairs the ``security_epoch`` record's store reads and writes it through, when that
+    store seals it with the keyring; none otherwise."""
+
+    port = ctx.doc.query(security_floor_spec())
+
+    if not isinstance(port, KeyringSealedStore):
+        return frozenset()
+
+    return await port.keyring_dependencies(floor_record_id(SECURITY_EPOCH))
 
 
 async def _require_record(ctx: "ExecutionContext") -> SecurityFloorRecord:
