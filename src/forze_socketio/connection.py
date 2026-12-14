@@ -229,9 +229,9 @@ _ACCEPTED_KEY = "forze.accepted_namespaces"
 """Engine.IO session key holding the namespaces whose connect this layer accepted on the
 connection — not one still connecting — so a turn-away can tell what closing it would end."""
 
-_SharedIdentities = dict[tuple[int, str], "asyncio.Task[_Resolved]"]
-"""Keyed by the resolver's identity, so any callable can be one, and the credential's
-fingerprint."""
+_SharedIdentities = dict[tuple[int, str, tuple[int, int] | None], "asyncio.Task[_Resolved]"]
+"""Keyed by the resolver's identity, so any callable can be one, the credential's fingerprint,
+and the security floor with its revision, so a floor change verifies the credential again."""
 
 
 def _credential_key(auth: Any) -> str | None:
@@ -643,14 +643,17 @@ class _ConnectionLifecycle:
 
     # ....................... #
 
-    async def _identify(self, connect: SocketIOConnect) -> _Resolved:
+    async def _identify(
+        self, connect: SocketIOConnect, floor_mark: tuple[SecurityFloorState, int] | None
+    ) -> _Resolved:
         """Resolve the connect, or reuse what this Engine.IO connection already resolved.
 
         With :attr:`share_identity`, the namespaces one Engine.IO connection opens with the
-        same credential, through the same resolver, share one resolution: a connect arriving
-        while another is resolving waits for it rather than verifying the credential again.
-        A failed resolution is not kept, so the next connect tries afresh, and an identity
-        that has expired is resolved again.
+        same credential, through the same resolver, under the same *floor_mark*, share one
+        resolution: a connect arriving while another is resolving waits for it rather than
+        verifying the credential again. A failed resolution is not kept, so the next connect
+        tries afresh, and an identity that has expired, or one resolved before the security
+        floor last changed, is resolved again.
         """
 
         if not self.share_identity:
@@ -664,7 +667,8 @@ class _ConnectionLifecycle:
 
         eio_session = await self.sio.eio.get_session(eio_sid)
         shared: _SharedIdentities = eio_session.setdefault(_SHARED_IDENTITY_KEY, {})
-        key = (id(self.resolve), credential)
+        floor = None if floor_mark is None else (id(floor_mark[0]), floor_mark[1])
+        key = (id(self.resolve), credential, floor)
         task = shared.get(key)
 
         if task is None or not _reusable(task):
@@ -935,7 +939,7 @@ class _ConnectionLifecycle:
             negotiate_realtime_protocol(auth.get("protocol") if isinstance(auth, Mapping) else None)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
 
         async def authenticate() -> _Resolved:
-            resolved = await self._identify(connect)
+            resolved = await self._identify(connect, floor_mark)
             self._require_tenancy(resolved[0])
 
             return resolved

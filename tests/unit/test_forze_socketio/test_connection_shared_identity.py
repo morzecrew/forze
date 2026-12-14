@@ -14,13 +14,19 @@ from socketio.async_server import AsyncServer
 from socketio.exceptions import ConnectionRefusedError as SocketIOConnectionRefusedError
 
 from forze.application.contracts.authn import AuthnIdentity
+from forze.application.contracts.crypto import SecurityFloorDepKey, SecurityFloorState
+from forze.application.contracts.deps import Deps
 from forze.base.exceptions import exc
+from forze.base.primitives import utcnow
+from forze.testing.context import context_from_deps
 from forze_socketio import (
     CONNECTION_SESSION_KEY,
     RealtimeConnection,
     SocketIOConnect,
     attach_realtime_connection,
+    sweep_expired_connections,
 )
+from tests.support.security_floor import floor_record
 
 # ----------------------- #
 
@@ -204,6 +210,26 @@ async def test_an_expired_identity_is_resolved_again() -> None:
     await _connect(server, "eio-1", "/chat", "t1")
 
     assert resolver.seen == ["t1", "t1"]
+
+
+async def test_a_floor_change_verifies_the_credential_again() -> None:
+    resolver = _Resolver()
+    floor = SecurityFloorState(policy_epoch=5)
+    floor.apply(floor_record(3), now=utcnow())
+    ctx = context_from_deps(Deps.plain({SecurityFloorDepKey: floor}))
+    server = AsyncServer()
+
+    for namespace in ("/lobby", "/chat"):
+        attach_realtime_connection(
+            server, namespace=namespace, resolve=resolver, share_identity=True, ctx_dep=lambda: ctx
+        )
+
+    await _connect(server, "eio-1", "/lobby", "t1")
+    floor.observe(floor_record(4), now=utcnow())
+    await _connect(server, "eio-1", "/chat", "t1")
+
+    assert resolver.seen == ["t1", "t1"]
+    assert await sweep_expired_connections(server, namespace="/chat") == 0
 
 
 async def test_namespaces_with_different_resolvers_do_not_share() -> None:
