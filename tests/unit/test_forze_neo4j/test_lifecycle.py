@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import Deps
 from forze_neo4j.execution.deps import Neo4jClientDepKey
 from forze_neo4j.execution.lifecycle import (
@@ -30,6 +31,8 @@ async def test_startup_hook_initializes_client() -> None:
         SecretStr("neo4j://localhost:7687"),
         auth=("neo4j", "pw"),
         config=config,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_neo4j:neo4j_lifecycle",
     )
 
 

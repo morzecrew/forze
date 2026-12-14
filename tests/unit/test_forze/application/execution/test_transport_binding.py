@@ -416,6 +416,24 @@ class TestTenantEvidence:
 
         evidence.forget.assert_called_once_with(evidence.admitted.call_args.kwargs["tenant"])
 
+    async def test_a_leg_that_fails_to_record_is_not_reported_as_refused(
+        self, spy: MagicMock
+    ) -> None:
+        # Only a refusal is logged as one; any other failure still drops what the build showed.
+        evidence = MagicMock()
+        evidence.admitted.side_effect = RuntimeError("ledger unavailable")
+        tenant = [uuid4()]
+        routed = _routed(_Judged, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        routed.endpoints[tenant[0]] = "https://tenant.example"
+        await routed.startup(transport_guard=TransportGuard(evidence=evidence))
+
+        with pytest.raises(RuntimeError, match="ledger unavailable"):
+            await routed._get_client()
+
+        assert routed.built == []
+        evidence.forget.assert_called_once_with(evidence.admitted.call_args.kwargs["tenant"])
+        assert ("transport.tenant.refused",) not in [c.args for c in spy.warning.call_args_list]
+
 
 def _crypto(ttl: timedelta = timedelta(minutes=15)) -> CryptoDepsModule:
     return CryptoDepsModule(

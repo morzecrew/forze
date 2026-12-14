@@ -15,9 +15,15 @@ from meilisearch_python_sdk import AsyncClient
 from meilisearch_python_sdk.models.search import Federation, SearchParams
 from pydantic import SecretStr
 
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 from forze.base.primitives import JsonDict
 
+from .. import transport
 from .._logger import logger
 from .errors import exc_interceptor
 from .port import MeilisearchClientPort
@@ -33,6 +39,10 @@ class MeilisearchClient(MeilisearchClientPort):
 
     __client: AsyncClient | None = attrs.field(default=None, init=False)
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __ca_file: str | None = attrs.field(default=None, init=False)
+    """The policy CA file the open client's context was built with, if any."""
 
     # ....................... #
 
@@ -42,10 +52,47 @@ class MeilisearchClient(MeilisearchClientPort):
         api_key: str | SecretStr | None = None,
         *,
         config: MeilisearchConfig | None = None,
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_meilisearch:MeilisearchClient",
     ) -> None:
+        """Build the SDK client, once; later calls build nothing.
+
+        The leg is admitted before the client is built. Where the policy asks for a CA file or a
+        TLS 1.3 floor, the client verifies with the policy's context.
+
+        :param url: The server's ``http://`` or ``https://`` URL.
+        :param api_key: The API key, if the server requires one.
+        :param config: Client configuration.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
+        """
+
         async with self.__init_lock:
             if self.__client is not None:
+                # Opened by an earlier call: a guard this one brings judges the open leg too.
+                if transport_guard is not None and self.__leg is not None:
+                    # A probe under this guard trusts its policy's CA file, not the one the open
+                    # client's context was built with, so it measures that client only where the
+                    # two agree.
+                    anchored = transport_guard.policy.ca_file == self.__ca_file
+                    transport_guard.admit(
+                        attrs.evolve(
+                            self.__leg,
+                            target=transport_target,
+                            accepts_context=self.__leg.accepts_context and anchored,
+                        )
+                    )
+
                 return
+
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            leg = transport.leg(url, target=transport_target, policy=guard.policy)
+            guard.admit(leg)
+            self.__leg, self.__ca_file = leg, guard.policy.ca_file
 
             key: str | None
 
@@ -56,6 +103,7 @@ class MeilisearchClient(MeilisearchClientPort):
                 url,
                 key,
                 timeout=int(cfg.timeout.total_seconds()),
+                verify=transport.verify(guard.policy),
             )
             logger.trace("Meilisearch client connected", url=url)
 

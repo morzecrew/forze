@@ -54,6 +54,9 @@ class _FakeDeps:
     def provide(self, key: Any) -> Any:
         return self._mapping[key]
 
+    def exists(self, key: Any) -> bool:
+        return key in self._mapping
+
 
 class _FakeCtx:
     def __init__(self, mapping: dict[Any, Any]) -> None:

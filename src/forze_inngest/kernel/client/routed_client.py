@@ -12,9 +12,11 @@ from forze.application.contracts.secrets import SecretRef, SecretsPort
 from forze.application.contracts.tenancy.routed_client_base import (
     StructuredSecretRoutedTenantClientBase,
 )
+from forze.application.contracts.transport import TransportLeg
 from forze.base.exceptions import exc
 from forze.base.primitives.fingerprint import build_routing_fingerprint
 
+from .. import transport
 from .client import InngestClient
 from .config import InngestConfig
 from .port import InngestClientPort
@@ -82,12 +84,28 @@ class RoutedInngestClient(
 
     # ....................... #
 
+    def transport_legs(
+        self, tenant_id: UUID, creds: InngestRoutingCredentials
+    ) -> tuple[TransportLeg, ...]:
+        """The legs to the Event API, which :meth:`send` uses, and to the REST API, both admitted
+        under the tenant before its client is built."""
+
+        # Built for its origins alone: no key reaches it.
+        sdk = inngest.Inngest(app_id=creds.app_id, is_production=creds.is_production)
+
+        return transport.legs(sdk, target=self.leg_target)
+
     async def initialize_client(
         self,
         tenant_id: UUID,
         creds: InngestRoutingCredentials,
     ) -> InngestClient:
-        return InngestClient(app_id=creds.app_id, config=_to_inngest_config(creds))
+        client = InngestClient(app_id=creds.app_id, config=_to_inngest_config(creds))
+        await client.initialize(
+            transport_guard=self.transport_guard, transport_target=self.leg_target
+        )
+
+        return client
 
     # ....................... #
 

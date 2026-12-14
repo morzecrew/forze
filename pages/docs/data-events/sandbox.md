@@ -285,6 +285,7 @@ adapter: the gates then refuse under test exactly where production would.
   carries whatever secrets the request resolved, so cleartext to another host is
   refused. `unix://`, loopback `tcp://`, and `https://` all work, standard input
   included.
+- **Transport floor.** Each run's daemon connection is judged from `docker_host` before it connects; [Sandbox containers](../running-in-prod/transport-security.md#sandbox-containers) lists what passes.
 - **The wall-clock ceiling bounds the run, not the daemon.** It is enforced
   around the child's own execution; a container daemon that stops answering
   will hold the calls that follow — waiting on the exit status, reading the

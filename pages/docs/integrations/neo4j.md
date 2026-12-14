@@ -88,3 +88,4 @@ lifecycle = LifecyclePlan.from_steps(
   for a per-tenant instance/credentials resolved from secrets. Declare the minimum you
   require with `Neo4jDepsModule(required_tenant_isolation=...)`.
 - Credentials are passed at lifecycle time (`auth=`), not held on `Neo4jConfig`.
+- **Transport floor.** Each client and tenant client is judged from its URI's scheme before it connects; [Neo4j](../running-in-prod/transport-security.md#neo4j) lists what passes.

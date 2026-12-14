@@ -8,3 +8,25 @@ entries:
 - n: 1
   at: "2026-12-13T19:26:17Z"
   audit: "2 LOCKED rows: 2 hold, 0 not built, 0 superseded, 0 contradict"
+- n: 2
+  decision: 1
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T23:04:28Z"
+  attempt: 1
+  claim: |-
+    RFC 0111 P3 (#1167, branch feature/rfc0111-p3, carried from unit 96 of the execution log) held row 1: no evidence code changed; the new legs set only the facts the probe reads (`accepts_context`, `port`, `driver_default`).
+  evidence: |-
+    `git diff --stat 0f254fe37 63044fa3f -- src/forze/application/contracts/transport/ src/forze/application/contracts/crypto/` (no output: the branch changed no evidence code)
+  action: decided
+- n: 3
+  decision: 2
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T23:04:28Z"
+  attempt: 1
+  claim: |-
+    RFC 0111 P3 (#1167, branch feature/rfc0111-p3, carried from unit 96 of the execution log) held row 2: no evidence code changed, so `transport.kex` and `transport.auth` stay separate statuses.
+  evidence: |-
+    `git diff --stat 0f254fe37 63044fa3f -- src/forze/application/contracts/transport/ src/forze/application/contracts/crypto/` (no output: the branch changed no evidence code)
+  action: decided

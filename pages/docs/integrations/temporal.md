@@ -187,6 +187,7 @@ expression.
 
 ## Notes
 
+- **Transport floor.** Each client and tenant client is judged from its address and `TemporalConfig.tls` before it connects; [Temporal](../running-in-prod/transport-security.md#temporal) lists what passes.
 - **Workers are separate processes**, by deployment design — the route's `queue` must
   match what the worker polls. Being a separate process does not mean being
   hand-written: use the worker step above.

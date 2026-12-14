@@ -87,6 +87,7 @@ lifecycle = LifecyclePlan.from_steps(meilisearch_lifecycle_step(url="http://loca
   new fields sortable, an unsorted browse fails with a configuration error naming them.
   Readiness checks the server, not each index's settings, which only a built search port
   knows to ask about.
+- **Transport floor.** Each client and tenant client is judged from its URL's scheme before it connects; [Meilisearch](../running-in-prod/transport-security.md#meilisearch) lists what passes.
 - Cursor pagination and hub search aren't supported here; the filter language is
   a subset of the [Query DSL](../reference/query-syntax.md).
 - Federated routes merge ≥2 member indexes (`federation` or in-process RRF).

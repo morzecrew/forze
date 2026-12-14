@@ -12,6 +12,7 @@ from forze.application.contracts.durable.workflow import (
     DurableWorkflowScheduleCommandDepKey,
     DurableWorkflowScheduleQueryDepKey,
 )
+from forze.application.contracts.transport import DEFAULT_TRANSPORT_GUARD
 from forze.application.execution import ExecutionContext
 from forze_temporal.execution.deps import TemporalClientDepKey, TemporalDepsModule
 from forze_temporal.execution.lifecycle import (
@@ -39,7 +40,12 @@ async def test_temporal_startup_hook_initializes_client() -> None:
     await hook(ctx)
 
     ctx.deps.provide.assert_called_once_with(TemporalClientDepKey)
-    client.initialize.assert_awaited_once_with("localhost:7233", config=hook.config)
+    client.initialize.assert_awaited_once_with(
+        "localhost:7233",
+        config=hook.config,
+        transport_guard=DEFAULT_TRANSPORT_GUARD,
+        transport_target="forze_temporal:temporal_lifecycle",
+    )
 
 
 def test_temporal_lifecycle_step_exposes_startup_and_shutdown() -> None:

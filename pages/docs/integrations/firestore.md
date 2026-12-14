@@ -59,6 +59,7 @@ lifecycle = LifecyclePlan.from_steps(
 
 ## Notes
 
+- **Transport floor.** Each client and tenant client is judged from `FIRESTORE_EMULATOR_HOST` before it connects; [Firestore](../running-in-prod/transport-security.md#firestore) lists what passes.
 - **You own collections and indexes.** Forze reads existing collections; it
   doesn't create them.
 - Relations are `(database, collection)`; the emulator is selected by the

@@ -90,6 +90,7 @@ shutdown window.
 
 ## Notes
 
+- **Transport floor.** The startup step judges the Event API and REST API origins the SDK resolved, and a client never sends before they are judged; [Inngest](../running-in-prod/transport-security.md#inngest) lists what passes.
 - A function binding maps a `DurableFunctionSpec` to either an operation
   (`for_registry_operation`) or a handler factory — set exactly one.
 - The execution-context metadata travels in a `_forze` envelope. The worker restores its

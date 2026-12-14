@@ -25,9 +25,15 @@ from forze.application.contracts.durable.workflow import (
     DurableWorkflowScheduleDescription,
     DurableWorkflowScheduleTiming,
 )
+from forze.application.contracts.transport import (
+    DEFAULT_TRANSPORT_GUARD,
+    TransportGuard,
+    TransportLeg,
+)
 from forze.base.exceptions import exc
 from forze.base.primitives import GuardedLifecycle
 
+from .. import transport
 from .._logger import logger
 from .errors import map_id_errors
 from .port import TemporalClientPort
@@ -149,6 +155,8 @@ class TemporalClient(TemporalClientPort):
 
     __client: Client | None = attrs.field(default=None, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    __leg: TransportLeg | None = attrs.field(default=None, init=False)
+    """The leg admitted when the client opened; a guard a later call brings judges it again."""
 
     # ....................... #
     # Lifecycle
@@ -158,8 +166,32 @@ class TemporalClient(TemporalClientPort):
         host: str,
         *,
         config: TemporalConfig = TemporalConfig(),
+        transport_guard: TransportGuard | None = None,
+        transport_target: str = "forze_temporal:TemporalClient",
     ) -> None:
+        """Connect to the server, once; later calls connect nothing.
+
+        The leg is admitted before anything connects.
+
+        :param host: The server address, ``host:port``.
+        :param config: Client configuration.
+        :param transport_guard: The guard the leg is admitted with; ``None`` reports and never
+            refuses. On an open client it judges the leg the client opened, and the call raises
+            where it refuses that leg.
+        :param transport_target: The target the leg is judged under.
+        :raises CoreException: ``configuration``, code ``core.transport.refused``, when the
+            guard refuses the leg.
+        """
+
+        opened = False
+
         async def setup() -> None:
+            nonlocal opened
+            leg = transport.leg(host, config.tls, target=transport_target)
+            (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(leg)
+            self.__leg = leg
+            opened = True
+
             # Only forward optional security kwargs when set so the default
             # connect call stays byte-identical to previous releases.
             connect_kwargs: dict[str, Any] = {}
@@ -187,6 +219,10 @@ class TemporalClient(TemporalClientPort):
             setup,
             ready=lambda: self.__client is not None,
         )
+
+        # Opened by an earlier call: a guard this one brings judges the open leg too.
+        if not opened and transport_guard is not None and self.__leg is not None:
+            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
 
     # ....................... #
 
