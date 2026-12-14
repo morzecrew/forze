@@ -554,9 +554,9 @@ class SecurityFloorState:
     def drop_expired(self) -> None:
         """Drop a grant whose expiry has passed and judge the floor again, which may revoke the
         attached keyrings: on the event loop only, as :meth:`admit` with ``expire=True``. A
-        stream calls it before each chunk, a batch read before it warms its keys, and a realtime
-        connection's expiry check before it compares :attr:`revision`, so a grant's end reaches
-        each with no other operation."""
+        stream calls it before each chunk, a batch read once it has warmed its keys, and a
+        realtime connection's expiry check before it compares :attr:`revision`, so a grant's end
+        reaches each with no other operation."""
 
         deadline = self._deadline
 

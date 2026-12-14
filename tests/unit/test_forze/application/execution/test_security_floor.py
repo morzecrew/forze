@@ -842,6 +842,62 @@ class TestTheGate:
 
         assert frozen.decrypt_envelope_sync(envelope) == b"kept"  # read was never withdrawn
 
+    @pytest.mark.parametrize(
+        ("readmits", "code"),
+        [
+            (None, "core.crypto.policy_below_floor"),
+            ("read", "core.crypto.policy_denied"),
+            ("issue", None),
+        ],
+    )
+    async def test_a_grant_that_ends_while_a_batch_warms_is_judged_ended(
+        self, readmits: str | None, code: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = utcnow()
+
+        if readmits is None:  # an epoch grant
+            floor = SecurityFloorState(policy_epoch=2)  # no refresh: only an operation sees the end
+            floor.apply(floor_record(3, grants=(epoch_grant(2),)), now=utcnow())
+
+        else:
+            grant = RecoveryGrant(
+                readmit={readmits: [_GCM]},
+                expires_at=now + timedelta(hours=1),
+                granted_at=now,
+                granted_by=_OPERATOR,
+                reason="restore",
+            )
+            floor = SecurityFloorState(policy_epoch=3)
+            floor.apply(floor_record(3, withdrawn={readmits: [_GCM]}, grants=(grant,)), now=now)
+
+        kms = _GatedKms()
+        ring = Keyring(
+            kms=kms,
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            floor=floor,
+        )
+        kms.release.set()
+        envelope = unpack_envelope(await ring.encrypt(b"kept", tenant=None))
+        ring.purge()  # the warm-up goes to the KMS
+        kms.reached.clear()
+        kms.release.clear()
+        warming = asyncio.create_task(ring.ensure_unwrapped([envelope], tenant=None))
+        await kms.reached.wait()
+        advance_floor_clock(monkeypatch, timedelta(hours=2))  # ends while the KMS call is out
+        kms.release.set()
+        await warming
+        frozen = ring.freeze_decryptor([envelope], tenant=None)
+
+        if code is None:  # read was never withdrawn: the keys are warm again
+            assert frozen.decrypt_envelope_sync(envelope) == b"kept"
+            return
+
+        with pytest.raises(CoreException) as caught:
+            frozen.decrypt_envelope_sync(envelope)
+
+        assert _code(caught) == code
+
     @pytest.mark.parametrize("path", ["encrypt_stream", "decrypt_stream", "open_frame"])
     async def test_a_grant_that_ends_mid_stream_stops_it_at_the_next_chunk(
         self, path: str, monkeypatch: pytest.MonkeyPatch

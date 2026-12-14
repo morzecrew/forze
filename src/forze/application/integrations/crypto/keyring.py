@@ -1451,18 +1451,16 @@ class Keyring:
         suite is checked against :attr:`policy` first, so a batch holding one the keyring may
         not read is refused before any key check or KMS call.
 
-        A recovery grant that has ended is dropped first, on the loop: a revoke that runs
-        empties the cache this fills, and a snapshot taken next judges the floor as held.
+        A recovery grant that has ended is dropped after each run's last await, on the loop,
+        so one that ends while a key check or a KMS call is out is dropped too: a revoke that
+        runs empties the cache and the batch runs once more, and a snapshot taken next judges
+        the floor as held.
 
         :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when its second
             run leaves a key uncached too.
         """
 
         floor = self._floor
-
-        if floor is not None and floor.restricting:
-            floor.drop_expired()
-
         scope = _scope(tenant)
         batch = list(envelopes)
         aeads = [self._suites.aead_for(envelope.alg, chunked=False) for envelope in batch]
@@ -1474,6 +1472,9 @@ class Keyring:
 
                 if self._cached_dek(_dec_key(scope, envelope)) is None:
                     await self._unwrap(envelope, aead, tenant=tenant, authorized_under=fence)
+
+            if floor is not None and floor.restricting:
+                floor.drop_expired()
 
             if all(self._cached_dek(_dec_key(scope, e)) is not None for e in batch):
                 return
