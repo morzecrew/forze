@@ -162,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A container sandbox run whose deadline had already passed closes its daemon client.** It returns `killed_cancel` as before, without leaving the client open.
+
 - **A deps module passed to the registry twice adds its startup steps and expected checks once.** Before, its steps were refused as not unique.
 
 - **Logs keep a crypto finding's target whole.** Text in the lowercase shape `crypto:<requirement>:<component>[:<route>]` is no longer masked where a requirement, component or route follows a word such as `token` or `api_key`; the text around it is scrubbed as before.

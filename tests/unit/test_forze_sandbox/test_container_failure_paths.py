@@ -176,6 +176,28 @@ class TestCleanupUnderCancellation:
         await _finish(work())
 
 
+class TestARunWhoseDeadlineHadAlreadyPassed:
+    async def test_it_closes_the_engine_it_built(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The engine is built before the budget is read, so a run that stops there still
+        # owns its HTTP client and closes it, as every other path does.
+        closed: list[ContainerEngine] = []
+        close = ContainerEngine.aclose
+
+        async def recording(engine: ContainerEngine) -> None:
+            closed.append(engine)
+            await close(engine)
+
+        monkeypatch.setattr(ContainerEngine, "aclose", recording)
+        box = _sandbox()
+
+        with box.ctx.inv_ctx.bind_deadline(0.01):
+            await asyncio.sleep(0.05)
+            result = await box.run(SandboxRequest(command=("true",)))
+
+        assert result.outcome == "killed_cancel"
+        assert len(closed) == 1
+
+
 class TestReportingACaptureThatEndedEarly:
     """Asserted at the logger rather than at its output.
 

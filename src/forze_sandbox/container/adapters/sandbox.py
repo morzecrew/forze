@@ -188,6 +188,8 @@ class ContainerSandbox:
             # before it began. Reported the way the process tier reports it, because one
             # plane telling two stories about a spent deadline is the divergence a caller
             # cannot see coming.
+            await _finish(engine.aclose())
+
             yield SandboxEvent(
                 kind="result",
                 result=SandboxResult(
