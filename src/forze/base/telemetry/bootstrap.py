@@ -404,7 +404,7 @@ def otlp_endpoints() -> dict[str, OtlpEndpoint]:
     exporter read its variables when it was built.
 
     A signal is present while the provider the bootstrap published for it is still the
-    process's.
+    process's and its handle has not shut it down.
 
     :returns: ``traces`` and ``metrics`` mapped to their endpoints.
     """
@@ -421,6 +421,15 @@ def otlp_endpoints() -> dict[str, OtlpEndpoint]:
         for signal, (provider, endpoint) in _OTLP_EXPORTS.items()
         if installed[signal] is provider
     }
+
+
+def _forget_otlp_exports(*providers: object) -> None:
+    """Drop the record of *providers*, shut down by their handle: OpenTelemetry's slot keeps
+    them, but their exporters send no more."""
+
+    for signal, (provider, _) in tuple(_OTLP_EXPORTS.items()):
+        if provider in providers:
+            del _OTLP_EXPORTS[signal]
 
 
 def _otlp_endpoint(signal: str) -> OtlpEndpoint:

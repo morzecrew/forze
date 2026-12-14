@@ -381,7 +381,7 @@ runs in. Either one refusing halts the run.
 
 - **Targets:** `forze:OTLPSpanExporter` and `forze:OTLPMetricExporter`, one per signal that
   `bootstrap_telemetry` installed with the OTLP exporter. A provider the application installed
-  is its own, and is not judged.
+  is its own, and is not judged, nor is one whose `TelemetryHandle` has shut it down.
 - **Read from:** `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`,
   else `OTEL_EXPORTER_OTLP_ENDPOINT`, else `http://localhost:4318`, as the exporter read them
   when it was built, and whether an environment proxy carries it.

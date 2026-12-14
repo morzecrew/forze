@@ -31,8 +31,8 @@ from forze.application.contracts.transport import guard as guard_module
 from forze.application.execution import Exempt, ProductionPosture, build_runtime
 from forze.application.execution import runtime as runtime_module
 from forze.base.exceptions import CoreException
-from forze.base.telemetry import bootstrap as bootstrap_module
 from forze.base.telemetry import OtlpEndpoint, bootstrap_telemetry, otlp_endpoints
+from forze.base.telemetry import bootstrap as bootstrap_module
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 # ----------------------- #
@@ -263,6 +263,17 @@ class TestWhereItIsAdmitted:
 
         assert caught.value.code == TRANSPORT_REFUSED
         assert caught.value.details == {"target": "forze:OTLPSpanExporter", "rules": [PLAINTEXT]}
+
+    async def test_an_exporter_its_handle_shut_down_is_not_judged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The provider keeps OpenTelemetry's set-once slot, but its exporter sends no more.
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-2207.example:4318")
+        handle = bootstrap_telemetry(service_name="orders-api", metric_export_interval=600.0)
+        await handle.shutdown(timeout=1.0)
+
+        assert otlp_endpoints() == {}
+        build_runtime(posture=_posture(transport=TransportPolicy(enforce=True)))
 
     def test_an_exemption_admits_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-2207.example:4318")

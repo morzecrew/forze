@@ -115,6 +115,9 @@ class TelemetryHandle:
         work finishing, never by a caller walking away from it. A retry after a cancelled
         shutdown waits for the original.
 
+        Once it has finished, :func:`~forze.base.telemetry.otlp_endpoints` no longer reports
+        the exporters it closed.
+
         :param timeout: Budget in seconds for the flush and the meter provider's teardown.
             It does **not** bound the tracer provider's own teardown: the SDK's
             ``TracerProvider.shutdown()`` takes no timeout and joins its batch worker on
@@ -140,6 +143,11 @@ class TelemetryHandle:
             await asyncio.shield(gate.task)
 
             gate.done = True
+
+            # Bootstrap imports this module, so its record is reached at call time.
+            from .bootstrap import _forget_otlp_exports  # pyright: ignore[reportPrivateUsage]
+
+            _forget_otlp_exports(self.tracer_provider, self.meter_provider)
 
     # ....................... #
 
