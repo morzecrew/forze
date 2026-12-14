@@ -60,12 +60,12 @@ def leg(
     bootstrap_servers: str, config: KafkaConfig, *, target: str, policy: TransportPolicy
 ) -> TransportLeg:
     """The leg to the cluster *bootstrap_servers* names, held by its first server (see
-    :func:`legs`)."""
+    :func:`_legs`)."""
 
-    return legs(bootstrap_servers, config, target=target, policy=policy)[0]
+    return _legs(bootstrap_servers, config, target=target, policy=policy)[0]
 
 
-def legs(
+def _legs(
     bootstrap_servers: str, config: KafkaConfig, *, target: str, policy: TransportPolicy
 ) -> tuple[TransportLeg, ...]:
     """The leg to the cluster *bootstrap_servers* names, once per bootstrap server in the order
@@ -112,10 +112,16 @@ def legs(
 
 
 def admit(
-    guard: TransportGuard, legs: tuple[TransportLeg, ...], context: ssl.SSLContext | None
+    guard: TransportGuard,
+    bootstrap_servers: str,
+    config: KafkaConfig,
+    *,
+    target: str,
+    policy: TransportPolicy,
+    context: ssl.SSLContext | None,
 ) -> TransportLeg:
-    """Admit the first of *legs*, one per bootstrap server, that *guard* admits, trying each in
-    turn, and return it.
+    """Admit the leg to the cluster *bootstrap_servers* names on the first server *guard*
+    admits, trying each in the order listed, and return that server's leg.
 
     Only a key exchange the guard finds short moves on to the next server: any other refusal
     holds for every server alike and is raised at once. A strict client so waits for at most
@@ -126,6 +132,7 @@ def admit(
         what each one's handshake showed short of a pass, by the order listed and never by host.
     """
 
+    legs = _legs(bootstrap_servers, config, target=target, policy=policy)
     shortfalls: list[str | None] = []
     refusal: CoreException | None = None
 
@@ -146,8 +153,6 @@ def admit(
             if evidence is None
             else evidence.shortfall(each.target, (each.host or "", each.port))
         )
-
-    target = legs[0].target
 
     raise exc.configuration(
         f"Transport to {target!r} refused: key exchange requirement unmet on every bootstrap "

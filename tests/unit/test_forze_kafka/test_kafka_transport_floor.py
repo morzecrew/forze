@@ -165,7 +165,7 @@ class TestTheLeg:
         assert not transport.leg("b:9093", config, target="t", policy=policy).accepts_context
 
     def test_each_bootstrap_server_is_a_leg_in_the_order_listed(self) -> None:
-        derived = transport.legs(
+        derived = transport._legs(  # pyright: ignore[reportPrivateUsage]
             "kafka-2.example:9093,kafka-1.example:9094", _SSL, target="t", policy=TransportPolicy()
         )
 

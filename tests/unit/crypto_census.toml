@@ -1748,7 +1748,7 @@ owner = "forze_kafka"
 
 [[site]]
 path = "src/forze_kafka/kernel/transport.py"
-function = "legs"
+function = "_legs"
 primitives = ["ssl.create_default_context"]
 purpose = "transport"
 algorithm = "names ssl.create_default_context(cafile=...) as the context aiokafka is given by default, for a probe of the leg to trust the same anchors; builds nothing itself"

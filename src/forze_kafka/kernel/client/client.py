@@ -115,9 +115,15 @@ class KafkaClient(KafkaClientPort):
             nonlocal opened
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
-            legs = transport.legs(bootstrap_servers, config, target=transport_target, policy=policy)
             context = transport.context(config, policy)
-            leg = transport.admit(guard, legs, context)
+            leg = transport.admit(
+                guard,
+                bootstrap_servers,
+                config,
+                target=transport_target,
+                policy=policy,
+                context=context,
+            )
             self.__opened = self.__leg = leg
             self.__guard, self.__ca_file = guard, guard.policy.ca_file
             opened = True
