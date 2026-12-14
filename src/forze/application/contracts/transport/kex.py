@@ -158,7 +158,8 @@ class KexObservation:
 
     verification: Verification
     """``passed`` for a completed, verified, unresumed TLS 1.3 handshake; ``failed`` for one
-    the peer refused or that ran TLS 1.2; ``not_run`` when nothing was settled."""
+    the peer refused, that ran TLS 1.2, or whose certificate did not verify on a strict leg's
+    context; ``not_run`` when nothing was settled."""
 
     observed_at: datetime
     """When it was seen."""

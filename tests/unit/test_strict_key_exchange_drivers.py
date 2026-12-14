@@ -321,19 +321,26 @@ class TestKafka:
             finally:
                 await client.close()
 
+    # A server that handshook short of the requirement: a classical group, a certificate from
+    # another CA, or one for another name.
+    @pytest.mark.parametrize(
+        ("mode", "groups"),
+        [("good", "X25519"), ("untrusted", None), ("wrong_hostname", None)],
+        ids=["classical", "untrusted", "wrong-hostname"],
+    )
     @pytest.mark.usefixtures("quiet")
     async def test_a_server_that_fell_short_of_the_requirement_stays_in_the_record(
-        self, pki: Pki
+        self, pki: Pki, mode: Any, groups: str | None
     ) -> None:
         guard = _strict(pki.ca_file)
         client = KafkaClient()
 
         with (
-            TlsPeer(mode="good", pki=pki, raw=True, groups="X25519") as classical,
+            TlsPeer(mode=mode, pki=pki, raw=True, groups=groups) as short,
             TlsPeer(mode="good", pki=pki, raw=True) as peer,
         ):
             await client.initialize(
-                f"localhost:{classical.port},localhost:{peer.port}",
+                f"localhost:{short.port},localhost:{peer.port}",
                 config=KafkaConfig(security_protocol="SSL"),
                 transport_guard=guard,
             )

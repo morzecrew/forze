@@ -201,10 +201,11 @@ runs in. Either one refusing halts the run.
   a later one passes. Client creation then waits for up to one probe bound per listed server. A
   client none of whose servers passes is refused, with what each server's handshake showed, by
   the order listed, in the refusal's `servers` detail: `failed` where the peer refused the
-  permitted groups, `not_verified` where no handshake completed or verified in time. A server
-  that completed no handshake, down or silent, leaves nothing in the target's record, so a client
-  running on a later server reads as that server does. A server that handshook short of the
-  requirement stays in the record, which then fails.
+  permitted groups or presented a certificate that does not verify, `not_verified` where no
+  handshake completed in time. A server that completed no handshake, down or silent, leaves
+  nothing in the target's record, so a client running on a later server reads as that server
+  does. A server that handshook short of the requirement, a certificate that does not verify
+  included, stays in the record, which then fails.
 
 ## S3, SQS and SageMaker
 
@@ -498,7 +499,9 @@ posture = ProductionPosture(
   bootstrap servers in turn, waits up to that per listed server. Only a handshake that is `pass`
   admits the leg. Anything else, a classical or TLS 1.2 peer, a certificate that does not verify,
   a timeout, is refused with code `core.transport.refused` and the rule
-  `key exchange requirement unmet`, naming the target and never a host. A later client on the
+  `key exchange requirement unmet`, naming the target and never a host. A certificate that does
+  not verify reads `fail` in the record, as a refused handshake does; a timeout reads `unknown`
+  (`not_verified`). A later client on the
   same context is admitted on that handshake while its record is fresh. A probe past the bound
   runs on in the background until its handshake ends, and only one runs to a host and port at a
   time: a later admission there waits on it within its own bound, and is refused as a timeout is

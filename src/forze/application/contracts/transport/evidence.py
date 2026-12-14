@@ -90,9 +90,9 @@ def probe_handshake(
         context from ``client_context(groups=...)`` already holds.
     :param enforced: Whether *context* is the one the leg's driver runs on, held to permitted
         hybrid groups: only then can the handshake back a pass.
-    :returns: What the handshake showed; ``failed`` where the peer refused it, and
-        ``not_run`` with ``not_verified`` where it timed out, could not connect, or did not
-        verify.
+    :returns: What the handshake showed; ``failed`` where the peer refused it, or where its
+        certificate did not verify on an *enforced* context; ``not_run`` with ``not_verified``
+        where it timed out, could not connect, or did not verify on any other.
     """
 
     # Key exchange is only measured on TLS 1.3; stated here, where the socket is wrapped.
@@ -107,7 +107,14 @@ def probe_handshake(
                 return handshake_observation(tls, at=utcnow(), enforced=enforced)
 
     except ssl.SSLCertVerificationError:
-        pass
+        # A peer whose certificate does not verify, or names another host, fell short of what
+        # a strict leg's own context requires; a report-mode probe settles nothing from it.
+        if enforced:
+            return KexObservation(
+                verification="failed",
+                limitations=frozenset({"not_verified"}),
+                observed_at=utcnow(),
+            )
 
     except ssl.SSLError as error:
         if error.reason in _REFUSED:
