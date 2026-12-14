@@ -165,7 +165,8 @@ class RoutedTenantClientBase(Generic[C]):
 
         :param transport_guard: The runtime's guard, which replaces any held. A tenant client
             built under another guard is dropped, so its next access builds it under this one;
-            where dropping them fails, the call raises and a retry drops the rest.
+            where dropping them fails, the call raises and a retry drops the rest. One still
+            being built is admitted under this guard before the pool caches it.
         :param transport_target: Used only when the client was built without a target. A
             tenant client built under the class's target is then dropped too.
         """
@@ -275,15 +276,50 @@ class RoutedTenantClientBase(Generic[C]):
 
     async def _create_client(self, tenant_id: UUID) -> C:
         creds = await self.resolve_credentials(tenant_id)
-        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
-        legs = self.transport_legs(tenant_id, creds)
         # This build's evidence source, held by the guard in memory and never exported: a
         # tenant's next client, built while this one lives on, is a source of its own.
         source = (id(self), tenant_id, object())
+        guard, target, judged = self._admit_legs(tenant_id, creds, source)
+
+        try:
+            client = await self.initialize_client(tenant_id, creds)
+
+        except BaseException:
+            guard.forget(source)
+            raise
+
+        in_force = self.transport_guard or DEFAULT_TRANSPORT_GUARD
+
+        # A guard or target adopted while the client was built judges it here, with nothing
+        # awaited between this and the pool caching it.
+        if guard is not in_force or target != self.leg_target:
+            guard.forget(source)
+
+            try:
+                guard, target, judged = self._admit_legs(tenant_id, creds, source)
+
+            except BaseException:
+                await self._dispose_client(client)
+                raise
+
+        if judged:
+            self._sources[id(client)] = (guard, source)
+
+        return client
+
+    def _admit_legs(
+        self, tenant_id: UUID, creds: Any, source: tuple[int, UUID, object]
+    ) -> tuple[TransportGuard, str, bool]:
+        """Admit the legs a client for *tenant_id* will open under the guard and target in
+        force, and return them with whether its legs were judged."""
+
+        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
+        target = self.leg_target
+        legs = self.transport_legs(tenant_id, creds)
 
         try:
             if legs is None:
-                guard.admit_unjudged(self.leg_target)
+                guard.admit_unjudged(target)
 
             for leg in legs or ():
                 guard.admit(leg, tenant=source)
@@ -298,22 +334,12 @@ class RoutedTenantClientBase(Generic[C]):
                 logger.warning(
                     "transport.tenant.refused",
                     tenant_id=str(tenant_id),
-                    target=self.leg_target,
+                    target=target,
                 )
 
             raise
 
-        try:
-            client = await self.initialize_client(tenant_id, creds)
-
-        except BaseException:
-            guard.forget(source)
-            raise
-
-        if legs is not None:
-            self._sources[id(client)] = (guard, source)
-
-        return client
+        return guard, target, legs is not None
 
     # ....................... #
 

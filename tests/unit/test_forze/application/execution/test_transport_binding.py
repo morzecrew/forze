@@ -176,6 +176,25 @@ class _FailsOneClose(_Judged):
             raise RuntimeError("close failed")
 
 
+@attrs.define(slots=True, kw_only=True)
+class _BuildsOnCue(_Judged):
+    """Holds each build at its client's construction until the test lets it go on."""
+
+    building: asyncio.Event = attrs.field(factory=asyncio.Event)
+    proceed: asyncio.Event = attrs.field(factory=asyncio.Event)
+    disposed: list[_Client] = attrs.field(factory=list[_Client])
+
+    async def initialize_client(self, tenant_id: UUID, creds: str) -> _Client:
+        self.building.set()
+        await self.proceed.wait()
+        self.built.append(tenant_id)
+
+        return _Client()
+
+    async def _dispose_client(self, client: _Client) -> None:
+        self.disposed.append(client)
+
+
 def _routed(cls: type[_Routed], tenant: list[UUID], **kwargs: Any) -> _Routed:
     return cls(
         secrets=MagicMock(),
@@ -319,6 +338,114 @@ class TestRoutedClients:
             await routed._get_client()
 
         assert caught.value.details == {"target": "t:named", "rules": [PLAINTEXT]}
+
+    @pytest.mark.parametrize("guarded", [False, True])
+    async def test_a_client_built_while_a_guard_is_adopted_is_admitted_under_it(
+        self, guarded: bool
+    ) -> None:
+        tenant = [uuid4()]
+        target = f"t:{uuid4().hex[:6]}"
+        routed = _routed(_BuildsOnCue, tenant, transport_target=target, guarded=guarded)
+        assert isinstance(routed, _BuildsOnCue)
+        routed.endpoints[tenant[0]] = "http://tenant.example"
+        await routed.startup()
+
+        async def access() -> _Client:
+            async with routed.client_scope() as client:
+                return client
+
+        build = asyncio.create_task(access())
+        await routed.building.wait()
+        await routed.adopt_transport(transport_guard=_ENFORCING)
+        routed.proceed.set()
+
+        with pytest.raises(CoreException) as caught:
+            await build
+
+        assert caught.value.details == {"target": target, "rules": [PLAINTEXT]}
+        assert len(routed.disposed) == 1
+        assert routed.pool_stats().size == 0
+
+        # Nothing was cached: the next access builds again, and is refused again.
+        with pytest.raises(CoreException):
+            await access()
+
+        assert routed.built == tenant
+
+    async def test_a_client_built_while_a_target_is_adopted_is_admitted_under_it(self) -> None:
+        tenant = [uuid4()]
+        routed = _routed(_BuildsOnCue, tenant)
+        assert isinstance(routed, _BuildsOnCue)
+        routed.endpoints[tenant[0]] = "http://tenant.example"
+        guard = attrs.evolve(_ENFORCING, exempt=frozenset({routed.leg_target}))
+        await routed.startup(transport_guard=guard)
+
+        build = asyncio.create_task(routed._get_client())
+        await routed.building.wait()
+        await routed.adopt_transport(transport_guard=guard, transport_target="t:named")
+        routed.proceed.set()
+
+        with pytest.raises(CoreException) as caught:
+            await build
+
+        assert caught.value.details == {"target": "t:named", "rules": [PLAINTEXT]}
+        assert routed._peek_client(tenant[0]) is None
+
+    async def test_a_client_admitted_under_a_guard_adopted_mid_build_is_recorded_with_it(
+        self,
+    ) -> None:
+        before, after = MagicMock(), MagicMock()
+        tenant = [uuid4()]
+        routed = _routed(_BuildsOnCue, tenant, transport_target=f"t:{uuid4().hex[:6]}")
+        assert isinstance(routed, _BuildsOnCue)
+        routed.endpoints[tenant[0]] = "https://tenant.example"
+        await routed.startup(transport_guard=TransportGuard(evidence=before))
+
+        build = asyncio.create_task(routed._get_client())
+        await routed.building.wait()
+        await routed.adopt_transport(transport_guard=TransportGuard(evidence=after))
+        routed.proceed.set()
+        client = await build
+
+        source = before.admitted.call_args.kwargs["tenant"]
+        before.forget.assert_called_once_with(source)
+        assert after.admitted.call_args.kwargs["tenant"] == source
+        assert routed._peek_client(tenant[0]) is client
+
+        await routed.evict_tenant(tenant[0])
+
+        after.forget.assert_called_once_with(source)
+        assert routed.disposed == [client]
+
+    @pytest.mark.parametrize("guarded", [False, True])
+    async def test_a_client_built_across_one_guard_is_dropped_by_the_next(
+        self, guarded: bool
+    ) -> None:
+        tenant = [uuid4()]
+        target = f"t:{uuid4().hex[:6]}"
+        routed = _routed(_BuildsOnCue, tenant, transport_target=target, guarded=guarded)
+        assert isinstance(routed, _BuildsOnCue)
+        routed.endpoints[tenant[0]] = "http://tenant.example"
+        await routed.startup()
+
+        async def access() -> _Client:
+            async with routed.client_scope() as client:
+                return client
+
+        build = asyncio.create_task(access())
+        await routed.building.wait()
+        await routed.adopt_transport(transport_guard=TransportGuard())
+        routed.proceed.set()
+        client = await build
+
+        await routed.adopt_transport(transport_guard=_ENFORCING)
+
+        assert routed.disposed == [client]
+
+        with pytest.raises(CoreException) as caught:
+            await access()
+
+        assert caught.value.details == {"target": target, "rules": [PLAINTEXT]}
 
     async def test_the_same_guard_again_keeps_them(self) -> None:
         tenant = [uuid4()]

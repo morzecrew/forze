@@ -234,6 +234,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A CLI command whose app target fails or exits while it is imported, built or frozen prints the error's type, never its message or exit status:** `forze schema`, `forze crypto`, `forze ops` and `forze dst` exit `78`, `forze mock serve` `1` and `forze load run` `2`; `forze dst replay` skips that target's seeds.
 
+- **A routed tenant client is cached only once the transport guard and target in force admit it,** however long its build takes. A client they refuse is closed, and the access raises `core.transport.refused`.
+
 ## [0.28.0] - 2026-12-05
 
 ### Deprecated
