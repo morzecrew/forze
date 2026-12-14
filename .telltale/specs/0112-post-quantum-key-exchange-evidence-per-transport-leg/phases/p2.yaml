@@ -428,3 +428,25 @@ entries:
     a process-wide cap on running probes: bounds every origin together, but one stalled resolver can starve the others
   lean: |-
     one probe in flight per origin, later admissions wait on it within their own bound: the owner's choice; no new refusal kind
+- n: 27
+  decision: 11
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-14T12:46:19Z"
+  attempt: 1
+  claim: |-
+    Under row 11 (ASSUMED), every source that observes a target shares its record and the least favourable fact wins, so a strict Kafka client admitted on a later bootstrap server kept the earlier servers' probes in the fold: a server that was down capped the record of a client running hybrid on another at not_verified, which a strict preset reports as a finding, though every broker connection runs on the held context. Owner's choice (option C): a bootstrap server whose strict probe completed no handshake (down, refused connection, timed out; the probe records a certificate that did not verify the same way) is not a source and leaves nothing in the target's record; one that handshook short of the requirement (classical, wrong groups) stays in the fold, so the record fails. Built: TransportGuard.admit and TransportEvidence.admitted take alternative=True for such a leg, set by forze_kafka's admission for every bootstrap server; a probe with no handshake then keeps the source's place (a tenant build and its pool's confirmation read it) with no observation, which the fold skips, and the ledger record is dropped when no source holds a fact; the refusal's servers detail still names it not_verified. Checked the other strict probes, none of which takes it: an HttpClient's per-origin probes are destinations the client sends to, not alternatives, so a probe there with no handshake refuses that request and its not_verified stays rather than hide behind the base URL's pass; a tenant client's probe is its one origin, refused, and its source goes with the failed build; deployment legs with one origin (identity, inference, RabbitMQ, GCS) and the renewal of the server in use keep their not_verified as the record of a leg that could not be evidenced. Tested on the deployment and the tenant build path (also ::test_a_tenant_s_server_that_completed_no_handshake_leaves_no_evidence, ::test_a_server_that_fell_short_of_the_requirement_stays_in_the_record).
+  evidence: tests/unit/test_strict_key_exchange_drivers.py:304
+  action: departed
+  proposal: |-
+    ASSUMED: An evidence record carries the leg target, never a tenant id, credential or URL path, as RFC 0099's export rules require. Every source that observes a target shares its one record: a routed client's tenant clients, a leg's probe and its per-response reads, and each origin under one client target. A strict probe of one of several origins a client may run on, tried in turn, such as a Kafka bootstrap server, that completed no handshake is not a source and leaves no fact in the record; one that handshook short of the requirement stays a source. The record is refolded on every new observation so the least favourable fact wins (any failure fails it, any limitation caps it), with counts per outcome in `parameters`. An expired observation stays in the fold as `not_verified` until its source records again or goes away (§5.2). Its target's HTTP namespace follows RFC 0111 row 11 (`http_service:` for a declared service), and a requirement selects by it (§5.6).
+  options:
+  - |-
+    C: a server that completed no handshake leaves nothing; one that handshook short stays in the fold: the owner's choice; a classical bootstrap server still fails the record
+  - |-
+    A: record only the server the client was admitted on; the others appear only in the refusal: the record always describes the server in use, but a classical bootstrap server stays out of the ledger while another passes
+  - |-
+    B: keep row 11 as it reads: every server tried stays in the fold, so a down first server caps a hybrid client's record at not_verified
+  lean: |-
+    C: a server that completed no handshake leaves nothing; one that handshook short stays in the fold: the owner's choice; a classical bootstrap server still fails the record
