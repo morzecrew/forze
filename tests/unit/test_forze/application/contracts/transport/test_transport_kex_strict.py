@@ -732,6 +732,37 @@ class TestAnHttpClient:
         _refused(caught, "http_service:ledger")
         assert ledger_peer.received == b""
 
+    async def test_a_client_that_fails_to_close_leaves_none_of_the_others_open(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        guard, _ = _two_lists(pki)
+        client = HttpClient()
+
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="good", pki=pki, groups="SecP384r1MLKEM1024") as ledger_peer,
+        ):
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            client.admit_service(ledger_peer.url, target="http_service:ledger")
+
+        shared = client._require_client()
+        close = httpx.AsyncClient.aclose
+
+        async def failing(self: httpx.AsyncClient) -> None:
+            await close(self)
+
+            if self is not shared:
+                raise RuntimeError("lane close failed")
+
+        monkeypatch.setattr(httpx.AsyncClient, "aclose", failing)
+
+        with pytest.raises(CoreException) as caught:
+            await client.close()
+
+        assert isinstance(caught.value.__cause__, RuntimeError)
+        assert shared.is_closed
+        assert client.in_flight_requests() is None
+
 
 def _two_lists(pki: Pki) -> tuple[TransportGuard, InMemoryCryptoEvidenceLedger]:
     """A strict guard holding the shared HTTP client to ``x25519mlkem768`` and the ledger service

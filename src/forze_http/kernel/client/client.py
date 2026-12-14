@@ -1,5 +1,6 @@
 """Async HTTP client wrapper using httpx."""
 
+import asyncio
 import ssl
 import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
@@ -756,12 +757,13 @@ class HttpClient(HttpClientPort):
     @exc_interceptor.coroutine("httpx.aclose")  # type: ignore[untyped-decorator]
     async def aclose(self) -> None:
         if self.__client is not None:
-            for _, _, lane in self.__lanes:
-                await lane.aclose()
-
+            # Every client closes, whichever fails; the first failure is raised after.
+            clients = (*(lane for _, _, lane in self.__lanes), self.__client)
+            closed = await asyncio.gather(
+                *(each.aclose() for each in clients), return_exceptions=True
+            )
             self.__lanes = []
             self.__verify = None
-            await self.__client.aclose()
             self.__client = None
             self.__transport = None
             self.__base_url = None
@@ -774,6 +776,10 @@ class HttpClient(HttpClientPort):
             # Opened again, it holds no guard but one a call then brings.
             self.__guard = DEFAULT_TRANSPORT_GUARD
             logger.trace("HTTP client closed")
+
+            for outcome in closed:
+                if isinstance(outcome, BaseException):
+                    raise outcome
 
     # ....................... #
 
