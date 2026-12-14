@@ -498,18 +498,22 @@ class TransportEvidence:
         name = leg.target
         held = target.sources.get(key)
 
+        # The pool confirms its tenant's source on the context the tenant's client brought,
+        # probed again where the client's start outlasted its pass.
+        if context is None and pool is not None and held is not None and held.enforced:
+            context = held.context
+
         if held is None and not self._room(target, (leg.host or "", leg.port)):
             self._refold(name, target)
             return False
 
-        # A fresh pass on this very context: the driver's connections are held to it. The pool
-        # confirms its tenant's source without one, once the tenant's client brought it.
+        # A fresh pass on this very context: the driver's connections are held to it.
         if (
             held is not None
             and held.enforced
             and held.passed_at is not None
             and held.passed_at + self.policy.evidence_ttl > utcnow()
-            and (held.context is context or (context is None and pool is not None))
+            and held.context is context
         ):
             return True
 

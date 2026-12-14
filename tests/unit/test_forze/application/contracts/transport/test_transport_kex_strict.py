@@ -586,6 +586,26 @@ class TestRenewal:
 
         assert peer.accepts == 2
 
+    def test_a_tenant_s_client_that_starts_past_its_pass_is_confirmed_on_a_new_probe(
+        self, pki: Pki
+    ) -> None:
+        guard, _ = _strict(ca_file=pki.ca_file, ttl=timedelta(seconds=1))
+        source = object()
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(peer.port)
+            guard.admit(leg, tenant=source)
+            context = guard.policy_for(leg.target).client_context()
+
+            with building_tenant_client(source):
+                guard.admit(leg, context=context)
+
+            # The client's start outlasts the pass before the pool confirms it.
+            time.sleep(1.1)
+            guard.admit(leg, tenant=source)
+
+        assert peer.accepts == 2
+
 
 @needs_groups
 class TestTheBound:

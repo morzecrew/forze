@@ -512,7 +512,8 @@ posture = ProductionPosture(
   probes again before it connects.
 - **Tenants.** A tenant-routed pool probes each tenant's client on that client's own context when
   it builds it, whatever the tenant's settings say of the context its driver will take. A client
-  that brings no context forze built is refused and closed before its first call. A refused
+  that brings no context forze built is refused and closed before its first call. A client whose
+  start outlasts the evidence TTL is probed again on its context before its first call. A refused
   tenant is not cached: its next call builds the client, and probes, again.
 - **HTTP services.** An `HttpClient` runs on one context, and one client, per group list. Static
   services whose requirement permits other groups than the client's share a client held to their
