@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from forze.application.contracts.audit import AuditDepKey, AuditEntry
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.crypto import (
+    AesGcmAead,
     CryptoPolicy,
     DeterministicCipherDepKey,
     KeyRef,
@@ -55,12 +56,13 @@ from forze.application.execution.crypto.floor import (
     read_floor_record,
     read_named_floor,
 )
+from forze.application.integrations.crypto import Keyring
 from forze.base.crypto import unpack_envelope
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
 from forze.testing.context import context_from_deps
 from forze_mock import MockDepsModule, MockKeyManagement, MockRouteConfig, MockState
-from tests.support.security_floor import advance_floor_clock
+from tests.support.security_floor import advance_floor_clock, floor_record
 from tests.support.security_floor_conformance import SECURITY_FLOOR_BATTERY, Check, audit_deps
 
 # ----------------------- #
@@ -561,6 +563,61 @@ class TestTheGate:
 
         assert status == 503
         assert body["checks"]["security_floor"]["ok"] is False
+
+    @pytest.mark.parametrize("path", ["encrypt", "decrypt", "decrypt_unscoped"])
+    async def test_a_withdrawal_while_its_key_is_out_refuses_the_call(self, path: str) -> None:
+        floor = SecurityFloorState(policy_epoch=3)
+        floor.apply(floor_record(3), now=utcnow())
+        kms = _GatedKms()
+        ring = Keyring(
+            kms=kms,
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            floor=floor,
+        )
+        kms.release.set()
+        sealed = await ring.encrypt(b"x", tenant=None)
+        ring.purge()  # the next call goes to the KMS
+        kms.reached.clear()
+        kms.release.clear()
+        calls = {
+            "encrypt": lambda: ring.encrypt(b"x", tenant=None),
+            "decrypt": lambda: ring.decrypt(sealed, tenant=None),
+            "decrypt_unscoped": lambda: ring.decrypt_unscoped(sealed),
+        }
+        pending = asyncio.create_task(calls[path]())
+        await kms.reached.wait()
+
+        # The revoke this withdrawal runs sends the call to the KMS once more; it still refuses.
+        operation = "issue" if path == "encrypt" else "read"
+        assert floor.observe(floor_record(3, withdrawn={operation: [_GCM]}), now=utcnow())
+        kms.release.set()
+
+        with pytest.raises(CoreException) as caught:
+            await pending
+
+        assert _code(caught) == "core.crypto.policy_denied"
+
+
+class _GatedKms:
+    """The mock KMS, holding each call until :attr:`release` is set."""
+
+    def __init__(self) -> None:
+        self.inner = MockKeyManagement()
+        self.reached = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def generate_data_key(self, key_ref: KeyRef) -> Any:
+        self.reached.set()
+        await self.release.wait()
+
+        return await self.inner.generate_data_key(key_ref)
+
+    async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        self.reached.set()
+        await self.release.wait()
+
+        return await self.inner.unwrap_data_key(wrapped=wrapped, key_ref=key_ref)
 
 
 async def _raise_elsewhere(

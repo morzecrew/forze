@@ -1099,6 +1099,8 @@ class Keyring:
         self._admit("issue", self._aead.algorithm, chunked=False)
         self._refuse_over_budget(len(plaintext))
         dek = await self._sealing_key(tenant, size=len(plaintext))
+        # Asked again: the floor may have tightened while the key was out.
+        self._admit("issue", self._aead.algorithm, chunked=False)
         nonce, ciphertext = dek.cipher.seal(plaintext=plaintext, aad=aad)
 
         envelope = EncryptedEnvelope(
@@ -1135,6 +1137,8 @@ class Keyring:
         aead = self._suites.aead_for(envelope.alg, chunked=False)
         self._admit("read", envelope.alg, chunked=False)
         cipher = await self._unwrap(envelope, aead, tenant=tenant)
+        # Asked again: the floor may have tightened while the key was out.
+        self._admit("read", envelope.alg, chunked=False)
 
         return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
 
@@ -1162,6 +1166,9 @@ class Keyring:
 
         if cipher is None:
             raise _revoked()
+
+        # Asked again: the floor may have tightened while the key was out.
+        self._admit("read", envelope.alg, chunked=False)
 
         return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
 
