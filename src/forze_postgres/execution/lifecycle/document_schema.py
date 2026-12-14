@@ -1,5 +1,6 @@
 """Lifecycle wiring for Postgres document schema validation."""
 
+import inspect
 from collections.abc import Iterable, Sequence
 from typing import Final, NoReturn, final
 
@@ -190,11 +191,13 @@ def refuse_uncatalogued_application_routes(
     :raises CoreException: ``configuration``, code ``postgres_schema_spec_uncatalogued``.
     """
 
+    # Unwrapped, so a step a guard wraps (one replica validating) keeps its record.
+    hooks = (inspect.unwrap(step.startup) for step in plan.graph.steps.values())
     recorded = {
         route
-        for step in plan.graph.steps.values()
-        if isinstance(step.startup, PostgresDocumentSchemaValidationHook)
-        for route in step.startup.uncatalogued
+        for hook in hooks
+        if isinstance(hook, PostgresDocumentSchemaValidationHook)
+        for route in hook.uncatalogued
     }
 
     if routes := sorted(

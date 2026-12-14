@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import BaseModel
 
+from forze.application.contracts.dlock import DistributedLockSpec
 from forze.application.contracts.document import DocumentSpec
 from forze.application.contracts.execution import LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecRegistry, SpecSource
@@ -39,6 +40,7 @@ from forze_identity.authz.application.specs import (
 from forze_identity.authz.execution.deps.module import AuthzDepsModule
 from forze_kits.integrations.audit import AuditDepsModule
 from forze_kits.integrations.audit.record import AuditRecord, audit_record_spec
+from forze_kits.lifecycle import singleton_lifecycle_step
 from forze_postgres.execution.deps import PostgresDepsModule
 from forze_postgres.execution.deps.configs import (
     PostgresDocumentConfig,
@@ -611,6 +613,33 @@ class TestTheLifecycleModulesRegistryOmitsARoute:
         assert caught.value.summary.endswith(
             "Register their DocumentSpec in the registry PostgresLifecycleModule is given."
         )
+
+    @pytest.mark.parametrize("wiring", _WIRINGS)
+    def test_an_application_route_is_refused_when_the_schema_step_is_guarded(
+        self, wiring: str
+    ) -> None:
+        module = _deps()
+        lifecycle = PostgresLifecycleModule(
+            client=module.client,
+            dsn="postgresql://x",
+            documents=module,
+            specs=SpecRegistry().register(DocumentSpec(name="catalog", read=_Read)),
+        )
+
+        def guarded() -> tuple[LifecycleStep, ...]:
+            # One replica validates: the guard takes the step's startup over.
+            return tuple(
+                singleton_lifecycle_step(step, spec=DistributedLockSpec(name=step.id), owner="a")
+                if step.id == "postgres_document_schema_validate"
+                else step
+                for step in lifecycle()
+            )
+
+        with pytest.raises(CoreException) as caught:
+            _build(wiring, module, lifecycle_modules=guarded)
+
+        assert caught.value.code == "postgres_schema_spec_uncatalogued"
+        assert caught.value.details["routes"] == ["orders"]  # type: ignore[index]
 
     def test_a_registry_cataloguing_no_bound_route_still_records_them(self) -> None:
         deps = PostgresDepsModule(client=MagicMock(), rw_documents={"grants": _config("grants")})
