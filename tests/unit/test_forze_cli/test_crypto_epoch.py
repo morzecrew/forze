@@ -148,11 +148,13 @@ class TestGrant:
         _refused(_epoch("show"), 78, "core.crypto.policy_below_floor")
         sample.SETTINGS["epoch"] = 3
 
-        granted = _doc(
-            _epoch("grant", "--admit-epoch", "2", "--expires", "24h", "--reason", "restore")
-        )
+        result = _epoch("grant", "--admit-epoch", "2", "--expires", "24h", "--reason", "restore")
+        granted = _doc(result)
 
         assert [g["admit_epoch"] for g in granted["grants"]] == [2]
+        # Declaring the floor would refuse the epoch the grant admits before it is read.
+        assert "declare" not in granted
+        assert "security_floor=" not in result.stderr
         assert sample.AUDITED[-1].action == "crypto.security_floor.grant"
         assert sample.AUDITED[-1].actor_id == ops.OPERATOR
 

@@ -68,8 +68,10 @@ type _Action = Callable[[ExecutionContext, SecurityFloorState, bool], Awaitable[
 # ....................... #
 
 
-def _record(record: SecurityFloorRecord, state: SecurityFloorState) -> dict[str, Any]:
-    return {
+def _record(
+    record: SecurityFloorRecord, state: SecurityFloorState, *, declare: bool = True
+) -> dict[str, Any]:
+    document: dict[str, Any] = {
         "name": record.name,
         "epoch": record.epoch,
         "withdrawn": record.withdrawn,
@@ -78,8 +80,12 @@ def _record(record: SecurityFloorRecord, state: SecurityFloorState) -> dict[str,
         "raised_by": None if record.raised_by is None else str(record.raised_by),
         "reason": record.reason,
         "rev": record.rev,
-        "declare": max(state.declared, record.epoch),
     }
+
+    if declare:
+        document["declare"] = max(state.declared, record.epoch)
+
+    return document
 
 
 def _report(error: CoreException) -> NoReturn:
@@ -248,6 +254,7 @@ def grant_command(
             reason=reason,
         )
 
-        return _record(record, state)
+        # Declaring the floor would refuse the epoch the grant admits before it is read.
+        return _record(record, state, declare=False)
 
     _run(app, action)
