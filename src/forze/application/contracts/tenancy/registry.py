@@ -166,10 +166,15 @@ class TenantClientRegistry[C, R]:
         await self.__registry.evict(tenant_id)
 
     async def evict_all(self) -> None:
-        """Evict every tenant's client; one in use is disposed when its last use ends."""
+        """Evict every tenant's client; one in use is disposed when its last use ends.
+
+        A tenant whose client is still being built keeps its entry, so the client lands where
+        the tenant's next access, and the next eviction, find it.
+        """
 
         for tenant_id in self.__registry.cached_keys():
-            await self.evict(tenant_id)
+            if self.__registry.peek(tenant_id) is not None:
+                await self.evict(tenant_id)
 
     # ....................... #
 
