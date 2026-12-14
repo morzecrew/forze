@@ -57,7 +57,7 @@ for each.
 Print the statements into your first forze migration:
 
 ```console
-$ forze schema sql --deps app.wire:postgres > migrations/V1__forze_tables.sql
+$ forze schema sql --deps app.wire:postgres --specs app.wire:specs > migrations/V1__forze_tables.sql
 ```
 
 The file holds each table, then its indexes, each with a one-line comment saying why it
@@ -80,7 +80,7 @@ production posture refuses the boot until an `Exempt` accepts the route. See
 
     ```console
     $ export FORZE_SCHEMA_DSN='postgresql://forze_schema_reader:…@db/app'
-    $ forze schema diff --deps app.wire:postgres > migrations/V42__forze_upgrade.sql
+    $ forze schema diff --deps app.wire:postgres --specs app.wire:specs > migrations/V42__forze_upgrade.sql
     ```
 
     The DSN is read from `FORZE_SCHEMA_DSN` only. A flag would leave it in your shell
@@ -157,7 +157,7 @@ exits by what it found:
 | `11` | A refusal or warning needs a person, or a relation was skipped. |
 
 ```console
-$ forze schema diff --deps app.wire:postgres --check
+$ forze schema diff --deps app.wire:postgres --specs app.wire:specs --check
 ```
 
 A forze bump with no migration then fails the job with `10`. The other codes (`2`, `75`,
