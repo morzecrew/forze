@@ -851,6 +851,52 @@ class TestAnHttpClient:
         _refused(caught, "http_service:inner")
         assert service.received == b""
 
+    async def test_services_on_one_base_url_are_each_held_to_their_own_list(self, pki: Pki) -> None:
+        guard, _ = _two_lists(pki, inner="secp256r1mlkem768")
+        client = HttpClient()
+
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="good", pki=pki, groups="SecP384r1MLKEM1024:SecP256r1MLKEM768") as service,
+        ):
+            client.admit_service(service.url, target="http_service:ledger")
+            client.admit_service(service.url, target="http_service:inner")
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+
+            try:
+                # It runs on the first one's client, whose list the second does not permit.
+                with pytest.raises(CoreException) as caught:
+                    await client.request("GET", f"{service.url}/entries")
+
+            finally:
+                await client.close()
+
+        _refused(caught, "http_service:inner")
+        assert service.received == b""
+
+    async def test_a_service_refused_under_an_admitted_base_stays_refused(self, pki: Pki) -> None:
+        guard, _ = _two_lists(pki)
+        client = HttpClient()
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            await client.initialize(
+                peer.url, transport_guard=guard, transport_target="forze_http:a"
+            )
+
+            try:
+                # The peer offers none of the ledger's groups.
+                with pytest.raises(CoreException):
+                    client.admit_service(f"{peer.url}/v1", target="http_service:ledger")
+
+                with pytest.raises(CoreException) as caught:
+                    await client.request("GET", f"{peer.url}/v1/entries")
+
+            finally:
+                await client.close()
+
+        _refused(caught, "http_service:ledger")
+        assert peer.received == b""
+
     async def test_a_service_s_own_client_is_not_opened_under_a_changed_proxy_environment(
         self, pki: Pki, monkeypatch: pytest.MonkeyPatch
     ) -> None:

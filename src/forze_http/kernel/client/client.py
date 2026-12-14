@@ -358,8 +358,11 @@ class HttpClient(HttpClientPort):
     )
     """Each service held to a key-exchange group list of its own: its base URL, and the context
     and client its requests go through, since one context holds one list."""
-    __lane_contexts: dict[tuple[str, ...], ssl.SSLContext] = attrs.field(factory=dict, init=False)
-    """The context each such group list's services share, and with it their client."""
+    __held: dict[str, tuple[tuple[str, ...], ssl.SSLContext]] = attrs.field(
+        factory=dict, init=False
+    )
+    """Each service target the guard holds to another group list than the client's, with that
+    list and the context it is admitted and run on, which every target on the list shares."""
 
     # ....................... #
 
@@ -454,7 +457,7 @@ class HttpClient(HttpClientPort):
                 None if transport is not None else policy_verify(guard.policy_for(transport_target))
             )
             self.__verify = verify
-            self.__lane_contexts = {}
+            self.__held = {}
             lanes: list[tuple[str, ssl.SSLContext]] = []
 
             if base_url is not None:
@@ -548,7 +551,7 @@ class HttpClient(HttpClientPort):
             legs.insert(0, (self.__base_url, target))
 
         for url, leg_target in legs:
-            guard.admit(self.__leg(url, leg_target), context=self.__service_context(url))
+            guard.admit(self.__leg(url, leg_target), context=self.__service_context(leg_target))
 
         # What the open connections showed the old guard is reported to this one instead.
         if guard is not self.__guard:
@@ -587,22 +590,31 @@ class HttpClient(HttpClientPort):
         if self.__injected:
             return None
 
+        if target in self.__held:
+            return self.__held[target][1]
+
         guard = self.__built_with
         groups = guard.policy_for(target).kex_groups
 
         if groups is None or groups == guard.policy_for(self.__target).kex_groups:
             return None
 
-        context = self.__lane_contexts.get(groups) or policy_verify(guard.policy_for(target))
+        context = next(
+            (each for listed, each in self.__held.values() if listed == groups), None
+        ) or policy_verify(guard.policy_for(target))
 
         if context is not None:
-            self.__lane_contexts[groups] = context
+            self.__held[target] = (groups, context)
 
         return context
 
     def __open_lane(self, base_url: str, context: ssl.SSLContext) -> None:
         """Route the service through the client on *context*, opening it if none is: hooked as
         the open client is, but judging a destination on *context*."""
+
+        # A runtime entered again finds the service routed already.
+        if any(base == base_url and held is context for base, held, _ in self.__lanes):
+            return
 
         lane = next((each for _, held, each in self.__lanes if held is context), None)
 
@@ -619,13 +631,13 @@ class HttpClient(HttpClientPort):
 
         self.__lanes.append((base_url, context, lane))
 
-    def __service_context(self, base_url: str) -> ssl.SSLContext | None:
-        """The context the service at *base_url* was admitted on, where forze built it: its own
-        client's, else the open client's."""
+    def __service_context(self, target: str) -> ssl.SSLContext | None:
+        """The context a service under *target* is admitted on, where forze built it: its group
+        list's own, else the open client's."""
 
-        return next(
-            (context for base, context, _ in self.__lanes if base == base_url), self.__verify
-        )
+        held = self.__held.get(target)
+
+        return self.__verify if held is None else held[1]
 
     def __client_for(self, url: str, client: httpx.AsyncClient) -> httpx.AsyncClient:
         """The client a request to *url* goes through: its service's own, else *client*."""
@@ -687,11 +699,11 @@ class HttpClient(HttpClientPort):
         url = str(request.url)
         # The context this request's connection runs on: its service's own client's, else the one.
         context = self.__verify if lane is None else lane
-        # The contexts the services it falls under were admitted on: with no client of their
-        # own, every one was admitted on the open client's.
+        # The contexts the services it falls under are admitted on, admitted or refused: with
+        # none held to a list of its own, every one is the open client's.
         owners = (
-            [self.__service_context(base) for base, _ in self.__services if _is_under(url, base)]
-            if self.__lanes
+            [self.__service_context(name) for base, name in self.__services if _is_under(url, base)]
+            if self.__held
             else []
         )
 
@@ -739,11 +751,6 @@ class HttpClient(HttpClientPort):
             # The service is among the open legs it judges.
             self.__adopt(transport_guard, self.__target)
             self.__admitted.append(base_url)
-            return
-
-        # A runtime entered again finds the service's own client open.
-        if any(base == base_url for base, _, _ in self.__lanes):
-            self.__admit(base_url, target, self.__service_context(base_url))
             return
 
         held = self.__lane_context(target)
@@ -795,7 +802,7 @@ class HttpClient(HttpClientPort):
                 *(each.aclose() for each in clients), return_exceptions=True
             )
             self.__lanes = []
-            self.__lane_contexts = {}
+            self.__held = {}
             self.__verify = None
             self.__client = None
             self.__transport = None
