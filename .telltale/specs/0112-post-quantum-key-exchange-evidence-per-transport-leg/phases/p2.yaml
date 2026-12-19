@@ -502,3 +502,26 @@ entries:
     (c) keep the first declared service's client and document the order: no code, declaration order keeps deciding
   lean: |-
     (a) carry it on the first client, of those its services hold and the open client, whose list every one of those services permits; else the first declared service's, refused as now: removes the order dependence among compatible lists, about 15 lines in routing
+- n: 31
+  decision: 22
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-14T14:09:17Z"
+  attempt: 1
+  claim: |-
+    Owner's decision on p2#30: option (a); (b), the most specific base winning, and (c), keeping the first declared service's client and documenting the order, were passed over. A request under several declared services now goes through the first of those services' own clients, then the open client, whose group list every one of them permits (a service held to no list permits any); where none is, the first matching service's client carries it and the request is refused under each service as before. Each service is still judged on the context that carries the request, and no two requirements are merged into one context. A request under one service is routed as before: the search runs only once two declared base URLs overlap, and the routing cost with one matching service is unchanged (2.48 vs 2.40 us at 1 service, 14.64 vs 14.51 us at 10, median of 15 x 5000 calls). Existing tests whose outcome (a) leaves unchanged, nested and same-base services with no list in common, are kept as they were; ::test_a_request_under_two_services_runs_on_a_client_both_permit covers both declaration orders, on the inner service's own client and on the open client.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:1000
+  action: departed
+  proposal: |-
+    ASSUMED: A group list binds per transport. Each static HTTP service a strict requirement selects gets its own client and transport with that requirement's list; the rest keep the shared client, and two requirements are never merged into one context. A requirement on `"forze_http:"` sets the shared client's context, so every service still on it handshakes under that list (§5.6). A request under several services' base URLs goes through the first of those services' clients, then the shared client, whose list every one of them permits, whatever order they were declared in; where none is, it goes through the first one's and is refused, each service being judged on the context that carries the request.
+  options:
+  - |-
+    (a) the first client, of those the services hold and the open client, whose list every matching service permits; else the first declared service's, refused as now: chosen by the owner
+  - |-
+    (b) the most specific base wins, its service's client: passed over, an outer service narrower than the nested one is still refused
+  - |-
+    (c) keep the first declared service's client and document the order: passed over, declaration order keeps deciding
+  lean: |-
+    (a) the first client, of those the services hold and the open client, whose list every matching service permits; else the first declared service's, refused as now: chosen by the owner
