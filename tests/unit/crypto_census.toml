@@ -51,6 +51,18 @@ owner = "forze"
 note = "Lockout counter and event key for checks keyed on a principal."
 
 [[site]]
+path = "src/forze/application/contracts/crypto/floor.py"
+function = "floor_record_id"
+primitives = ["uuid.uuid5"]
+purpose = "identifier"
+algorithm = "UUIDv5 (SHA-1) of the floor record's name"
+strength = "n/a"
+protocol_fixed = true
+protocol = "RFC 9562 (UUIDv5)"
+owner = "forze"
+note = "One id per record name, the same in every process, so two first writes collide."
+
+[[site]]
 path = "src/forze/application/contracts/fleet/value_objects.py"
 function = "_weight"
 primitives = ["hashlib.blake2b"]

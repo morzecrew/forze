@@ -27,6 +27,7 @@ _BOUNDARIES: dict[str, str] = {
     "forze_socketio/routing.py": "SOCKETIO",
     "forze_mcp/dispatch.py": "MCP",
     "forze_cli/ops/call.py": "CLI",
+    "forze_cli/crypto_epoch.py": "CLI",
     "forze_kits/integrations/inbox/consumer.py": "INBOX",
     "forze_temporal/interceptors/codecs.py": "TEMPORAL",
     "forze_inngest/execution/registration.py": "INNGEST",

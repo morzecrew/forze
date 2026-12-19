@@ -33,6 +33,7 @@ import typer
 
 from forze._logging import ForzeLogger
 from forze._version import __version__
+from forze_cli.crypto_epoch import epoch_app
 from forze_cli.loader import loading
 from forze_cli.schema import (
     EXIT_CONFIG,
@@ -86,9 +87,11 @@ crypto_app = typer.Typer(
     no_args_is_help=True,
     help=(
         "What a composed application's crypto is: the suites, key backends, purposes and "
-        "evidence its deps registry reports, read from the composition alone."
+        "evidence its deps registry reports, read from the composition alone; and its "
+        "persisted security floor."
     ),
 )
+crypto_app.add_typer(epoch_app, name="epoch")
 
 # ....................... #
 

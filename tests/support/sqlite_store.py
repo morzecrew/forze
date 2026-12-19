@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
 import attrs
 
@@ -47,10 +48,11 @@ def sqlite_store(
     store: str = "state",
     master: Mapping[str, bytes] | None = MASTER,
     extra: Deps | None = None,
+    crypto: Mapping[str, Any] | None = None,
 ) -> SqliteStoreHarness:
     """A store under *directory* serving *documents*, *counters* and *tx* routes, plus *extra*
-    deps (a read cache, say). With *master* ``None`` the keys stay locked until the test
-    unlocks them."""
+    deps (a read cache, say), its keyring built with *crypto*'s further ``CryptoDepsModule``
+    options. With *master* ``None`` the keys stay locked until the test unlocks them."""
 
     client = SqliteClient(directory=directory)
     kms = LockableKeyManagement()
@@ -70,7 +72,9 @@ def sqlite_store(
         module_kwargs["counters"] = counter_routes
 
     ctx = context_from_deps(
-        CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+        CryptoDepsModule(
+            kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")), **(crypto or {})
+        )(),
         SqliteDepsModule(**module_kwargs)(),  # type: ignore[arg-type]
         *([extra] if extra is not None else []),
     )
