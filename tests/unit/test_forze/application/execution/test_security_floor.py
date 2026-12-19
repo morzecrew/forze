@@ -939,6 +939,48 @@ class TestTheGate:
 
         assert _code(caught) == "core.crypto.key_revoked"
 
+    @pytest.mark.parametrize("path", ["decrypt_stream", "open_chunked_stream"])
+    async def test_an_ended_issue_grant_does_not_revoke_the_first_chunked_read(
+        self, path: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = utcnow()
+        grant = RecoveryGrant(
+            readmit={"issue": [_GCM]},
+            expires_at=now + timedelta(hours=1),
+            granted_at=now,
+            granted_by=_OPERATOR,
+            reason="restore",
+        )
+        floor = SecurityFloorState(policy_epoch=3)
+        floor.apply(floor_record(3, withdrawn={"issue": [_GCM]}, grants=(grant,)), now=now)
+        ring = Keyring(
+            kms=MockKeyManagement(),
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            floor=floor,
+        )
+        pieces = [
+            p
+            async for p in ring.encrypt_stream(_chunks(b"a", b"b"), tenant=None, chunk_size=1)
+        ]
+        advance_floor_clock(monkeypatch, timedelta(hours=2))
+
+        if path == "decrypt_stream":
+            for _ in range(2):
+                chunks = [c async for c in ring.decrypt_stream(_chunks(*pieces))]
+
+                assert b"".join(chunks) == b"ab"
+
+        else:
+            header, frames = pieces[0], [parse_frame(p, 0)[0] for p in pieces[1:]]
+
+            for _ in range(2):
+                opener = await ring.open_chunked_stream(header)
+
+                assert b"".join(
+                    opener.open_frame(index, frame) for index, frame in enumerate(frames)
+                ) == b"ab"
+
 
 class _GatedKms:
     """The mock KMS, holding each call until :attr:`release` is set."""

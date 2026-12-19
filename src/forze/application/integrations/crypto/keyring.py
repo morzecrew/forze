@@ -837,12 +837,20 @@ class Keyring:
         """:meth:`_check_fence` before a stream's next chunk, on the event loop: a recovery
         grant that ended since the stream began is dropped first, revoking as a raise does."""
 
+        self._drop_expired()
+        self._check_fence(fence)
+
+    # ....................... #
+
+    def _drop_expired(self) -> None:
+        """:meth:`SecurityFloorState.drop_expired` when a floor is wired and can refuse, on
+        the event loop: a grant that already ended is dropped before a fence is captured or
+        checked, and its revoke, if any, is not mistaken for a revoke during the new work."""
+
         floor = self._floor
 
         if floor is not None and floor.restricting:
             floor.drop_expired()
-
-        self._check_fence(fence)
 
     # ....................... #
 
@@ -1282,6 +1290,7 @@ class Keyring:
         :meth:`revoke` runs raises ``core.crypto.key_revoked`` at its next chunk.
         """
 
+        self._drop_expired()
         fence = self._fence
         reader = ChunkedStreamReader(max_chunk_size=self.max_chunk_size)
         header: ChunkedHeader | None = None
@@ -1370,6 +1379,7 @@ class Keyring:
         it at its next frame once :meth:`revoke` runs.
         """
 
+        self._drop_expired()
         fence = self._fence
         header, header_len = unpack_chunked_header(header_bytes, max_chunk_size=self.max_chunk_size)
         aead = self._suites.aead_for(header.alg, chunked=True)

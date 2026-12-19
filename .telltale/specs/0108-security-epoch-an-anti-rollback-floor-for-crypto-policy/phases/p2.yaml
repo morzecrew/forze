@@ -404,3 +404,7 @@ entries:
     C: allow it while a written live grant re-admits the pair, carrying held live grants into the write; the record is unreadable once that grant expires
   lean: |-
     B: leave a held store-needed pair out of the write and enforce it in memory (owner's choice)
+- n: 29
+  at: "2026-12-19T22:39:19Z"
+  note: |-
+    Found in review of #1166 (discussion_r4914424318): both chunked read paths (`decrypt_stream` and `open_chunked_stream`) captured `fence = self._fence` before `_admit` processed an expired grant. With an issue-only readmit grant already expired, `_admit` admitted the read but the expiry revoke bumped the fence, so the first read failed with `core.crypto.key_revoked` after a successful KMS unwrap; a retry succeeded. Both paths now drop already-ended grants (shared `_drop_expired`) before capturing the initial fence; the later `_check_fence`/`_check_chunk` checks stay, and the fc4d57d batch-warm and frozen-snapshot behavior is unchanged. Row 7's expiry-at-next-operation and row 11's grant-end revoke hold as decided. tests/unit/test_forze/application/execution/test_security_floor.py:943 fails on fc4d57d70 with `core.crypto.key_revoked` on both cases and passes here.

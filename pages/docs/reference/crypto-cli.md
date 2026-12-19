@@ -185,7 +185,8 @@ key from its environment variable.
 record as JSON: `name`, `epoch`, `withdrawn` (`{operation: [suite, ...]}`), `grants`, `raised_at`,
 `raised_by` (a principal id, or `null`), `reason` and `rev`. `init` and `raise` add `declare`,
 the floor to set as `CryptoDepsModule(security_floor=...)`, which stderr repeats. `grant` leaves
-it out: declared, that floor would refuse the epoch the grant admits. Anything the app prints or
+it out: declared, that floor would refuse the epoch an `--admit-epoch` grant admits, while a
+`--readmit` grant admits no epoch to declare. Anything the app prints or
 logs while it loads and runs goes to stderr, so stdout carries the JSON document alone.
 
 ### Exit codes
