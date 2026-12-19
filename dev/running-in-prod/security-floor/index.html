@@ -2224,6 +2224,72 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#persist-the-floor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Persist the floor
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#raise-the-floor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Raise the floor
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#withdraw-a-suite" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Withdraw a suite
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recover-with-a-grant" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Recover with a grant
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-raise-does-to-a-running-process" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What a raise does to a running process
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-floor-does-not-cover" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What the floor does not cover
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -6918,6 +6984,72 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#persist-the-floor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Persist the floor
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#raise-the-floor" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Raise the floor
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#withdraw-a-suite" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Withdraw a suite
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recover-with-a-grant" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Recover with a grant
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-a-raise-does-to-a-running-process" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What a raise does to a running process
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-floor-does-not-cover" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        What the floor does not cover
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7063,7 +7195,158 @@ rollback also reverts that configuration, the declared floor does not protect yo
 <p>The epoch tracks the crypto policy, not the application version. Rolling back a bug fix that
 keeps the same policy epoch is not refused, by design. A release older than the first one to
 declare a floor never reads it, so it cannot be refused either.</p>
-<p>Every code the check raises is listed under <a href="../../reference/errors/#crypto-codes">Crypto codes</a>.</p>
+<h2 id="persist-the-floor">Persist the floor<a class="headerlink" href="#persist-the-floor" title="Permanent link">&para;</a></h2>
+<p>The declared floor lives in configuration, which a rollback of that configuration lowers with
+it. A second witness lives in the store: a <code>security_epoch</code> record that only rises. The process
+runs at the higher of the two, so lowering either one alone moves nothing. Turn it on with
+<code>floor_record=True</code>, and bind the record's spec on a route that is not tenant-aware:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">security_floor_contributions</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoDepsModule</span><span class="p">,</span> <span class="n">build_runtime</span>
+
+<span class="n">crypto</span> <span class="o">=</span> <span class="n">CryptoDepsModule</span><span class="p">(</span>
+    <span class="n">kms</span><span class="o">=</span><span class="n">kms</span><span class="p">,</span>
+    <span class="n">directory</span><span class="o">=</span><span class="n">directory</span><span class="p">,</span>
+    <span class="n">required_crypto</span><span class="o">=</span><span class="n">policy</span><span class="p">,</span>
+    <span class="n">security_floor</span><span class="o">=</span><span class="n">settings</span><span class="o">.</span><span class="n">security_floor</span><span class="p">,</span>
+    <span class="n">floor_record</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">runtime</span> <span class="o">=</span> <span class="n">build_runtime</span><span class="p">(</span>
+    <span class="p">[</span><span class="n">postgres</span><span class="p">,</span> <span class="n">crypto</span><span class="p">],</span>
+    <span class="n">specs</span><span class="o">=</span><span class="n">registry</span><span class="o">.</span><span class="n">merge</span><span class="p">(</span><span class="n">security_floor_contributions</span><span class="p">()),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p><code>security_floor_contributions()</code> catalogues the spec as the framework's, so <code>forze schema sql
+--specs</code> prints its table and the startup table check covers it. Bind it under the name
+<code>security_floor</code> on an <code>rw_documents</code> route, as you bind any other framework document.</p>
+<p>Unlike forze's identity and audit specs, no deps module names this one, so the floor step reads it
+only from <code>build_runtime(specs=...)</code> and does not run without it there. Catalogued there, it counts
+as framework-owned, so a <code>PostgresLifecycleModule(documents=, specs=)</code> registry may leave it out.
+Left out of both, the boot refuses the floor route with <code>postgres_schema_spec_uncatalogued</code>.</p>
+<p>A startup step then reads the record, after every client the lifecycle starts:</p>
+<ul>
+<li><strong>No record, no declared floor.</strong> The process boots and logs that the persisted floor is
+  <code>uninitialized</code>. <code>forze crypto epoch show</code> reports the same.</li>
+<li><strong>No record under a declared floor above <code>0</code>.</strong> Refused: <code>configuration</code>
+  (<code>core.crypto.floor_record_missing</code>). Deleting the record does not lower the floor.</li>
+<li><strong>A policy below the record.</strong> Refused: <code>configuration</code> (<code>core.crypto.policy_below_floor</code>),
+  unless a live recovery grant admits that epoch.</li>
+<li><strong>A tenant-aware route.</strong> Refused: <code>configuration</code> (<code>tenant_global_required</code>). The floor is
+  deployment-wide, and a startup step runs with no tenant bound.</li>
+</ul>
+<p>With <code>floor_record=True</code> and no catalogued spec, nothing reads the record. The production
+posture reports that as a finding on the target <code>security_floor</code>; an <code>Exempt</code> naming it accepts
+the missing step. An <code>Exempt</code> never lifts <code>policy_below_floor</code> or <code>floor_record_missing</code>.</p>
+<h2 id="raise-the-floor">Raise the floor<a class="headerlink" href="#raise-the-floor" title="Permanent link">&para;</a></h2>
+<p>Initialize the record once, then raise it as each tightened release reaches every process. Each
+command runs through an <code>OpsApp</code> whose runtime is <code>SERVERLESS</code>-profiled, so its startup reads the
+floor as any process of the deployment does:</p>
+<div class="highlight"><pre><span></span><code>forze<span class="w"> </span>crypto<span class="w"> </span>epoch<span class="w"> </span>init<span class="w">  </span>--app<span class="w"> </span>myapp.ops:app<span class="w"> </span>--reason<span class="w"> </span><span class="s2">"first floor"</span>
+forze<span class="w"> </span>crypto<span class="w"> </span>epoch<span class="w"> </span>raise<span class="w"> </span>--app<span class="w"> </span>myapp.ops:app<span class="w"> </span>--to<span class="w"> </span><span class="m">4</span><span class="w"> </span>--reason<span class="w"> </span><span class="s2">"policy 4 everywhere"</span>
+forze<span class="w"> </span>crypto<span class="w"> </span>epoch<span class="w"> </span>show<span class="w">  </span>--app<span class="w"> </span>myapp.ops:app
+</code></pre></div>
+<p><code>init</code> writes the record at the declared floor, which must be <code>0</code>: above <code>0</code>, startup refuses a
+missing record before <code>init</code> can write one. A deployment that already declares a floor runs
+<code>init</code> and its first <code>raise --to</code> from an <code>OpsApp</code> declaring <code>0</code>, then turns <code>floor_record</code> on
+for its processes. <code>raise --to</code> refuses a target at or below the current floor
+(<code>core.crypto.floor_regression</code>) and one above the running policy's epoch
+(<code>core.crypto.floor_ahead_of_policy</code>): a floor above the policy would refuse the process that
+wrote it. When an audit sink is bound, the raise is audited
+(<code>crypto.security_floor.raise</code>) before it is written. Each command prints the record as JSON,
+and names the value to set as <code>security_floor</code> on stderr. Set it, so the declared witness keeps
+up with the persisted one.</p>
+<p>Every write is checked against the record's revision. Of two operators who raise at once,
+exactly one wins, and the other's command fails with <code>revision_mismatch</code>: read the floor again
+and decide.</p>
+<h2 id="withdraw-a-suite">Withdraw a suite<a class="headerlink" href="#withdraw-a-suite" title="Permanent link">&para;</a></h2>
+<p>A withdrawal takes one suite out of one operation, without waiting for a release:</p>
+<div class="highlight"><pre><span></span><code>forze<span class="w"> </span>crypto<span class="w"> </span>epoch<span class="w"> </span>raise<span class="w"> </span>--app<span class="w"> </span>myapp.ops:app<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--withdraw<span class="w"> </span>issue:fzev1/aes-256-gcm<span class="w"> </span>--withdraw<span class="w"> </span>issue:fzec1/aes-256-gcm<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--reason<span class="w"> </span><span class="s2">"rotate to ChaCha20-Poly1305"</span>
+</code></pre></div>
+<p><code>--withdraw</code> takes <code>OPERATION:SUITE</code>, the operation one of <code>issue</code>, <code>read</code>, <code>verify</code> or
+<code>recovery</code>, and the suite catalogued. With no <code>--to</code>, the epoch stays where it is. The keyring and
+the deterministic cipher ask the floor before each operation: sealing under a suite withdrawn
+from <code>issue</code>, or opening under one withdrawn from <code>read</code>, fails closed with <code>validation</code>
+(<code>core.crypto.policy_denied</code>). A withdrawal from <code>issue</code> alone leaves stored values readable. A
+withdrawal is never removed: a later write that drops it is ignored by every process that has
+seen it.</p>
+<p>A withdrawal the record's own store needs is refused. A SQLite store seals each row, and its own
+key, with the keyring: the record there is written under the keyring's sealing suite, and read
+under the suites its row and the store's key were sealed under. Withdrawn, that suite would leave
+the record unreadable or unwritable, so no grant could undo it, and <code>raise</code> refuses it with
+<code>precondition</code> (<code>core.crypto.floor_store_dependency</code>). Rotate the keyring onto another suite
+first; the next raise seals the record under it. The store's key stays sealed under the suite
+the store was created with, so <code>read</code> of that suite stays refused there. A store that does not
+seal the record, such as Postgres or Mongo, refuses nothing.</p>
+<h2 id="recover-with-a-grant">Recover with a grant<a class="headerlink" href="#recover-with-a-grant" title="Permanent link">&para;</a></h2>
+<p>A grant is the one way to run below the floor: an exception beside it that expires, never a
+lower floor. It admits one lower policy epoch, or re-admits withdrawn pairs:</p>
+<div class="highlight"><pre><span></span><code>forze<span class="w"> </span>crypto<span class="w"> </span>epoch<span class="w"> </span>grant<span class="w"> </span>--app<span class="w"> </span>myapp.ops:app<span class="w"> </span>--admit-epoch<span class="w"> </span><span class="m">3</span><span class="w"> </span>--expires<span class="w"> </span>24h<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--reason<span class="w"> </span><span class="s2">"restore while the fix ships"</span>
+forze<span class="w"> </span>crypto<span class="w"> </span>epoch<span class="w"> </span>grant<span class="w"> </span>--app<span class="w"> </span>myapp.ops:app<span class="w"> </span>--readmit<span class="w"> </span>read:fzev1/aes-256-gcm<span class="w"> </span>--expires<span class="w"> </span>2h<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--reason<span class="w"> </span><span class="s2">"drain the old values"</span>
+</code></pre></div>
+<p>A grant needs:</p>
+<ul>
+<li><strong>A verified identity.</strong> The <code>OpsApp</code> authenticates with <code>ApiKeyIdentity</code>. A <code>StaticIdentity</code>
+  is refused.</li>
+<li><strong>A bound audit sink.</strong> The entry (<code>crypto.security_floor.grant</code>) is written first. If it
+  fails, so does the grant.</li>
+<li><strong>An expiry within <code>max_grant</code>.</strong> 72 hours by default; set <code>CryptoDepsModule(max_grant=...)</code>.</li>
+</ul>
+<p>Each refusal is <code>authorization</code> (<code>core.crypto.floor_grant_refused</code>), exit <code>5</code>. A grant never
+admits an epoch below the declared floor, which <code>CryptoDepsModule</code> checks before any record is
+read. A grant written with a future <code>granted_at</code> or a span over <code>max_grant</code> is ignored, however
+it reached the store.</p>
+<p>A running process enforces each grant's expiry at its next crypto operation, with no I/O. Past
+it, the process is below the floor again: every operation refuses with
+<code>core.crypto.policy_below_floor</code>, and a readiness check on the floor reports it not ready. The
+keyring is revoked as on a raise, so in-flight streams stop at their next frame, and a realtime
+connection admitted before the grant ended is closed at its next check, as after a raise (below).</p>
+<h2 id="what-a-raise-does-to-a-running-process">What a raise does to a running process<a class="headerlink" href="#what-a-raise-does-to-a-running-process" title="Permanent link">&para;</a></h2>
+<p>Without refresh, a process holds the floor it read at startup until it restarts. Turn refresh on
+to have it read the record again:</p>
+<div class="highlight"><pre><span></span><code><span class="n">crypto</span> <span class="o">=</span> <span class="n">CryptoDepsModule</span><span class="p">(</span><span class="o">...</span><span class="p">,</span> <span class="n">floor_record</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">floor_refresh</span><span class="o">=</span><span class="n">timedelta</span><span class="p">(</span><span class="n">seconds</span><span class="o">=</span><span class="mi">60</span><span class="p">))</span>
+</code></pre></div>
+<p>The refresh loop needs a long-running runtime: a <code>SERVERLESS</code> one refuses it. On each read:</p>
+<ul>
+<li><strong>The floor only rises.</strong> A lower epoch, a missing record or a shorter withdrawal list is
+  ignored and logged once, so a store restored from an old backup does not lower a running
+  process's floor. The next <code>raise</code> or <code>grant</code> that process runs writes the floor it holds, the
+  higher epoch and every withdrawal it has seen, back to the store, and judges <code>--to</code> against it.
+  A withdrawal the record's own store needs is left out of that write and stays enforced by the
+  process alone.</li>
+<li><strong>Every raise and every new withdrawal revokes the keyring.</strong> No cached data key is used again,
+  and in-flight streams stop at their next frame. Each one also moves the floor's revision.</li>
+<li><strong>Realtime connections are verified again.</strong> A WebSocket connection admitted under an earlier
+  revision is closed with <code>1012</code> and the reason <code>security floor changed - reauthenticate</code>
+  within 30 seconds, and the client reconnects. Socket.IO ends it at the next sweep of
+  <code>realtime_identity_expiry_lifecycle_step</code>. Without that step bound, a Socket.IO connection
+  lasts until its credential expires.</li>
+<li><strong>A policy left below the floor refuses every operation.</strong> The process does not exit, since
+  that would kill in-flight requests. Report it not ready, and the orchestrator replaces it:</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">SecurityFloorDepKey</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_fastapi.routes</span><span class="w"> </span><span class="kn">import</span> <span class="n">attach_readiness_route</span>
+
+<span class="n">attach_readiness_route</span><span class="p">(</span><span class="n">router</span><span class="p">,</span> <span class="n">runtime</span><span class="p">,</span> <span class="n">probes</span><span class="o">=</span><span class="p">{</span><span class="s2">"security_floor"</span><span class="p">:</span> <span class="n">SecurityFloorDepKey</span><span class="p">})</span>
+</code></pre></div>
+<h2 id="what-the-floor-does-not-cover">What the floor does not cover<a class="headerlink" href="#what-the-floor-does-not-cover" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Transport clients.</strong> A withdrawal does not rebuild an outbound client. TLS settings come
+  from the transport policy, and a client keeps them until it is rebuilt.</li>
+<li><strong>Token verification caches.</strong> A raise does not empty them. A token stays valid until it
+  expires or its own revocation.</li>
+<li><strong>A store writer.</strong> The record is not signed. Whoever can write the store can raise the floor,
+  withdraw a suite or write a grant; the declared floor is the witness the store cannot lower.</li>
+</ul>
+<p>Library code that needs its own monotonic value, such as a keyset's epoch or a migration's floor,
+uses <code>raise_named_floor</code> and <code>read_named_floor</code> with <code>keyset_floor_name</code> or
+<code>migration_floor_name</code>. Those records sit in the same table. They refuse a lower write, and
+never revoke a keyring or close a connection.</p>
+<p>Every code the floor raises is listed under <a href="../../reference/errors/#crypto-codes">Crypto codes</a>,
+and every command under <a href="../../reference/crypto-cli/#forze-crypto-epoch">Crypto CLI</a>.</p>
 
 
 

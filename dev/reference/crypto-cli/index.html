@@ -6748,6 +6748,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#forze-crypto-epoch" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        forze crypto epoch
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="forze crypto epoch">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#exit-codes_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Exit codes
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7029,6 +7057,34 @@
       </span>
     </span>
   </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#forze-crypto-epoch" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        forze crypto epoch
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="forze crypto epoch">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#exit-codes_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Exit codes
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -7362,6 +7418,89 @@ position in the file, and never echoes a key or a value.</p>
 <p>A <code>--deps</code> or <code>--specs</code> target that fails to import, build or freeze, or exits while it does,
 is reported by its error's type alone, since its message, exit status or traceback can echo a
 secret from the configuration.</p>
+<h2 id="forze-crypto-epoch">forze crypto epoch<a class="headerlink" href="#forze-crypto-epoch" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code>forze crypto epoch show  --app MODULE:ATTR
+forze crypto epoch init  --app MODULE:ATTR --reason TEXT
+forze crypto epoch raise --app MODULE:ATTR [--to EPOCH] [--withdraw OPERATION:SUITE]... --reason TEXT
+forze crypto epoch grant --app MODULE:ATTR (--admit-epoch EPOCH | --readmit OPERATION:SUITE...) --expires DURATION --reason TEXT
+</code></pre></div>
+<p>The background is <a href="../../running-in-prod/security-floor/">Security floor</a>. <code>--app</code> names an
+<code>OpsApp</code>, as <code>forze ops</code> does (default: <code>$FORZE_OPS_APP</code>). Its runtime must be
+<code>SERVERLESS</code>-profiled, and its composition must set <code>CryptoDepsModule(floor_record=True)</code> and
+catalogue <code>security_floor_contributions()</code>. Each command starts that runtime, whose startup reads
+the floor, and runs as the app's identity, with no tenant bound. An <code>ApiKeyIdentity</code> reads its
+key from its environment variable.</p>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>show</code></td>
+<td>Prints the floor the process holds once startup read it: <code>status</code> (<code>uninitialized</code> or <code>persisted</code>), <code>floor</code>, <code>declared</code>, <code>persisted</code>, <code>policy_epoch</code>, <code>withdrawn</code>, the live <code>grants</code>, <code>max_grant_seconds</code> and <code>refresh_seconds</code></td>
+</tr>
+<tr>
+<td><code>init</code></td>
+<td>Writes the <code>security_epoch</code> record at the declared floor</td>
+</tr>
+<tr>
+<td><code>raise</code></td>
+<td>Raises the epoch to <code>--to</code>, adds each <code>--withdraw</code> pair, or both; prunes expired grants</td>
+</tr>
+<tr>
+<td><code>grant</code></td>
+<td>Adds a grant admitting one lower epoch, or re-admitting withdrawn pairs, until <code>--expires</code> from now: a number and <code>s</code>, <code>m</code>, <code>h</code> or <code>d</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>--reason</code> is 1 to 200 characters, stored with the write. <code>init</code>, <code>raise</code> and <code>grant</code> print the
+record as JSON: <code>name</code>, <code>epoch</code>, <code>withdrawn</code> (<code>{operation: [suite, ...]}</code>), <code>grants</code>, <code>raised_at</code>,
+<code>raised_by</code> (a principal id, or <code>null</code>), <code>reason</code> and <code>rev</code>. <code>init</code> and <code>raise</code> add <code>declare</code>,
+the floor to set as <code>CryptoDepsModule(security_floor=...)</code>, which stderr repeats. <code>grant</code> leaves
+it out: declared, that floor would refuse the epoch an <code>--admit-epoch</code> grant admits, while a
+<code>--readmit</code> grant admits no epoch to declare. Anything the app prints or
+logs while it loads and runs goes to stderr, so stdout carries the JSON document alone.</p>
+<h3 id="exit-codes_1">Exit codes<a class="headerlink" href="#exit-codes_1" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0</code></td>
+<td>Done</td>
+</tr>
+<tr>
+<td><code>1</code></td>
+<td>Internal error</td>
+</tr>
+<tr>
+<td><code>2</code></td>
+<td>Usage error, such as a malformed <code>--expires</code></td>
+</tr>
+<tr>
+<td><code>4</code></td>
+<td>Refused: <code>floor_regression</code>, <code>floor_ahead_of_policy</code>, <code>floor_store_dependency</code>, <code>floor_record_exists</code>, <code>floor_input_invalid</code>, or <code>revision_mismatch</code> when another write won</td>
+</tr>
+<tr>
+<td><code>5</code></td>
+<td><code>floor_grant_refused</code>: an unverified identity, no audit sink, or an expiry over <code>max_grant</code>; or no API key</td>
+</tr>
+<tr>
+<td><code>78</code></td>
+<td>Configuration: the app does not load or its runtime is not <code>SERVERLESS</code>, its startup refuses (<code>policy_below_floor</code>, <code>floor_record_missing</code>, <code>tenant_global_required</code>), <code>raise</code> or <code>grant</code> finds no record (<code>floor_record_missing</code>), or its composition reads no persisted floor (<code>cli_no_security_floor</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>An error prints one line on stderr: forze's own summary and its code, or for any other error its
+kind and code in place of the summary, since a message could echo a value from the configuration.
+An exception that is not forze's prints <code>Internal error:</code> and its type name.</p>
 
 
 

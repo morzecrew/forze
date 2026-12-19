@@ -12270,6 +12270,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><code>CryptoDepsModule(security_floor=N)</code> refuses a rollback to an older crypto policy.</strong> Building the module raises <code>configuration</code> (<code>core.crypto.policy_below_floor</code>) when <code>required_crypto</code>'s <code>epoch</code> is below the floor, no policy counting as <code>0</code>, in every environment; no <code>Exempt</code> lifts it. Set the floor from configuration a rollback does not revert. The default <code>0</code> refuses nothing.</p>
 </li>
 <li>
+<p><strong>A persisted security floor a rollback cannot lower.</strong> <code>CryptoDepsModule(floor_record=True)</code> refuses a policy below the <code>security_epoch</code> record at startup; catalogue <code>security_floor_contributions()</code> and create its table with <code>forze schema sql --specs</code>. <code>SecurityFloorDepKey</code> is a readiness probe.</p>
+</li>
+<li>
+<p><strong><code>forze crypto epoch show|init|raise|grant</code>.</strong> Raise the floor, withdraw <code>OPERATION:SUITE</code> pairs (the keyring and deterministic cipher then fail closed with <code>core.crypto.policy_denied</code>), and write audited recovery grants that expire within <code>max_grant</code> (72 h).</p>
+</li>
+<li>
+<p><strong><code>CryptoDepsModule(floor_refresh=...)</code> re-reads the floor.</strong> A raise or withdrawal revokes the keyring and closes WebSocket connections with <code>1012</code>; the Socket.IO expiry sweep disconnects them. <code>raise_named_floor</code> and <code>read_named_floor</code> keep <code>keyset:</code> and <code>migration:</code> records.</p>
+</li>
+<li>
 <p><strong><code>MlDsaSigner</code> signs machine clients' access tokens with ML-DSA</strong> (implements FIPS 204) in RFC 9964's JOSE form, from an <code>MlDsaSigningKey</code> and a required <code>kid</code>. <code>jwks_document</code> publishes its <code>AKP</code> key beside classical ones, lists a key given twice once, and refuses two different keys under one <code>kid</code> (<strong>behaviour change</strong>). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.</p>
 </li>
 <li>

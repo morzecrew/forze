@@ -7383,8 +7383,13 @@ bound routes is a finding (see the rules below). Passing one to <code>build_runt
 turns on inventory reconciliation, which refuses every other bound route the inventory leaves
 out, such as a counter or an idempotency route. To check the tables without adopting the
 inventory, give the registry to <code>PostgresLifecycleModule</code> only. It must catalogue your own
-document routes; the framework-owned ones it may leave out. The module opens the pool too, so
-it replaces a <code>postgres_lifecycle_step</code> of your own:</p>
+document routes; the framework-owned ones it may leave out. With
+<code>CryptoDepsModule(floor_record=True)</code>, this setup alone does not run the floor: no deps module
+names its spec, so the floor step reads it only from <code>build_runtime(specs=...)</code>. Catalogue
+<code>security_floor_contributions()</code> there, and this registry may leave it out like the other
+framework specs. Left out of both, the boot refuses the floor route with
+<code>postgres_schema_spec_uncatalogued</code>. The module opens the pool too, so it replaces a
+<code>postgres_lifecycle_step</code> of your own:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.inventory</span><span class="w"> </span><span class="kn">import</span> <span class="n">SpecRegistry</span>
 
 <span class="n">PostgresLifecycleModule</span><span class="p">(</span>

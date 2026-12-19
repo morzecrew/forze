@@ -7126,8 +7126,9 @@ A relation given as a tenant-scoped resolver is skipped, with a warning on stder
 for each <code>rw_documents</code> route whose spec the registry catalogues as the framework's: the
 identity specs (<code>forze_identity.spec_contributions()</code>), audit
 (<code>audit_spec_contributions</code>), progress jobs (<code>progress_spec_contributions</code>), the realtime
-mailbox and cursors (<code>realtime_document_contributions</code>) and stored files
-(<code>StoredFileKitSpec.document_contributions()</code>). Forze ships those specs' models, so the
+mailbox and cursors (<code>realtime_document_contributions</code>), stored files
+(<code>StoredFileKitSpec.document_contributions()</code>) and the security floor
+(<code>security_floor_contributions()</code>). Forze ships those specs' models, so the
 table is derived from the spec and the route's config, the copy startup validation reads.
 A spec a kit derived from yours is catalogued <code>KIT</code>, and its table stays yours. A read-only
 route is the writer's table and is not printed. Without <code>--specs</code>, only the store tables

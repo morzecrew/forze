@@ -7398,7 +7398,7 @@ primitives:</p>
 <tr>
 <td><code>core.crypto.policy_denied</code></td>
 <td><code>validation</code>; <code>configuration</code> at wiring</td>
-<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite; <code>ensure_evidence()</code> in enforce mode, when the component's current evidence fails a requirement; as <code>configuration</code>, freezing deps whose policy's <code>suites</code> do not permit a suite a component uses, such as an access-token signer's</td>
+<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite; <code>ensure_evidence()</code> in enforce mode, when the component's current evidence fails a requirement; the keyring or the deterministic cipher, sealing or opening under a suite the security floor withdrew from that operation; as <code>configuration</code>, freezing deps whose policy's <code>suites</code> do not permit a suite a component uses, such as an access-token signer's</td>
 </tr>
 <tr>
 <td><code>core.crypto.key_purpose_mismatch</code></td>
@@ -7413,12 +7413,47 @@ primitives:</p>
 <tr>
 <td><code>core.crypto.policy_declaration</code></td>
 <td><code>configuration</code></td>
-<td>building a <code>CryptoRequirement</code>, <code>CryptoPolicy</code> or <code>CryptoEvidence</code> that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive <code>legacy_allowed_until</code>, <code>observed_at</code> or <code>expires_at</code>, an unknown mode or limitation), calling <code>assess()</code> with a naive <code>now</code>, freezing deps that register something other than a <code>CryptoPolicy</code> under <code>CryptoPolicyDepKey</code>, or a <code>CryptoDepsModule(security_floor=...)</code> that is not an <code>int</code> of at least <code>0</code></td>
+<td>building a <code>CryptoRequirement</code>, <code>CryptoPolicy</code> or <code>CryptoEvidence</code> that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive <code>legacy_allowed_until</code>, <code>observed_at</code> or <code>expires_at</code>, an unknown mode or limitation), calling <code>assess()</code> with a naive <code>now</code>, freezing deps that register something other than a <code>CryptoPolicy</code> under <code>CryptoPolicyDepKey</code>, a <code>CryptoDepsModule(security_floor=...)</code> that is not an <code>int</code> of at least <code>0</code>, or a <code>max_grant</code> or <code>floor_refresh</code> that is not positive, or a <code>floor_refresh</code> without <code>floor_record</code></td>
 </tr>
 <tr>
 <td><code>core.crypto.policy_below_floor</code></td>
 <td><code>configuration</code></td>
-<td>building a <code>CryptoDepsModule</code> whose <code>required_crypto</code> epoch is below its <code>security_floor</code>, a missing policy counting as epoch <code>0</code>; no <code>Exempt</code> lifts it (<a href="../../running-in-prod/security-floor/">Security floor</a>)</td>
+<td>building a <code>CryptoDepsModule</code> whose <code>required_crypto</code> epoch is below its <code>security_floor</code>, a missing policy counting as epoch <code>0</code>; with <code>floor_record=True</code>, a startup whose policy is below the persisted floor and no live grant admits it, and then every seal and open by the keyring or the deterministic cipher in a process left below the floor by a raise or an expired grant; no <code>Exempt</code> lifts it (<a href="../../running-in-prod/security-floor/">Security floor</a>)</td>
+</tr>
+<tr>
+<td><code>core.crypto.floor_record_missing</code></td>
+<td><code>configuration</code></td>
+<td>a startup with a declared <code>security_floor</code> above <code>0</code> and no <code>security_epoch</code> record, or <code>forze crypto epoch raise</code> or <code>grant</code> with no record</td>
+</tr>
+<tr>
+<td><code>core.crypto.floor_record_exists</code></td>
+<td><code>conflict</code></td>
+<td><code>forze crypto epoch init</code> when the record exists</td>
+</tr>
+<tr>
+<td><code>core.crypto.floor_regression</code></td>
+<td><code>precondition</code></td>
+<td>a raise to an epoch at or below the floor, or a named floor written at or below its record</td>
+</tr>
+<tr>
+<td><code>core.crypto.floor_ahead_of_policy</code></td>
+<td><code>precondition</code></td>
+<td>a raise above the running policy's epoch</td>
+</tr>
+<tr>
+<td><code>core.crypto.floor_store_dependency</code></td>
+<td><code>precondition</code></td>
+<td>a withdrawal of a suite the floor record's own store reads or writes it through: on SQLite, the keyring's sealing suite for <code>issue</code>, and for <code>read</code> the suites the record and the store's key are sealed under (<a href="../../running-in-prod/security-floor/#withdraw-a-suite">Security floor</a>)</td>
+</tr>
+<tr>
+<td><code>core.crypto.floor_grant_refused</code></td>
+<td><code>authorization</code></td>
+<td>a recovery grant from an unverified identity, with no audit sink bound, over <code>max_grant</code>, or whose audit entry failed</td>
+</tr>
+<tr>
+<td><code>core.crypto.floor_input_invalid</code></td>
+<td><code>validation</code></td>
+<td>a malformed suite pair, reason, epoch or record name; a raise naming nothing; a grant naming both or neither of an epoch and pairs, or re-admitting a pair not withdrawn</td>
 </tr>
 <tr>
 <td><code>core.crypto.native_unsupported</code></td>
