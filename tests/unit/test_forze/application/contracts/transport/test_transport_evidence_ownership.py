@@ -28,8 +28,11 @@ from forze.application.contracts.transport import (
 from forze.application.contracts.transport import evidence as evidence_module
 from forze.application.contracts.transport.kex import KexObservation
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, bind_time_source, utcnow
 from forze_http.kernel.client.client import HttpClient
+from forze_kafka.kernel.client import KafkaClient, KafkaConfig
+from forze_kafka.kernel.client import client as kafka_module
 from forze_meilisearch.kernel.client import MeilisearchClient
 from forze_meilisearch.kernel.client import client as meili_module
 from forze_neo4j.kernel.client import Neo4jClient
@@ -237,6 +240,54 @@ class TestRenewal:
 
 
 class TestRelease:
+    async def test_kafka_keeps_the_old_guard_after_a_refused_reinit_and_close_releases_its_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _Resource:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            async def start(self) -> None:
+                pass
+
+            async def stop(self) -> None:
+                pass
+
+            async def close(self) -> None:
+                pass
+
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", _Resource)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _Resource)
+        allow = TransportGuard(evidence=evidence)
+        refusing = TransportGuard(
+            policy=TransportPolicy(enforce=True, min_tls=TlsFloor.TLS1_3),
+            production=True,
+            evidence=evidence,
+        )
+        client = KafkaClient()
+        config = KafkaConfig(security_protocol="SSL")
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=allow,
+            transport_target=TARGET,
+        )
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                "broker.example:9093",
+                config=config,
+                transport_guard=refusing,
+                transport_target=TARGET,
+            )
+
+        assert caught.value.code == "core.transport.refused"
+        await client.close()
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        assert _admitted(evidence) == []
+
     async def test_closing_one_of_two_clients_on_the_same_target_keeps_the_other(
         self, sdk: MagicMock
     ) -> None:

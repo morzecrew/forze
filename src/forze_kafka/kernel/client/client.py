@@ -70,7 +70,10 @@ class KafkaClient(KafkaClientPort):
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg judged again, under the latest guard, before each consumer connects."""
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
-    """The latest guard :meth:`initialize` brought, which judges each consumer's leg."""
+    """The guard holding the open client's admitted leg."""
+    __consumer_guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The latest guard brought, which judges each consumer's leg even when it refused the
+    open leg."""
 
     # ....................... #
     # Lifecycle
@@ -109,7 +112,8 @@ class KafkaClient(KafkaClientPort):
             )
             guard.admit(leg, owner=id(self))
             self.__opened = self.__leg = leg
-            self.__guard, self.__ca_file = guard, guard.policy.ca_file
+            self.__guard = self.__consumer_guard = guard
+            self.__ca_file = guard.policy.ca_file
             opened = True
 
             try:
@@ -167,13 +171,15 @@ class KafkaClient(KafkaClientPort):
                 target=transport_target,
                 accepts_context=self.__opened.accepts_context and anchored,
             )
-            # Bound before it judges: a guard that refuses the open leg refuses each consumer too.
             previous = self.__guard
-            self.__leg, self.__guard = leg, transport_guard
+            self.__leg = leg
+            self.__consumer_guard = transport_guard
             transport_guard.admit(leg, owner=id(self))
 
             if transport_guard is not previous:
                 previous.forget(id(self))
+
+            self.__guard = transport_guard
 
     # ....................... #
 
@@ -181,7 +187,7 @@ class KafkaClient(KafkaClientPort):
         """Judge the client's leg before a consumer connects on it, as its producer's was."""
 
         if self.__leg is not None:
-            self.__guard.admit(self.__leg, owner=id(self))
+            self.__consumer_guard.admit(self.__leg, owner=id(self))
 
     # ....................... #
 
@@ -216,6 +222,10 @@ class KafkaClient(KafkaClientPort):
             self.__admin = None
 
         self.__guard.forget(id(self))
+
+        if self.__consumer_guard is not self.__guard:
+            self.__consumer_guard.forget(id(self))
+
         logger.trace("Kafka client closed")
 
     # ....................... #
