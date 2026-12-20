@@ -37,6 +37,7 @@ from forze.application.contracts.transport import (
     policy as policy_module,
 )
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from forze.base.exceptions import CoreException
 from forze.base.primitives import utcnow
 
 
@@ -106,6 +107,7 @@ def _strict_guard(suite: str = "x25519mlkem768") -> TransportGuard:
 
 def _fake_kex(monkeypatch: Any) -> None:
     monkeypatch.setattr(guard_module, "kex_capable", lambda: True)
+    monkeypatch.setattr(evidence_module, "kex_capable", lambda: True)
     monkeypatch.setattr(policy_module, "openssl_groups", lambda suites: ":".join(suites))
 
     def hold(context: ssl.SSLContext, suites: Any) -> None:
@@ -117,6 +119,15 @@ def _fake_kex(monkeypatch: Any) -> None:
     monkeypatch.setattr(
         evidence_module,
         "_probe_within",
+        lambda *args, **kwargs: evidence_module.KexObservation(
+            verification="passed",
+            observed_at=utcnow(),
+            negotiated="x25519mlkem768",
+        ),
+    )
+    monkeypatch.setattr(
+        evidence_module,
+        "probe_handshake",
         lambda *args, **kwargs: evidence_module.KexObservation(
             verification="passed",
             observed_at=utcnow(),
@@ -307,6 +318,48 @@ def test_re_admit_legs_covers_missing_contexts_and_unheld_strict_source() -> Non
         routed._re_admit_legs((leg,), unheld, "t:target", ("owner",), (None,))
 
     assert getattr(caught.value, "code", None) == "core.internal"
+
+
+def _report_guard() -> TransportGuard:
+    requirement = CryptoRequirement(
+        id="transport.kex",
+        purpose=CryptoPurpose.TRANSPORT,
+        permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+    )
+
+    return TransportGuard(
+        policy=TransportPolicy(enforce=False),
+        production=True,
+        evidence=TransportEvidence(
+            ledger=InMemoryCryptoEvidenceLedger(),
+            policy=CryptoPolicy(name="app/1", requirements=(requirement,), mode="report"),
+        ),
+    )
+
+
+async def test_a_report_mode_probe_context_is_not_transferred_to_an_enforcing_guard(
+    monkeypatch: Any,
+) -> None:
+    _fake_kex(monkeypatch)
+    tenant = [uuid4()]
+    routed = _StrictRouted(
+        secrets=MagicMock(),
+        secret_ref_for_tenant={},
+        tenant_provider=lambda: tenant[0],
+        transport_target=f"t:{uuid4().hex[:6]}",
+    )
+    await routed.startup(transport_guard=_report_guard())
+
+    build = asyncio.create_task(routed._get_client())
+    await routed.building.wait()
+    await routed.adopt_transport(transport_guard=_strict_guard())
+    routed.proceed.set()
+
+    with pytest.raises(CoreException) as caught:
+        await build
+
+    assert caught.value.code == "core.transport.refused"
+    assert routed._peek_client(tenant[0]) is None
 
 
 async def test_an_unconfirmed_leg_closes_through_a_failing_dispose(monkeypatch: Any) -> None:

@@ -410,8 +410,9 @@ class RoutedTenantClientBase(Generic[C]):
         source: tuple[int, UUID, object],
         legs: tuple[TransportLeg, ...],
     ) -> tuple[Any, ...]:
-        """The driver contexts *guard* recorded for *source*'s built legs, where it records
-        evidence, so a replacing guard probes on the client's actual connections."""
+        """The driver contexts *guard* recorded for *source*'s built legs, where a source
+        confirms *enforced* — its context is the one the driver connected on — so a replacing
+        guard probes on the client's actual connections, never a background probe's context."""
 
         evidence = guard.evidence
         targets = getattr(evidence, "_targets", None) if evidence is not None else None
@@ -424,7 +425,9 @@ class RoutedTenantClientBase(Generic[C]):
 
             if isinstance(sources, dict):
                 held = sources.get((source, "leg", (leg.host or "", leg.port)))
-                context = getattr(held, "context", None) if held is not None else None
+
+                if held is not None and getattr(held, "enforced", False):
+                    context = getattr(held, "context", None)
 
             contexts.append(context)
 
