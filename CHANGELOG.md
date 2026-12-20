@@ -250,6 +250,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A replacement transport policy with a different `ca_file` refuses re-admission of a tenant client still being built,** raising `core.transport.refused` and disposing it; cached tenant clients are evicted, so the next access builds and admits under the new policy.
 
+- **A tenant client that finishes building while the transport guard or target is replaced is published only under the guard in force.** A client re-admitted under the new guard stays cached when the replacement's eviction sweep runs; one confirmed under a superseded guard is rebuilt instead.
+
 ## [0.28.0] - 2026-12-05
 
 ### Deprecated
