@@ -444,45 +444,65 @@ async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
         yield
         return
 
-    if ctx.tx_ctx.depth() > 0:
-        manager = ctx.transaction(route)
+    manager = ctx.transaction(route)
 
-        if not (
-            isinstance(manager, TransactionallyEnlistable) and manager.is_transactionally_enlisted()
-        ):
-            raise exc.configuration(
-                f"Audit route {str(route)!r} is not enlisted in the active transaction: its "
-                "rows would commit on another connection than the transaction, so they could "
-                "outlive a rollback of the floor write. Wire the audit route to the active "
-                "transaction's client/route.",
-                code="core.tx.not_enlisted",
-            )
+    if ctx.tx_ctx.depth() > 0 and not (
+        isinstance(manager, TransactionallyEnlistable) and manager.is_transactionally_enlisted()
+    ):
+        raise exc.configuration(
+            f"Audit route {str(route)!r} is not enlisted in the active transaction: its "
+            "rows would commit on another connection than the transaction, so they could "
+            "outlive a rollback of the floor write. Wire the audit route to the active "
+            "transaction's client/route.",
+            code="core.tx.not_enlisted",
+        )
 
+    route_client = _client_of(manager)
     audit_port = ctx.deps.resolve_simple(ctx, AuditDepKey)
 
     async with ctx.tx_ctx.scope(route):
-        _assert_audit_enlisted(audit_port, route)
-        _assert_floor_enlisted(ctx)
+        _assert_audit_enlisted(audit_port, route, route_client)
+        _assert_floor_enlisted(ctx, route_client)
         yield
 
 
-def _assert_audit_enlisted(audit_port: object, route: StrKey) -> None:
+def _client_of(resource: object) -> object | None:
+    target = backend_of(resource)
+
+    for name in ("write_gw", "read_gw"):
+        gateway = getattr(target, name, None)
+
+        if gateway is not None:
+            client = getattr(gateway, "client", None)
+
+            if client is not None:
+                return client
+
+    client = getattr(target, "client", None)
+
+    if client is not None:
+        return client
+
+    return getattr(target, "file", None)
+
+
+def _enlisted(resource: object, route_client: object | None) -> bool:
+    target = backend_of(resource)
+
+    if isinstance(target, TransactionallyEnlistable):
+        return target.is_transactionally_enlisted()
+
+    client = _client_of(target)
+
+    return client is not None and client is route_client
+
+
+def _assert_audit_enlisted(audit_port: object, route: StrKey, route_client: object | None) -> None:
     backend = backend_of(audit_port)
     command = getattr(backend, "command", None)
-    target: object
+    target = backend if command is None else command
 
-    if command is None:
-        # A custom TxScopedAuditPort may not expose a collection command port; trust its own
-        # record() unless it reports enlistment itself.
-        if not isinstance(backend, TransactionallyEnlistable):
-            return
-
-        target = backend
-
-    else:
-        target = backend_of(command)
-
-    if isinstance(target, TransactionallyEnlistable) and target.is_transactionally_enlisted():
+    if _enlisted(target, route_client):
         return
 
     raise exc.configuration(
@@ -493,12 +513,10 @@ def _assert_audit_enlisted(audit_port: object, route: StrKey) -> None:
     )
 
 
-def _assert_floor_enlisted(ctx: "ExecutionContext") -> None:
+def _assert_floor_enlisted(ctx: "ExecutionContext", route_client: object | None) -> None:
     # The floor write and its ALLOWED row stand or fall together; a floor store on another
     # client would commit on its own beside the audit transaction. Fail closed instead.
-    store = backend_of(ctx.doc.command(security_floor_spec()))
-
-    if isinstance(store, TransactionallyEnlistable) and store.is_transactionally_enlisted():
+    if _enlisted(ctx.doc.command(security_floor_spec()), route_client):
         return
 
     raise exc.configuration(
