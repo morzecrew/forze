@@ -203,3 +203,187 @@ async def test_an_adoption_eviction_keeps_a_client_confirmed_under_the_new_guard
     assert resumed.closed is False
     assert routed._peek_client(building_tenant) is resumed
     assert routed._sources[id(resumed)][0] is replacement
+
+
+# ....................... #
+
+
+class _YieldingLock:
+    """Delegates to the registry lock, yielding once after acquisition on demand.
+
+    Models an acquisition that suspends behind waiters between a create's return and the
+    cache insertion, so a guard replacement can land in that window.
+    """
+
+    def __init__(self, real: asyncio.Lock, yield_once: list[bool]) -> None:
+        self._real = real
+        self._yield_once = yield_once
+
+    async def __aenter__(self) -> "_YieldingLock":
+        await self._real.acquire()
+
+        if self._yield_once[0]:
+            self._yield_once[0] = False
+            await asyncio.sleep(0)
+
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        self._real.release()
+
+
+async def test_a_publishable_value_is_rechecked_inside_the_insert_lock() -> None:
+    from forze.base.primitives import SimpleLruRegistry
+
+    token = ["old"]
+    tokens: dict[str, str] = {}
+    first_created = asyncio.Event()
+    yield_once = [False]
+    disposed: list[str] = []
+    calls = 0
+
+    async def create(key: str) -> str:
+        nonlocal calls
+        calls += 1
+        value = f"v-{calls}"
+        tokens[value] = token[0]
+
+        if calls == 1:
+            yield_once[0] = True
+            first_created.set()
+
+        return value
+
+    async def dispose(value: str) -> None:
+        disposed.append(value)
+
+    reg: SimpleLruRegistry[str, str] = SimpleLruRegistry(
+        max_entries=4,
+        create=create,
+        dispose=dispose,
+        publishable=lambda value: tokens[value] == token[0],
+    )
+    reg._lock = _YieldingLock(reg._lock, yield_once)  # type: ignore[assignment]
+
+    async def replace_guard() -> None:
+        await first_created.wait()
+        token[0] = "new"
+
+    flipper = asyncio.create_task(replace_guard())
+
+    result = await reg.get_or_create("x")
+
+    await flipper
+    assert result == "v-2"
+    assert disposed == ["v-1"]
+    assert reg.peek("x") == "v-2"
+
+
+async def test_a_guarded_publishable_value_is_rechecked_inside_the_insert_lock() -> None:
+    from forze.base.primitives import GuardedLruRegistry
+
+    token = ["old"]
+    tokens: dict[str, str] = {}
+    first_created = asyncio.Event()
+    yield_once = [False]
+    disposed: list[str] = []
+    calls = 0
+
+    async def create(key: str) -> str:
+        nonlocal calls
+        calls += 1
+        value = f"v-{calls}"
+        tokens[value] = token[0]
+
+        if calls == 1:
+            yield_once[0] = True
+            first_created.set()
+
+        return value
+
+    async def dispose(value: str) -> None:
+        disposed.append(value)
+
+    reg: GuardedLruRegistry[str, str] = GuardedLruRegistry(
+        max_entries=4,
+        create=create,
+        dispose=dispose,
+        publishable=lambda value: tokens[value] == token[0],
+    )
+    reg._registry_lock = _YieldingLock(reg._registry_lock, yield_once)  # type: ignore[assignment]
+
+    async def replace_guard() -> None:
+        await first_created.wait()
+        token[0] = "new"
+
+    flipper = asyncio.create_task(replace_guard())
+
+    async with reg.use("x") as result:
+        pass
+
+    await flipper
+    assert result == "v-2"
+    assert disposed == ["v-1"]
+    assert reg.peek("x") == "v-2"
+
+
+async def test_an_older_eviction_sweep_keeps_a_client_confirmed_under_a_newer_token() -> None:
+    from forze.application.contracts.tenancy import TenantClientRegistry
+
+    token = [1]
+    tokens: dict[int, int] = {}
+    first, second = uuid4(), uuid4()
+    dispose_gate = asyncio.Event()
+    build_gate = asyncio.Event()
+    disposed: list[Any] = []
+
+    class _C:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+    async def create(tenant_id: UUID) -> object:
+        client = _C("a" if tenant_id == first else "b")
+
+        if tenant_id == second:
+            await build_gate.wait()
+
+        tokens[id(client)] = token[0]
+
+        return client
+
+    async def dispose(client: Any) -> None:
+        disposed.append(client)
+
+        if client.tag == "a":
+            await dispose_gate.wait()
+
+    registry: TenantClientRegistry[object, str] = TenantClientRegistry(
+        max_entries=4,
+        create=create,
+        dispose=dispose,
+        current_token=lambda: token[0],
+        token_of=lambda client: tokens.get(id(client)),
+    )
+    await registry.startup()
+    registry.set_fingerprint(first, "fp-a")
+    first_client = await registry.get(first)
+    assert tokens[id(first_client)] == 1
+
+    # Replacement A advances the generation and starts a sweep that pauses closing first.
+    token[0] = 2
+    registry.set_fingerprint(second, "fp-b")
+    second_build = asyncio.create_task(registry.get(second))
+    await asyncio.sleep(0)
+    sweep = asyncio.create_task(registry.evict_all())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    # Replacement B advances again and the second tenant finishes building under token 3.
+    token[0] = 3
+    build_gate.set()
+    second_client = await second_build
+    dispose_gate.set()
+    await sweep
+
+    assert second_client not in disposed
+    assert registry.peek(second) is second_client

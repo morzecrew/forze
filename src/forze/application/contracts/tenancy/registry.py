@@ -189,22 +189,18 @@ class TenantClientRegistry[C, R]:
         that started this eviction.
         """
 
-        current = (
-            self.current_token()
-            if self.current_token is not None and self.token_of is not None
-            else None
-        )
-
         for tenant_id in self.__registry.cached_keys():
             value = self.__registry.peek(tenant_id)
 
             if value is None:
                 continue
 
+            # Read the token per tenant: an overlapping sweep may have advanced it since
+            # this one started, and a client confirmed under that newer token stays.
             if (
-                current is not None
+                self.current_token is not None
                 and self.token_of is not None
-                and self.token_of(value) == current
+                and self.token_of(value) == self.current_token()
             ):
                 continue
 
