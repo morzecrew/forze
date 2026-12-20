@@ -163,6 +163,9 @@ def _probe_within(
     )
 
     while True:
+        if monotonic() >= deadline:
+            return _unsettled()
+
         with _IN_FLIGHT_LOCK:
             running = _IN_FLIGHT.get(origin)
 

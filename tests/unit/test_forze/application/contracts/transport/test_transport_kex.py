@@ -1137,3 +1137,65 @@ class TestTheProbeBound:
         seen = _probe_within("localhost", 1, ssl.create_default_context(), 1, enforced=True)
 
         assert (seen.verification, seen.limitations) == ("not_run", {"not_verified"})
+
+    def test_an_in_flight_probe_that_ends_at_the_deadline_starts_no_new_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        host = f"deadline-{uuid4().hex}.invalid"
+        first_started = threading.Event()
+        second_started = threading.Event()
+        release_first = threading.Event()
+        release_second = threading.Event()
+        calls: list[int] = []
+
+        def probing(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+
+            if len(calls) == 1:
+                first_started.set()
+                release_first.wait(5)
+
+            else:
+                second_started.set()
+                release_second.wait(5)
+
+            return evidence_module._unsettled()
+
+        monkeypatch.setattr(evidence_module, "probe_handshake", probing)
+        context = ssl.create_default_context()
+
+        try:
+            # A first admission leaves its probe in flight past its own bound.
+            seen = _probe_within(host, 1, context, 0.05, enforced=True)
+            assert seen.verification == "not_run"
+            assert first_started.wait(1)
+
+            clock = [0.0]
+            monkeypatch.setattr(evidence_module, "monotonic", lambda: clock[0])
+
+            # Waiting on the probe consumes the caller's whole bound, and the probe finishes
+            # at that instant: no time is left to start another.
+            def end_first_at_deadline() -> None:
+                clock[0] = 5.0
+                release_first.set()
+
+            timer = threading.Timer(0.02, end_first_at_deadline)
+            timer.start()
+
+            try:
+                seen = _probe_within(host, 1, context, 5.0, enforced=True)
+
+            finally:
+                timer.cancel()
+
+            assert seen.verification == "not_run"
+            assert not second_started.wait(0.2)
+
+        finally:
+            release_first.set()
+            release_second.set()
+            limit = time.monotonic() + 2
+            origin = (host, 1)
+
+            while origin in evidence_module._IN_FLIGHT and time.monotonic() < limit:
+                time.sleep(0.01)
