@@ -525,3 +525,29 @@ entries:
     (c) keep the first declared service's client and document the order: passed over, declaration order keeps deciding
   lean: |-
     (a) the first client, of those the services hold and the open client, whose list every matching service permits; else the first declared service's, refused as now: chosen by the owner
+- n: 32
+  decision: 36
+  grade: ASSUMED
+  kind: resolved
+  at: "2026-12-20T00:15:39Z"
+  attempt: 1
+  claim: |-
+    Row 36 held: a strict admission waits at most probe_timeout; once waiting on an in-flight probe has spent the caller's bound, no new probe is started and no discarded probe is left holding the origin's probe slot.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex.py:1141
+  action: decided
+- n: 33
+  decision: 22
+  grade: ASSUMED
+  kind: resolved
+  at: "2026-12-20T00:15:39Z"
+  attempt: 1
+  claim: |-
+    Row 22 held: a service introduced with a new guard on an already-open HttpClient gets its lane context from the incoming guard's list for its target, still compared with the groups the open client was built on, so two requirements never merge into one context.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:805
+  action: decided
+- n: 34
+  at: "2026-12-20T00:15:39Z"
+  note: |-
+    Second convergence round, CodeAnt finding rebutted: the saved target record for a tenant-pooled multi-bootstrap leg does fold no _unsettled() placeholders for later origins, because RoutedKafkaClient admits only its first bootstrap leg before the tenant client is built (RoutedTenantClientBase.transport_legs calls transport_leg, which returns the first server's leg), while later origins tried during the build enter with observation None (TransportEvidence._strict), which _refold skips; p2#27 and p2#28 also require a server that completed no handshake to leave no fact. Tested with a down first server, a passing second and an untried third: only the first (no observation) and second (passed) sources exist and the record reads passed.
