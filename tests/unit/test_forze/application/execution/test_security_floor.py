@@ -45,7 +45,11 @@ from forze.application.contracts.document import (
     DocumentQueryDepKey,
 )
 from forze.application.contracts.execution import LifecycleStep
-from forze.application.contracts.transaction import TransactionManagerDepKey
+from forze.application.contracts.transaction import (
+    IsolationLevel,
+    TransactionManagerDepKey,
+    TxCapabilities,
+)
 from forze.application.execution import (
     POSTURE_REFUSED,
     CryptoDepsModule,
@@ -124,6 +128,34 @@ class _NoEnlistmentReport:
             raise AttributeError(name)
 
         return getattr(self._inner, name)
+
+
+class _NoSavepointTxManager:
+    """A transaction manager reporting no savepoints, with nested scopes sharing the root."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    @property
+    def scope_key(self) -> Any:
+        return self._inner.scope_key
+
+    def capabilities(self) -> TxCapabilities:
+        return TxCapabilities(isolation=frozenset(IsolationLevel))
+
+    def is_transactionally_enlisted(self) -> bool:
+        return self._inner.is_transactionally_enlisted()
+
+    @asynccontextmanager
+    async def transaction(
+        self, *, read_only: bool = False, isolation: Any = None
+    ) -> AsyncIterator[None]:
+        if self._inner.file.in_transaction():
+            yield
+            return
+
+        async with self._inner.transaction(read_only=read_only, isolation=isolation):
+            yield
 
 
 @pytest.fixture
@@ -993,6 +1025,70 @@ class TestInitAndRaise:
 
         finally:
             await store.close()
+
+    async def test_a_nested_floor_write_on_a_no_savepoint_backend_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = SqliteClient(directory=tmp_path)
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        documents = ConfigurableSqliteDocument(client=client, store="state")
+        tx_factory = ConfigurableSqliteTx(client=client, store="state")
+
+        def no_savepoints(ctx: ExecutionContext) -> Any:
+            return _NoSavepointTxManager(tx_factory(ctx))
+
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            routed_constant(
+                frozenset({"security_floor", "audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, documents),
+                    (DocumentCommandDepKey, documents),
+                ],
+            ),
+            routed_constant(
+                frozenset({"main"}),
+                bindings=[(TransactionManagerDepKey, no_savepoints)],
+            ),
+            AuditDepsModule(tx_route="main")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                stale = await read_floor_record(ctx, "security_epoch")
+                assert stale is not None
+                await raise_security_floor(ctx, floor, to=3, reason="winner")
+
+                async def _stale(ctx: ExecutionContext) -> Any:
+                    return stale
+
+                monkeypatch.setattr(floor_exec, "_require_record", _stale)
+                caught: BaseException | None = None
+
+                async with ctx.tx_ctx.scope("main"):
+                    try:
+                        await raise_security_floor(ctx, floor, to=4, reason="loser")
+                    except BaseException as error:
+                        caught = error
+
+                monkeypatch.undo()
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ], f"caught {caught!r}; rows={rows}"
+            assert isinstance(caught, CoreException), (
+                f"a nested floor write without savepoints must be refused; got {caught!r}"
+            )
+            assert "savepoint" in caught.summary
+
+        finally:
+            await client.close()
 
 
 class TestAcrossCompositions:

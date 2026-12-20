@@ -232,7 +232,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **A security floor raise or recovery grant is refused unless the floor store and audit collection confirm they share the transaction.** Incompatible or unreportable wiring raises `configuration` (`core.tx.not_enlisted`) before either write, and a caught lost revision race rolls back its `ALLOWED` row.
+- **Security floor raise and grant require a transaction that can isolate their `ALLOWED` audit row.** Incompatible wiring raises `configuration` (`core.tx.not_enlisted`); nested writes without savepoints raise `precondition` (`tx_nested_rollback_unsupported`) before either write.
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
 

@@ -44,7 +44,7 @@ from forze.application.contracts.deps import backend_of, implements
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.tenancy import require_tenant_global
-from forze.application.contracts.transaction import TransactionallyEnlistable
+from forze.application.contracts.transaction import IsolationAware, TransactionallyEnlistable
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import StrKey, utcnow
 
@@ -458,6 +458,15 @@ async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
                 "outlive a rollback of the floor write. Wire the audit route to the active "
                 "transaction's client/route.",
                 code="core.tx.not_enlisted",
+            )
+
+        if not (isinstance(backend, IsolationAware) and backend.capabilities().savepoints):
+            raise exc.precondition(
+                f"The security floor write cannot run inside a nested transaction on audit route "
+                f"{str(route)!r}: the backend reports no savepoints, so a failed floor write "
+                "cannot roll back its ALLOWED audit row independently. Run the raise or grant "
+                "outside an open transaction.",
+                code="tx_nested_rollback_unsupported",
             )
 
     route_client = _client_of(manager)
