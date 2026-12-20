@@ -458,21 +458,55 @@ async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
                 code="core.tx.not_enlisted",
             )
 
-        _assert_floor_enlisted(ctx)
-        yield
-        return
+    audit_port = ctx.deps.resolve_simple(ctx, AuditDepKey)
 
     async with ctx.tx_ctx.scope(route):
+        _assert_audit_enlisted(audit_port, route)
         _assert_floor_enlisted(ctx)
         yield
+
+
+def _assert_audit_enlisted(audit_port: object, route: StrKey) -> None:
+    backend = backend_of(audit_port)
+    command = getattr(backend, "command", None)
+    target: object
+
+    if command is None:
+        # A custom TxScopedAuditPort may not expose a collection command port; trust its own
+        # record() unless it reports enlistment itself.
+        if not isinstance(backend, TransactionallyEnlistable):
+            return
+
+        target = backend
+
+    else:
+        target = backend_of(command)
+
+    if isinstance(target, TransactionallyEnlistable) and target.is_transactionally_enlisted():
+        return
+
+    raise exc.configuration(
+        f"Audit route {str(route)!r} is not enlisted in the active transaction: its ALLOWED row "
+        "would commit on another connection than the floor write, so it could outlive a "
+        "rollback of the floor write. Wire the audit route to the transaction's client/route.",
+        code="core.tx.not_enlisted",
+    )
 
 
 def _assert_floor_enlisted(ctx: "ExecutionContext") -> None:
     # The floor write and its ALLOWED row stand or fall together; a floor store on another
     # client would commit on its own beside the audit transaction. Fail closed instead.
-    ctx.tx_ctx.assert_enlisted(
-        ctx.doc.command(security_floor_spec()),
-        what=f"Security floor route {SECURITY_FLOOR_SPEC_NAME!r}",
+    store = backend_of(ctx.doc.command(security_floor_spec()))
+
+    if isinstance(store, TransactionallyEnlistable) and store.is_transactionally_enlisted():
+        return
+
+    raise exc.configuration(
+        f"Security floor route {SECURITY_FLOOR_SPEC_NAME!r} is not enlisted in the active "
+        "transaction: its write would commit on another connection than the audit row, "
+        "breaking their atomic commit. Wire the floor route and the audit route to the same "
+        "client/route.",
+        code="core.tx.not_enlisted",
     )
 
 
@@ -517,16 +551,26 @@ async def _write(
         "reason": reason,
     }
 
+    written: SecurityFloorRecord | None
+
     if record is None:
         written = await port.create(
             SecurityFloorCreate(name=name, **fields), id=floor_record_id(name)
         )
 
     else:
+        payload = SecurityFloorUpdate(**fields)
         # merge=False: a stale rev is refused, never merged, so two writers cannot interleave.
-        written = await port.update(
-            record.id, record.rev, SecurityFloorUpdate(**fields), merge=False
-        )
+        gateway = getattr(backend_of(port), "write_gw", None)
+
+        if ctx.tx_ctx.depth() > 1 and gateway is not None:
+            # DocumentCommandMixin.update runs its write in an asyncio.gather child task,
+            # which SQLite's savepoint refuses once this task owns one. In a nested savepoint
+            # write through the adapter's gateway in this task instead.
+            await gateway.update(record.id, payload, rev=record.rev, merge=False)
+            written = await read_floor_record(ctx, name)
+        else:
+            written = await port.update(record.id, record.rev, payload, merge=False)
 
     if written is None:  # pragma: no cover - return_new defaults to True
         raise exc.internal("The floor write returned no record")
