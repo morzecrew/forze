@@ -148,6 +148,16 @@ async def _resolver(connect: WsConnect) -> WsConnection | None:
             expires_at=utcnow() + timedelta(milliseconds=300),
         )
 
+    if token == "expiring-later":
+        from datetime import timedelta
+
+        from forze.base.primitives import utcnow
+
+        return WsConnection(
+            authn=AuthnIdentity(principal_id=_PRINCIPAL),
+            expires_at=utcnow() + timedelta(seconds=1),
+        )
+
     device = auth.get("device_id") or connect.websocket.query_params.get("device_id")
 
     return WsConnection(
@@ -223,6 +233,82 @@ async def _seed(mailbox: InMemoryRealtimeMailbox, count: int = 3) -> list[str]:
         )
 
     return ids
+
+
+# ----------------------- #
+
+
+class _CloseLockGate:
+    """Holds the first send-lock acquisition after :meth:`arm` until released, so a
+    test can script a reauth landing and acking while a close waits for the send path."""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.armed = False
+        self.gated = False
+        self.guard_acquired = False
+        self.entered = threading.Event()
+        self.guard_released = threading.Event()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.release: asyncio.Event | None = None
+
+    def arm(self) -> None:
+        self.armed = True
+
+    def release_guard(self) -> None:
+        loop, release = self.loop, self.release
+
+        assert loop is not None and release is not None
+
+        loop.call_soon_threadsafe(release.set)
+
+
+class _GatedLock:
+    def __init__(self, inner: asyncio.Lock, gate: _CloseLockGate) -> None:
+        self._inner = inner
+        self._gate = gate
+
+    async def acquire(self) -> bool:
+        if self._gate.armed and not self._gate.gated:
+            self._gate.gated = True
+            self._gate.loop = asyncio.get_running_loop()
+            self._gate.release = asyncio.Event()
+            self._gate.entered.set()
+            await self._gate.release.wait()
+            await self._inner.acquire()
+            self._gate.guard_acquired = True
+
+            return True
+
+        return await self._inner.acquire()
+
+    def release(self) -> None:
+        self._inner.release()
+
+        if self._gate.guard_acquired:
+            self._gate.guard_released.set()
+
+    async def __aenter__(self) -> "_GatedLock":
+        await self.acquire()
+
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.release()
+
+
+class _AsyncioProxy:
+    """``ws_module.asyncio`` with ``Lock`` wrapped by the test gate; everything else real."""
+
+    def __init__(self, gate: _CloseLockGate) -> None:
+        self._gate = gate
+
+    def Lock(self) -> Any:
+        return _GatedLock(asyncio.Lock(), self._gate)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
 
 
 # ----------------------- #
@@ -1135,6 +1221,37 @@ class TestCredentialExpiry:
         assert caught.value.code == 1008
         assert calls["n"] >= 3  # the second-chance recheck actually ran
 
+    def test_reauth_acknowledged_during_an_in_flight_expiry_close_keeps_the_socket_open(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A reauth that lands and is acknowledged while the expiry close waits for the
+        send path swaps in a fresh credential; the close must re-check the identity once
+        it has the send path and leave the connection open."""
+
+        from forze_fastapi.realtime import ws as ws_module
+
+        gate = _CloseLockGate()
+        monkeypatch.setattr(ws_module, "asyncio", _AsyncioProxy(gate))
+        monkeypatch.setattr(ws_module, "_EXPIRY_CHECK_CEILING_SECONDS", 0.05)
+
+        client, _ = _build()
+
+        with client.websocket_connect("/realtime/ws?token=expiring-later") as ws:
+            gate.arm()
+            assert gate.entered.wait(timeout=5.0), "the expiry close never reached the send path"
+
+            ws.send_json({"type": "realtime.reauth", "cid": "r", "auth": {"token": "fresh"}})
+            ack = ws.receive_json()
+            assert ack == {"type": "ack", "cid": "r", "data": {"ok": True}}
+
+            gate.release_guard()
+            assert gate.guard_released.wait(timeout=5.0), "the close never released the send path"
+
+            ws.send_text(json.dumps({"type": "nope"}))
+            frame = ws.receive_json()
+
+        assert frame["type"] == "error"
+
     def test_unexpiring_credential_stays_connected(self) -> None:
         client, _ = _build()
 
@@ -1485,3 +1602,33 @@ class TestSecurityFloorChange:
             ws.send_json({"type": "realtime.reauth", "cid": "r", "auth": {"token": "fresh"}})
 
             assert ws.receive_json()["data"] == {"ok": True}
+
+    def test_reauth_acknowledged_during_an_in_flight_floor_close_keeps_the_socket_open(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The floor-change close shares the credential-expiry close's post-send-path
+        re-check: a reauth that re-verifies under the new floor while the 1012 close waits
+        keeps the connection open."""
+
+        from forze_fastapi.realtime import ws as ws_module
+
+        gate = _CloseLockGate()
+        monkeypatch.setattr(ws_module, "asyncio", _AsyncioProxy(gate))
+        client, floor = self._build(monkeypatch)
+
+        with client.websocket_connect("/realtime/ws") as ws:
+            gate.arm()
+            assert floor.observe(floor_record(4), now=utcnow())
+            assert gate.entered.wait(timeout=5.0), "the floor close never reached the send path"
+
+            ws.send_json({"type": "realtime.reauth", "cid": "r", "auth": {"token": "fresh"}})
+            ack = ws.receive_json()
+            assert ack == {"type": "ack", "cid": "r", "data": {"ok": True}}
+
+            gate.release_guard()
+            assert gate.guard_released.wait(timeout=5.0), "the close never released the send path"
+
+            ws.send_text(json.dumps({"type": "nope"}))
+            frame = ws.receive_json()
+
+        assert frame["type"] == "error"
