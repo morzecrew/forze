@@ -44,6 +44,7 @@ from forze.application.contracts.deps import backend_of, implements
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.tenancy import require_tenant_global
+from forze.application.contracts.transaction import TransactionallyEnlistable
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import StrKey, utcnow
 
@@ -435,26 +436,48 @@ async def _audit(
 @asynccontextmanager
 async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
     """Open the audit port's transaction route when it names one, so the audit row and the floor
-    write commit or roll back together. Refuses when the floor write would commit on another
-    connection than that transaction."""
+    write commit or roll back together. Refuses when the audit row or the floor write would
+    commit on another connection than that transaction."""
     route = _audit_tx_route(ctx)
 
     if route is None:
         yield
         return
 
+    if ctx.tx_ctx.depth() > 0:
+        manager = ctx.transaction(route)
+
+        if not (
+            isinstance(manager, TransactionallyEnlistable) and manager.is_transactionally_enlisted()
+        ):
+            raise exc.configuration(
+                f"Audit route {str(route)!r} is not enlisted in the active transaction: its "
+                "rows would commit on another connection than the transaction, so they could "
+                "outlive a rollback of the floor write. Wire the audit route to the active "
+                "transaction's client/route.",
+                code="core.tx.not_enlisted",
+            )
+
+        _assert_floor_enlisted(ctx)
+        yield
+        return
+
     async with ctx.tx_ctx.scope(route):
-        # The floor write and its ALLOWED row stand or fall together; a floor store on another
-        # client would commit on its own beside the audit transaction. Fail closed instead.
-        ctx.tx_ctx.assert_enlisted(
-            ctx.doc.command(security_floor_spec()),
-            what=f"Security floor route {SECURITY_FLOOR_SPEC_NAME!r}",
-        )
+        _assert_floor_enlisted(ctx)
         yield
 
 
+def _assert_floor_enlisted(ctx: "ExecutionContext") -> None:
+    # The floor write and its ALLOWED row stand or fall together; a floor store on another
+    # client would commit on its own beside the audit transaction. Fail closed instead.
+    ctx.tx_ctx.assert_enlisted(
+        ctx.doc.command(security_floor_spec()),
+        what=f"Security floor route {SECURITY_FLOOR_SPEC_NAME!r}",
+    )
+
+
 def _audit_tx_route(ctx: "ExecutionContext") -> StrKey | None:
-    if not ctx.deps.exists(AuditDepKey) or ctx.tx_ctx.depth() > 0:
+    if not ctx.deps.exists(AuditDepKey):
         return None
 
     port = ctx.deps.resolve_simple(ctx, AuditDepKey)

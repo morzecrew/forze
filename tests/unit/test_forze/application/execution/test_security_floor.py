@@ -534,6 +534,98 @@ class TestInitAndRaise:
             await floor_client.close()
             await audit_client.close()
 
+    async def test_a_nested_raise_under_another_clients_transaction_fails_closed(
+        self, tmp_path: Path
+    ) -> None:
+        floor_client = SqliteClient(directory=tmp_path / "floor")
+        audit_client = SqliteClient(directory=tmp_path / "audit")
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        audit_documents = ConfigurableSqliteDocument(client=audit_client, store="audit")
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            SqliteDepsModule(
+                client=floor_client,
+                store="floor",
+                documents=["security_floor"],
+                tx=["floor_tx"],
+            )(),
+            routed_constant(
+                frozenset({"audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, audit_documents),
+                    (DocumentCommandDepKey, audit_documents),
+                ],
+            ),
+            routed_constant(
+                frozenset({"audit_tx"}),
+                bindings=[
+                    (
+                        TransactionManagerDepKey,
+                        ConfigurableSqliteTx(client=audit_client, store="audit"),
+                    )
+                ],
+            ),
+            AuditDepsModule(tx_route="audit_tx")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                try:
+                    async with ctx.tx_ctx.scope("floor_tx"):
+                        await raise_security_floor(ctx, floor, to=3, reason="raise")
+                        raise RuntimeError("rollback outer transaction")
+                except BaseException as error:
+                    caught = error
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert isinstance(caught, CoreException), (
+                f"a nested floor write must fail closed; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, "
+                f"audit rows={[(r.action, r.outcome) for r in rows]}"
+            )
+            assert caught.code == "core.tx.not_enlisted"
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await floor_client.close()
+            await audit_client.close()
+
+    async def test_a_nested_raise_inside_the_shared_transaction_rolls_back_together(
+        self, tmp_path: Path
+    ) -> None:
+        store = sqlite_store(
+            tmp_path,
+            documents=["security_floor", "audit_events"],
+            extra=AuditDepsModule(tx_route=TX)(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+
+                with pytest.raises(RuntimeError, match="rollback outer transaction"):
+                    async with store.ctx.tx_ctx.scope(TX):
+                        await raise_security_floor(store.ctx, floor, to=3, reason="raise")
+                        raise RuntimeError("rollback outer transaction")
+
+                record = await read_floor_record(store.ctx, "security_epoch")
+                rows = list((await store.ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await store.close()
+
 
 class TestAcrossCompositions:
     async def test_a_shorter_ceiling_raise_keeps_a_longer_ceiling_grant_across_cold_start(
