@@ -292,8 +292,8 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
     """Whether *url* falls under *base_url* for enforcing a refusal.
 
     Unlike :func:`_is_under`, this keeps every path an admission check skips as unsafe: a
-    refused service cannot be reached by a ``;`` path parameter on any segment or an escaped
-    ``%``.
+    refused service cannot be reached by a path parameter, encoded or double-encoded, on any
+    segment of either side, or by an escaped ``%``.
     """
 
     try:
@@ -305,16 +305,21 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
     except ValueError:
         return False
 
-    prefix = [_without_params(part) for part in base.path.rstrip("/").split("/")]
-    path = [_without_params(part) for part in target.path.split("/")[: len(prefix)]]
+    prefix = [_refusal_segment(part) for part in base.path.rstrip("/").split("/")]
+    path = [_refusal_segment(part) for part in target.path.split("/")[: len(prefix)]]
 
     return path == prefix
 
 
-def _without_params(segment: str) -> str:
-    """The segment before its first ``;`` path parameter."""
+def _refusal_segment(segment: str) -> str:
+    """The segment, percent-decoded to a fixed point, before its first ``;`` path parameter."""
 
-    return segment.split(";", 1)[0]
+    decoded = segment
+
+    while (next_decoded := unquote(decoded)) != decoded:
+        decoded = next_decoded
+
+    return decoded.split(";", 1)[0]
 
 
 # ....................... #
