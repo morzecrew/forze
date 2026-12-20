@@ -180,6 +180,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Each direct transport client owns the key-exchange evidence it admitted.** Closing or failing to construct one releases its admitted legs, a refused guard change keeps the old evidence and ledger record, and a close cancelled before teardown no longer erases a still-opening client's evidence.
+
+- **A transport leg's report-mode evidence is recorded as soon as it is admitted,** before its background probe finishes.
+
+- **An `HttpClient` keeps evidence of the connections it observed after closing,** until the evidence TTL expires, while releasing its admitted legs.
+
+- **A Vault client whose token-renewal setup fails retries setup on its next `initialize()`,** instead of keeping a usable client with no transport evidence.
+
+- **A closed Inngest client re-admits its legs on the next `send()`,** instead of sending under an admission close already released.
+
 - **A container sandbox run whose deadline had already passed closes its daemon client.** It returns `killed_cancel` as before, without leaving the client open.
 
 - **A deps module passed to the registry twice adds its startup steps and expected checks once.** Before, its steps were refused as not unique.
