@@ -2435,6 +2435,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Post-quantum key exchange">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#strict-key-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Strict key exchange
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7411,6 +7428,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Post-quantum key exchange">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#strict-key-exchange" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Strict key exchange
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7820,7 +7854,8 @@ runs in. Either one refusing halts the run.</p>
 <h2 id="kafka">Kafka<a class="headerlink" href="#kafka" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Read from:</strong> <code>KafkaConfig.security_protocol</code>. <code>SSL</code> and <code>SASL_SSL</code> are TLS, <code>PLAINTEXT</code> and
-  <code>SASL_PLAINTEXT</code> are plaintext. The first bootstrap server names the leg's host.</li>
+  <code>SASL_PLAINTEXT</code> are plaintext. The first bootstrap server names the leg's host; under
+  strict key exchange, the first that passes does.</li>
 <li><strong>Always a network leg:</strong> the client goes on to every broker the cluster advertises, so a
   loopback bootstrap is not a local leg and a <code>LocalLeg</code> does not cover it.</li>
 <li><strong>Passes with:</strong> <code>SSL</code> or <code>SASL_SSL</code>, which always verify the chain and the hostname.</li>
@@ -7830,6 +7865,16 @@ runs in. Either one refusing halts the run.</p>
 <li><strong>Consumers:</strong> each consumer a client creates is judged before it connects, under the client's
   target, by the latest guard the client was given. A consumer the client already holds connects
   nothing new and is not judged again.</li>
+<li><strong>Strict key exchange:</strong> the client probes each bootstrap server in the order listed and is
+  admitted on the first that passes, so a server that is down does not refuse the client while
+  a later one passes. Client creation then waits for up to one probe bound per listed server. A
+  client none of whose servers passes is refused, with what each server's handshake showed, by
+  the order listed, in the refusal's <code>servers</code> detail: <code>failed</code> where the peer refused the
+  permitted groups or presented a certificate that does not verify, <code>not_verified</code> where no
+  handshake completed in time. A server that completed no handshake, down or silent, leaves
+  nothing in the target's record, so a client running on a later server reads as that server
+  does. A server that handshook short of the requirement, a certificate that does not verify
+  included, stays in the record, which then fails.</li>
 </ul>
 <h2 id="s3-sqs-and-sagemaker">S3, SQS and SageMaker<a class="headerlink" href="#s3-sqs-and-sagemaker" title="Permanent link">&para;</a></h2>
 <ul>
@@ -8034,8 +8079,9 @@ runs in. Either one refusing halts the run.</p>
   <code>TLS floor below policy</code> finding.</li>
 </ul>
 <h2 id="post-quantum-key-exchange">Post-quantum key exchange<a class="headerlink" href="#post-quantum-key-exchange" title="Permanent link">&para;</a></h2>
-<p>Each leg can also report which key-exchange group protected it. This release reports and
-refuses nothing.</p>
+<p>Each leg can also report which key-exchange group protected it. By default this reports and
+refuses nothing; <a href="#strict-key-exchange">strict key exchange</a> holds a leg to hybrid groups and
+refuses one that does not negotiate them.</p>
 <ul>
 <li><strong>Two statuses, never combined.</strong> <code>transport.kex</code> asks whether the leg's key exchange was a
   permitted hybrid group. <code>transport.auth</code> asks whether the peer authenticated with post-quantum
@@ -8043,7 +8089,8 @@ refuses nothing.</p>
   a classical chain is <code>kex: pass</code> and <code>auth: fail</code>.</li>
 <li><strong>The evidence rule.</strong> Only an enforced, verified handshake can make a leg <code>pass</code>: TLS 1.3,
   chain and hostname verified, not resumed, on a context forze held to permitted hybrid groups.
-  A leg's own handshakes are not held to a group list yet, so in this release no leg passes.</li>
+  Outside strict key exchange a leg's own handshakes are not held to a group list, so no leg
+  passes.</li>
 <li><strong>What it means.</strong> Hybrid key exchange protects this leg's confidentiality against a recording,
   as long as one of its components holds. It says nothing about who the peer is.</li>
 <li><strong>When it is recorded.</strong> With a production posture and a crypto policy
@@ -8133,6 +8180,112 @@ upstream group list is enforced. The upstream leg stays outside forze's view, so
 <code>unknown</code>. Accepting that is the exemption: forze never turns a declaration into a <code>pass</code>.</p>
 <p><code>forze crypto inventory</code> exports these records from a ledger it can read, judged under the policy.
 A registry frozen by the command itself has observed nothing.</p>
+<h3 id="strict-key-exchange">Strict key exchange<a class="headerlink" href="#strict-key-exchange" title="Permanent link">&para;</a></h3>
+<p>A leg is strict where the transport guard refuses and the crypto policy enforces a <code>transport</code>
+requirement on it: in production, with <code>TransportPolicy(enforce=True)</code>, for a target not exempt,
+under a crypto policy in <code>enforce</code> mode, such as <code>PQ_STANDARD</code>, whose <code>transport</code> requirement
+selects the target by its <code>component_prefix</code> and scope. Anywhere else the leg is handled as
+above, and nothing changes in its handshake.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">PQ_STANDARD</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.transport</span><span class="w"> </span><span class="kn">import</span> <span class="n">TransportPolicy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoDepsModule</span><span class="p">,</span> <span class="n">Exempt</span><span class="p">,</span> <span class="n">ProductionPosture</span>
+
+<span class="n">crypto</span> <span class="o">=</span> <span class="n">CryptoDepsModule</span><span class="p">(</span><span class="n">kms</span><span class="o">=</span><span class="n">kms</span><span class="p">,</span> <span class="n">directory</span><span class="o">=</span><span class="n">directory</span><span class="p">,</span> <span class="n">required_crypto</span><span class="o">=</span><span class="n">PQ_STANDARD</span><span class="p">)</span>
+<span class="n">posture</span> <span class="o">=</span> <span class="n">ProductionPosture</span><span class="p">(</span>
+    <span class="n">settings</span><span class="o">=</span><span class="n">settings</span><span class="p">,</span>
+    <span class="n">transport</span><span class="o">=</span><span class="n">TransportPolicy</span><span class="p">(</span><span class="n">enforce</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+    <span class="n">exempt</span><span class="o">=</span><span class="p">(</span>
+        <span class="c1"># Read at boot, before any leg connected; each leg is judged when its client is built.</span>
+        <span class="n">Exempt</span><span class="p">(</span><span class="n">target</span><span class="o">=</span><span class="s2">"crypto:transport.kex"</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s2">"judged per leg by strict key exchange"</span><span class="p">),</span>
+    <span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<ul>
+<li><strong>The runtime.</strong> Strict key exchange needs Python 3.15 or later linked against OpenSSL 3.5 or
+  later. On any other runtime the runtime refuses to start, with code <code>core.transport.refused</code>
+  and the runtime named. Run the crypto policy in <code>report</code> mode there.</li>
+<li><strong>The context.</strong> A strict leg's client runs on a context forze builds and holds to the
+  requirement's permitted hybrid groups, the ones every requirement selecting the target
+  permits, with TLS 1.3 only and no session ticket asked for. A peer that offers none of those
+  groups fails the handshake: the leg never falls back to a classical one.</li>
+<li><strong>The admission.</strong> Before the client's first connection, forze completes one handshake on that
+  same context, writes no application byte, and closes. Client creation waits for it for up to 5
+  seconds, the name lookup included, on the calling thread; a Kafka client, which probes its
+  bootstrap servers in turn, waits up to that per listed server. Only a handshake that is <code>pass</code>
+  admits the leg. Anything else, a classical or TLS 1.2 peer, a certificate that does not verify,
+  a timeout, is refused with code <code>core.transport.refused</code> and the rule
+  <code>key exchange requirement unmet</code>, naming the target and never a host. A certificate that does
+  not verify reads <code>fail</code> in the record, as a refused handshake does; a timeout reads <code>unknown</code>
+  (<code>not_verified</code>). A later client on the
+  same context is admitted on that handshake while its record is fresh. A probe past the bound
+  runs on in the background until its handshake ends, and only one runs to a host and port at a
+  time: a later admission there waits on it within its own bound, and is refused as a timeout is
+  if it is still running.</li>
+<li><strong>Renewal.</strong> A deployment's strict leg is probed again, on its own context, once its
+  observation is half the TTL old, so its record does not lapse while the process runs. A
+  frozen serverless host can wake to a lapsed record: the next client it builds on that leg
+  probes again before it connects.</li>
+<li><strong>Tenants.</strong> A tenant-routed pool probes each tenant's client on that client's own context when
+  it builds it, whatever the tenant's settings say of the context its driver will take. A client
+  that brings no context forze built is refused and closed before its first call. A client whose
+  start outlasts the evidence TTL is probed again on its context before its first call. A refused
+  tenant is not cached: its next call builds the client, and probes, again.</li>
+<li><strong>HTTP services.</strong> An <code>HttpClient</code> runs on one context, and one client, per group list and
+  policy: services sharing a list share a client while the policy building its context is the
+  same. Static services whose requirement permits other groups than the client's share a client
+  held to their list, and the requests under their base URLs go through it. While the client is
+  held to a list,
+  static services held to none, whether no requirement selects them or an <code>Exempt</code> names them,
+  share one client on the transport policy's own context, so a peer the policy's floor admits
+  is reached. A request under a service's base
+  URL that reaches it on another context, as a redirect another client follows, or a request
+  under two services held to different lists, is judged under each service's target on the
+  context that carries it, and refused where a service does not permit that context's list. A
+  service whose own admission was refused under an admitted base stays judged on its own target.
+  A service's leg reports the facts of the policy that built the context it runs on. A
+  request under several services goes through the first of their clients, then the shared one,
+  whose list every one of them permits, whatever order they were declared in; where none is, it
+  goes through the first one's and is refused.
+  A service declared after the client opened that needs a client no other service holds is
+  refused while the environment's proxy settings differ from those the client opened with, since
+  a client built then would route differently; close and open the client again.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Leg</th>
+<th>Under strict key exchange</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>forze_http</code>, <code>forze_inference</code>, <code>forze_identity</code></td>
+<td>Held and probed. An identity component reuses one context per target, so a client built per call does not probe again. An injected transport is refused.</td>
+</tr>
+<tr>
+<td>RabbitMQ, Kafka, Google Cloud Storage</td>
+<td>Held and probed. Refused where the driver builds its own context: a RabbitMQ URL with TLS query options, or a GCS emulator.</td>
+</tr>
+<tr>
+<td>Postgres, MongoDB, Redis, the Socket.IO backplane</td>
+<td>Refused: their drivers run handshakes on contexts forze does not build.</td>
+</tr>
+<tr>
+<td>AWS <abbr title="Key Management Service">KMS</abbr>, S3, SQS, SageMaker, Vault</td>
+<td>Refused: aiobotocore and hvac take no context from forze.</td>
+</tr>
+<tr>
+<td>Google Cloud and Yandex Cloud <abbr title="Key Management Service">KMS</abbr></td>
+<td>Refused: gRPC runs its own TLS stack.</td>
+</tr>
+<tr>
+<td>A proxied leg, a declared local leg</td>
+<td>Refused: a probe cannot follow the proxy, nor see past the gateway.</td>
+</tr>
+</tbody>
+</table>
+<p>A refused leg is admitted by an <code>Exempt</code> that names its target, with the reason you accept it:
+its record then stays <code>unknown</code>, and its key exchange is whatever its driver negotiates.</p>
 <h2 id="what-the-guard-does-not-see">What the guard does not see<a class="headerlink" href="#what-the-guard-does-not-see" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>The upstream leg of a pooler, egress proxy or sidecar.</strong> forze judges the hop it opens;

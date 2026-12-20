@@ -12255,6 +12255,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <p><strong><code>TransportPolicy.client_context(groups=...)</code> holds a context to hybrid groups</strong> from a closed table (<code>HYBRID_GROUPS</code>), with a TLS 1.3 floor; it raises <code>configuration</code> on a runtime that cannot (<code>kex_capable()</code>). <code>InMemoryCryptoEvidenceLedger.crypto_evidence()</code> returns its live records, which the inventory exports.</p>
 </li>
 <li>
+<p><strong>Strict key exchange: a leg is admitted only on a passing handshake held to hybrid groups.</strong> Where the guard refuses and an enforcing crypto policy's <code>transport</code> requirement selects a target, its client runs on a context held to those groups, TLS 1.3, probed first; else <code>KEX_UNMET</code>. Needs Python 3.15, OpenSSL 3.5.</p>
+</li>
+<li>
 <p><strong><code>forze crypto inventory --deps MODULE:ATTR [--specs ...] [--retention FILE] --json</code> prints a composition's crypto:</strong> each reporting component and sealed surface with its purpose, suite, evidence level and policy findings. It reads the frozen registry only, and never prints a secret or key id.</p>
 </li>
 <li>
@@ -12381,6 +12384,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong><code>PostgresDepsModule</code> passed as the <code>Deps</code> it builds runs the same startup checks as the module:</strong> the framework-table check, the unchecked-route findings and the <code>postgres_schema_spec_uncatalogued</code> refusal. <strong>Breaking:</strong> under a production posture such a boot refuses each document route no step validates.</p>
+</li>
+<li>
+<p><strong>An enforcing transport policy beside an enforcing <code>transport</code> crypto requirement now runs strict key exchange in production.</strong> <strong>Breaking:</strong> such a runtime refuses to start without Python 3.15 and OpenSSL 3.5, and refuses unheld legs; run the crypto policy as <code>.reporting()</code> to keep report mode.</p>
 </li>
 <li>
 <p><strong>A crypto policy's <code>suites</code> must permit the access token's.</strong> Otherwise the freeze refuses with <code>core.crypto.policy_denied</code>, in either mode; see <code>CryptoSuiteUser</code>. <strong>Breaking</strong> for <code>suites</code> lacking <code>jws/hs256</code>, the default, under <code>issue</code> and <code>verify</code>, and for a custom signer on an uncatalogued algorithm.</p>
