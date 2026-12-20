@@ -19,7 +19,7 @@ from collections import Counter
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Final, final
+from typing import TYPE_CHECKING, Final, cast, final
 
 import attrs
 
@@ -77,6 +77,7 @@ _REFUSED: Final = frozenset(
 Origin = tuple[str, int | None]
 _SourceKey = tuple[Hashable, ...]
 """``(owner, kind, origin)``, and for a connection its outcome after them."""
+_MISSING: Final = object()
 
 # ....................... #
 
@@ -208,6 +209,8 @@ class _Source:
     """Whether :attr:`context` is the one the leg's driver runs on, held to its groups."""
     passed_at: datetime | None = None
     """When a handshake on the driver's own context last met the leg's requirement."""
+    retained: bool = False
+    """Whether a closed client left this connection source to age out at its TTL."""
 
 
 @attrs.define(slots=True, kw_only=True, eq=False)
@@ -219,6 +222,32 @@ class _Target:
     overflow: bool = False
     lapses_at: datetime | None = None
     """When its last record lapses, and renewal folds it again."""
+
+
+@attrs.define(slots=True)
+class _TxnTarget:
+    """One target's state before the first change a transaction made to it."""
+
+    existed: bool = False
+    scope: CryptoScope = CryptoScope.DEPLOYMENT
+    implementation: str = ""
+    routed: bool = False
+    overflow: bool = False
+    lapses_at: datetime | None = None
+
+
+@attrs.define(slots=True)
+class _Transaction:
+    """What one thread's evidence changes touched, so a rollback undoes only those."""
+
+    start_epochs: dict[str, int] = attrs.field(factory=dict[str, int])
+    targets: dict[str, _TxnTarget] = attrs.field(factory=dict[str, _TxnTarget])
+    sources: dict[tuple[str, _SourceKey], tuple[object, object]] = attrs.field(
+        factory=dict[tuple[str, _SourceKey], tuple[object, object]]
+    )
+    overflow_touched: set[str] = attrs.field(factory=set[str])
+    dirty: dict[str, bool] = attrs.field(factory=dict[str, bool])
+    logged: set[tuple[str, str, str, str]] = attrs.field(factory=set[tuple[str, str, str, str]])
 
 
 # ....................... #
@@ -251,16 +280,8 @@ class TransportEvidence:
         factory=set[tuple[str, str, str, str]], init=False
     )
     _idle: list[Callable[[], None]] = attrs.field(factory=list[Callable[[], None]], init=False)
-    _txn_depth: int = attrs.field(default=0, init=False)
-    _txn_targets: (
-        dict[str, tuple[_Target, dict[_SourceKey, _Source], bool, datetime | None]] | None
-    ) = attrs.field(default=None, init=False)
-    _txn_ledger: dict[str, CryptoEvidence | None] = attrs.field(
-        factory=dict[str, CryptoEvidence | None], init=False
-    )
-    _txn_logged: set[tuple[str, str, str, str]] = attrs.field(
-        factory=set[tuple[str, str, str, str]], init=False
-    )
+    _ledger_epochs: dict[str, int] = attrs.field(factory=dict[str, int], init=False)
+    _txn_local: threading.local = attrs.field(factory=threading.local, init=False)
 
     # ....................... #
 
@@ -313,6 +334,7 @@ class TransportEvidence:
             target = self._targets.get(leg.target)
 
             if target is None:
+                self._note_target(leg.target)
                 target = self._targets[leg.target] = _Target(
                     scope=CryptoScope.DEPLOYMENT if tenant is None else CryptoScope.TENANT_STORAGE,
                     implementation=leg.stack,
@@ -361,7 +383,7 @@ class TransportEvidence:
             elif key in target.sources:
                 return True
 
-            elif not self._room(target, origin):
+            elif not self._room(leg.target, target, origin):
                 self._refold(leg.target, target)
                 return True
 
@@ -374,7 +396,7 @@ class TransportEvidence:
                 or leg.port is None
                 or not kex_capable()
             ):
-                target.sources[key] = _Source(observation=_unobservable(route))
+                self._put_source(leg.target, target, key, _Source(observation=_unobservable(route)))
                 self._refold(leg.target, target)
                 return True
 
@@ -384,7 +406,8 @@ class TransportEvidence:
                     driver_default=leg.driver_default,
                     groups=self._groups(leg.target, target.scope),
                 )
-                source = target.sources[key] = _Source(build=build, host=leg.host, port=leg.port)
+                source = _Source(build=build, host=leg.host, port=leg.port)
+                self._put_source(leg.target, target, key, source)
                 self._refold(leg.target, target)
                 self._probe(leg.target, key, source)
                 return True
@@ -407,6 +430,7 @@ class TransportEvidence:
                     probe.observation = probe.passed_at = None
 
                     if all(each.observation is None for each in entry.sources.values()):
+                        self._note_target(leg.target)
                         entry.lapses_at = None
                         self._invalidate_record(leg.target)
 
@@ -522,7 +546,7 @@ class TransportEvidence:
         if context is None and pool is not None and held is not None and held.enforced:
             context = held.context
 
-        if held is None and not self._room(target, (leg.host or "", leg.port)):
+        if held is None and not self._room(name, target, (leg.host or "", leg.port)):
             self._refold(name, target)
             return False
 
@@ -543,7 +567,12 @@ class TransportEvidence:
             or leg.host is None
             or leg.port is None
         ):
-            target.sources[key] = _Source(observation=_unobservable(route), context=context)
+            self._put_source(
+                name,
+                target,
+                key,
+                _Source(observation=_unobservable(route), context=context),
+            )
             self._refold(name, target)
             return False
 
@@ -552,11 +581,11 @@ class TransportEvidence:
             # brings the context and settles the source, and the pool confirms it after. What
             # the leg says of the context it takes is the client's to show.
             if pool is not None and held is None:
-                target.sources[key] = _Source(observation=_unsettled())
+                self._put_source(name, target, key, _Source(observation=_unsettled()))
                 self._refold(name, target)
                 return True
 
-            target.sources[key] = _Source(observation=_not_enforced())
+            self._put_source(name, target, key, _Source(observation=_not_enforced()))
             self._refold(name, target)
             return False
 
@@ -564,11 +593,16 @@ class TransportEvidence:
 
         # Not held to the leg's own list: another requirement's, or none.
         if offered is None or not set(offered) <= set(groups):
-            target.sources[key] = _Source(observation=_not_enforced(), context=context)
+            self._put_source(
+                name,
+                target,
+                key,
+                _Source(observation=_not_enforced(), context=context),
+            )
             self._refold(name, target)
             return False
 
-        source = target.sources[key] = _Source(
+        source = _Source(
             observation=None if held is None else held.observation,
             build=lambda: context,
             context=context,
@@ -577,6 +611,7 @@ class TransportEvidence:
             probing=True,
             enforced=True,
         )
+        self._put_source(name, target, key, source)
 
         return source, context
 
@@ -620,7 +655,7 @@ class TransportEvidence:
                 and set(offered) <= set(self._groups(target, entry.scope)),
             )
 
-            if not self._room(entry, origin):
+            if not self._room(target, entry, origin):
                 self._refold(target, entry)
                 return
 
@@ -635,7 +670,7 @@ class TransportEvidence:
                     and seen is not None
                     and seen.observed_at + ttl <= observation.observed_at
                 ):
-                    del entry.sources[key]
+                    self._pop_source(target, entry, key)
 
             outcome = (observation.verification, observation.negotiated, observation.limitations)
             key = (*source, outcome)
@@ -647,7 +682,7 @@ class TransportEvidence:
                 or kept.observation is None
                 or kept.observation.observed_at < observation.observed_at
             ):
-                entry.sources[key] = _Source(observation=observation)
+                self._put_source(target, entry, key, _Source(observation=observation))
 
             self._refold(target, entry)
 
@@ -667,85 +702,227 @@ class TransportEvidence:
                     continue
 
                 for key in keys:
-                    del target.sources[key]
+                    self._pop_source(name, target, key)
 
                 if target.sources:
                     self._refold(name, target)
 
                 else:
-                    del self._targets[name]
+                    self._drop_target(name, target)
                     self._invalidate_record(name)
 
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
-        observed. A target no source is left on is dropped from the ledger."""
+        observed to age out with the evidence TTL. A target no source is left on is dropped
+        from the ledger."""
 
         with self._lock:
             for name, target in list(self._targets.items()):
                 keys = [key for key in target.sources if key[0] == owner and key[1] == "leg"]
+                retained = [
+                    key
+                    for key, source in target.sources.items()
+                    if key[0] == owner and key[1] == "connection" and not source.retained
+                ]
 
-                if not keys:
+                if not keys and not retained:
                     continue
 
                 for key in keys:
-                    del target.sources[key]
+                    self._pop_source(name, target, key)
+
+                for key in retained:
+                    self._put_source(
+                        name, target, key, attrs.evolve(target.sources[key], retained=True)
+                    )
 
                 if target.sources:
                     self._refold(name, target)
 
                 else:
-                    del self._targets[name]
+                    self._drop_target(name, target)
                     self._invalidate_record(name)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
-        """Undo every evidence change made inside the block when it raises."""
+        """Undo this thread's evidence changes when the block raises, keeping others'."""
 
         with self._lock:
-            self._txn_targets = {
-                name: (target, dict(target.sources), target.overflow, target.lapses_at)
-                for name, target in self._targets.items()
-            }
-            self._txn_ledger.clear()
-            self._txn_logged = set(self._logged)
-            self._txn_depth = 1
+            txn = _Transaction(start_epochs=dict(self._ledger_epochs))
+            self._txn_stack().append(txn)
 
         try:
             yield
 
         except BaseException:
             with self._lock:
-                snapshot = self._txn_targets or {}
-                self._targets = {
-                    name: attrs.evolve(
-                        target,
-                        sources=dict(sources),
-                        overflow=overflow,
-                        lapses_at=lapses_at,
-                    )
-                    for name, (target, sources, overflow, lapses_at) in snapshot.items()
-                }
-                self._logged = set(self._txn_logged)
-                self._txn_targets = None
-                self._txn_depth = 0
-                self._txn_ledger.clear()
-                self._txn_logged.clear()
+                self._txn_stack().pop()
+                self._rollback(txn)
 
             raise
 
         else:
             with self._lock:
-                pending = dict(self._txn_ledger)
-                self._txn_targets = None
-                self._txn_depth = 0
-                self._txn_ledger.clear()
-                self._txn_logged.clear()
+                self._txn_stack().pop()
+                self._commit(txn)
 
-                for name, record in pending.items():
-                    if record is None:
-                        self._invalidate_record(name)
-                    else:
-                        self._record_evidence(record)
+    # ....................... #
+    # Transaction state
+
+    def _txn_stack(self) -> list[_Transaction]:
+        stack: list[_Transaction] | None = getattr(self._txn_local, "stack", None)
+
+        if stack is None:
+            stack = []
+            self._txn_local.stack = stack
+
+        return stack
+
+    def _note_target(self, name: str) -> None:
+        stack = self._txn_stack()
+
+        if not stack:
+            return
+
+        target = self._targets.get(name)
+        snapshot = (
+            _TxnTarget(
+                existed=True,
+                scope=target.scope,
+                implementation=target.implementation,
+                routed=target.routed,
+                overflow=target.overflow,
+                lapses_at=target.lapses_at,
+            )
+            if target is not None
+            else _TxnTarget()
+        )
+
+        for txn in stack:
+            txn.targets.setdefault(name, snapshot)
+
+    def _note_overflow(self, name: str, target: _Target) -> None:
+        stack = self._txn_stack()
+
+        if not stack:
+            return
+
+        self._note_target(name)
+
+        for txn in stack:
+            txn.overflow_touched.add(name)
+
+    def _put_source(self, name: str, target: _Target, key: _SourceKey, source: _Source) -> None:
+        stack = self._txn_stack()
+
+        if stack:
+            self._note_target(name)
+
+            for txn in stack:
+                old, _ = txn.sources.get((name, key), (target.sources.get(key, _MISSING), _MISSING))
+                txn.sources[(name, key)] = (old, source)
+
+        target.sources[key] = source
+
+    def _pop_source(self, name: str, target: _Target, key: _SourceKey) -> None:
+        stack = self._txn_stack()
+
+        if stack:
+            self._note_target(name)
+
+            for txn in stack:
+                old, _ = txn.sources.get((name, key), (target.sources.get(key, _MISSING), _MISSING))
+                txn.sources[(name, key)] = (old, _MISSING)
+
+        del target.sources[key]
+
+    def _drop_target(self, name: str, target: _Target) -> None:
+        if self._txn_stack():
+            self._note_target(name)
+
+        if self._targets.get(name) is target:
+            del self._targets[name]
+
+    def _rollback(self, txn: _Transaction) -> None:
+        for name, before in txn.targets.items():
+            if before.existed and name not in self._targets:
+                self._targets[name] = _Target(
+                    scope=before.scope,
+                    implementation=before.implementation,
+                    routed=before.routed,
+                    overflow=before.overflow,
+                    lapses_at=before.lapses_at,
+                )
+
+        for (name, key), (old, written) in txn.sources.items():
+            target = self._targets.get(name)
+
+            if target is None:
+                continue
+
+            current = target.sources.get(key, _MISSING)
+            unchanged = (current is _MISSING and written is _MISSING) or (
+                current is not _MISSING and current is written
+            )
+
+            if not unchanged:
+                continue
+
+            if old is _MISSING:
+                target.sources.pop(key, None)
+
+            else:
+                target.sources[key] = cast(_Source, old)
+
+        for name, before in txn.targets.items():
+            target = self._targets.get(name)
+
+            if target is None:
+                continue
+
+            if not before.existed:
+                if not target.sources:
+                    del self._targets[name]
+
+                continue
+
+            if name in txn.overflow_touched:
+                target.overflow = before.overflow
+
+            target.lapses_at = before.lapses_at
+
+        for entry in txn.logged:
+            self._logged.discard(entry)
+
+        if self._txn_stack():
+            return
+
+        for name in set(txn.targets) | set(txn.dirty):
+            if self._ledger_epochs.get(name, 0) != txn.start_epochs.get(name, 0):
+                target = self._targets.get(name)
+
+                if target is None:
+                    self._ledger_invalidate(name)
+
+                else:
+                    self._refold(name, target)
+
+    def _commit(self, txn: _Transaction) -> None:
+        if self._txn_stack():
+            return
+
+        for name, record in txn.dirty.items():
+            if not record:
+                self._ledger_invalidate(name)
+                continue
+
+            target = self._targets.get(name)
+
+            if target is None:
+                self._ledger_invalidate(name)
+
+            else:
+                self._refold(name, target)
 
     # ....................... #
 
@@ -763,7 +940,7 @@ class TransportEvidence:
         half = self.policy.evidence_ttl / 2
 
         with self._lock:
-            for name, target in self._targets.items():
+            for name, target in list(self._targets.items()):
                 renewed = False
 
                 for key, source in target.sources.items():
@@ -822,13 +999,14 @@ class TransportEvidence:
 
         return groups or DEFAULT_PROBE_GROUPS
 
-    def _room(self, target: _Target, origin: Origin) -> bool:
+    def _room(self, name: str, target: _Target, origin: Origin) -> bool:
         """Whether *origin* may join *target*'s sources, marking the target when it may not."""
 
         if target.overflow:
             return any(key[2] == origin for key in target.sources)
 
         if len({key[2] for key in target.sources} | {origin}) > MAX_ORIGINS:
+            self._note_overflow(name, target)
             target.overflow = True
             return False
 
@@ -936,8 +1114,9 @@ class TransportEvidence:
         ttl = self.policy.evidence_ttl
         views: list[KexObservation] = []
         expiries: list[datetime] = []
+        self._note_target(name)
 
-        for source in target.sources.values():
+        for key, source in list(target.sources.items()):
             observation = source.observation
 
             if observation is None:
@@ -945,6 +1124,10 @@ class TransportEvidence:
 
             if observation.observed_at + ttl > now:
                 expiries.append(observation.observed_at + ttl)
+
+            elif source.retained:
+                self._pop_source(name, target, key)
+                continue
 
             else:
                 # Stays in the fold until its source observes again or goes away.
@@ -956,6 +1139,11 @@ class TransportEvidence:
                 )
 
             views.append(observation)
+
+        if not target.sources:
+            self._drop_target(name, target)
+            self._invalidate_record(name)
+            return
 
         # Every source left is still being probed: nothing is settled, and the result of a
         # source that went away must not stand in the meantime.
@@ -969,18 +1157,33 @@ class TransportEvidence:
         self._log(evidence, now)
 
     def _record_evidence(self, evidence: CryptoEvidence) -> None:
-        if self._txn_depth:
-            self._txn_ledger[evidence.component] = evidence
+        stack = self._txn_stack()
+
+        if stack:
+            for txn in stack:
+                txn.dirty[evidence.component] = True
 
         else:
-            self.ledger.record(evidence)
+            self._ledger_record(evidence)
 
     def _invalidate_record(self, name: str) -> None:
-        if self._txn_depth:
-            self._txn_ledger[name] = None
+        stack = self._txn_stack()
+
+        if stack:
+            for txn in stack:
+                txn.dirty[name] = False
 
         else:
-            self.ledger.invalidate(name)
+            self._ledger_invalidate(name)
+
+    def _ledger_record(self, evidence: CryptoEvidence) -> None:
+        self.ledger.record(evidence)
+        name = evidence.component
+        self._ledger_epochs[name] = self._ledger_epochs.get(name, 0) + 1
+
+    def _ledger_invalidate(self, name: str) -> None:
+        self.ledger.invalidate(name)
+        self._ledger_epochs[name] = self._ledger_epochs.get(name, 0) + 1
 
     def _record(
         self,
@@ -1060,6 +1263,9 @@ class TransportEvidence:
 
             if key in self._logged:
                 continue
+
+            for txn in self._txn_stack():
+                txn.logged.add(key)
 
             self._logged.add(key)
             logger.warning(

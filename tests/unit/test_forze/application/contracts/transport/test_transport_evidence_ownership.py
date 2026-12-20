@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ssl
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1093,6 +1094,195 @@ class TestCloseCancellation:
         await client.close()
         assert _admitted(evidence) == []
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+
+def _hybrid_tls() -> MagicMock:
+    return MagicMock(
+        version=lambda: "TLSv1.3",
+        session_reused=False,
+        group=lambda: "X25519MLKEM768",
+    )
+
+
+class TestTransactionIsolation:
+    def test_a_failed_transaction_keeps_another_clients_admission(self) -> None:
+        evidence, ledger = _evidence()
+        other_target = f"{TARGET}:other"
+        done = threading.Event()
+
+        def admit() -> None:
+            evidence.admitted(_leg(other_target), TransportPolicy(), owner="other")
+            done.set()
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            worker = threading.Thread(target=admit)
+            worker.start()
+            assert done.wait(2), "unrelated admission did not finish during the transaction"
+            worker.join(timeout=2)
+            raise RuntimeError("refused")
+
+        assert ledger.current(other_target, CryptoPurpose.TRANSPORT) is not None
+        assert _sources(evidence, other_target)
+
+    def test_a_failed_transaction_keeps_an_unrelated_probe_record(self) -> None:
+        evidence, ledger = _evidence()
+        victim = f"{TARGET}:victim"
+        evidence.admitted(_leg(victim), TransportPolicy(), owner="victim")
+        before = ledger.current(victim, CryptoPurpose.TRANSPORT)
+        assert before is not None
+        assert "not_enforced" not in before.limitations
+
+        def probe() -> None:
+            evidence.observe(victim, "prober", ("probe.example", 5432), _hybrid_tls())
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            worker = threading.Thread(target=probe)
+            worker.start()
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+            raise RuntimeError("refused")
+
+        after = ledger.current(victim, CryptoPurpose.TRANSPORT)
+        assert after is not None
+        assert "not_enforced" in after.limitations
+
+    def test_overlapping_transactions_keep_each_others_evidence(self) -> None:
+        evidence, ledger = _evidence()
+        other_target = f"{TARGET}:overlap"
+        entered = threading.Event()
+        proceed = threading.Event()
+        errors: list[BaseException] = []
+
+        def refused() -> None:
+            try:
+                with evidence.transaction():
+                    entered.set()
+                    assert proceed.wait(5)
+                    raise RuntimeError("refused")
+            except BaseException as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=refused)
+        worker.start()
+        assert entered.wait(5)
+
+        with evidence.transaction():
+            evidence.admitted(_leg(other_target), TransportPolicy(), owner="other")
+
+        proceed.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert [str(error) for error in errors] == ["refused"]
+        assert ledger.current(other_target, CryptoPurpose.TRANSPORT) is not None
+        assert _sources(evidence, other_target)
+
+    def test_a_failed_transaction_drops_its_new_target(self) -> None:
+        evidence, ledger = _evidence()
+        created = f"{TARGET}:created"
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            evidence.admitted(_leg(created), TransportPolicy(), owner="new")
+            raise RuntimeError("refused")
+
+        assert _sources(evidence, created) == {}
+        assert ledger.current(created, CryptoPurpose.TRANSPORT) is None
+
+    def test_a_failed_transaction_restores_a_deleted_target(self) -> None:
+        evidence, ledger = _evidence()
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+        before_sources = _sources(evidence, TARGET)
+        before_record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+        assert before_record is not None
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            evidence.forget("client")
+            raise RuntimeError("refused")
+
+        assert _sources(evidence, TARGET) == before_sources
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is before_record
+
+    def test_a_failed_transaction_keeps_a_concurrent_observation_and_syncs_it(self) -> None:
+        evidence, ledger = _evidence()
+        victim = f"{TARGET}:shared"
+        evidence.admitted(_leg(victim), TransportPolicy(), owner="client")
+        evidence.admitted(_leg(victim), TransportPolicy(), owner="keep")
+
+        def probe() -> None:
+            evidence.observe(victim, "prober", ("probe.example", 5432), _hybrid_tls())
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            evidence.forget("client")
+            worker = threading.Thread(target=probe)
+            worker.start()
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+            raise RuntimeError("refused")
+
+        sources = _sources(evidence, victim)
+        assert ("client", "leg", ("db.internal.example", 5432)) in sources
+        assert any(key[:2] == ("prober", "connection") for key in sources)
+        record = ledger.current(victim, CryptoPurpose.TRANSPORT)
+        assert record is not None
+        assert "not_enforced" in record.limitations
+
+    def test_nested_transactions_commit_and_roll_back_separately(self) -> None:
+        evidence, ledger = _evidence()
+        committed = f"{TARGET}:inner-committed"
+        rolled = f"{TARGET}:inner-rolled"
+
+        with evidence.transaction():
+            with evidence.transaction():
+                evidence.admitted(_leg(committed), TransportPolicy(), owner="inner")
+
+            assert ledger.current(committed, CryptoPurpose.TRANSPORT) is None
+
+            try:
+                with evidence.transaction():
+                    evidence.admitted(_leg(rolled), TransportPolicy(), owner="rolled")
+                    raise RuntimeError("inner refused")
+            except RuntimeError:
+                pass
+
+            assert _sources(evidence, rolled) == {}
+            evidence.admitted(_leg(TARGET), TransportPolicy(), owner="outer")
+
+        assert ledger.current(committed, CryptoPurpose.TRANSPORT) is not None
+        assert ledger.current(rolled, CryptoPurpose.TRANSPORT) is None
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+class TestRetainedConnectionEvidence:
+    def test_expired_retained_observations_do_not_taint_a_new_report(self) -> None:
+        evidence, ledger = _evidence()
+
+        with bind_time_source(FrozenTimeSource(NOW)):
+            evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+            evidence.observe(TARGET, "client", ("db.internal.example", 5432), _hybrid_tls())
+            evidence.forget_admitted("client")
+
+        with bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))):
+            evidence.observe(TARGET, "fresh", ("db.internal.example", 5432), _hybrid_tls())
+            record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+
+        assert record is not None
+        assert "not_verified" not in record.limitations
+        assert ("client", "connection") not in {key[:2] for key in _sources(evidence, TARGET)}
+
+    def test_a_target_kept_only_by_expired_retained_observations_is_dropped(self) -> None:
+        evidence, ledger = _evidence()
+
+        with bind_time_source(FrozenTimeSource(NOW)):
+            evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+            evidence.observe(TARGET, "client", ("db.internal.example", 5432), _hybrid_tls())
+            evidence.forget_admitted("client")
+
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+        with bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))):
+            evidence.reprobe_due()
+
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        assert _sources(evidence, TARGET) == {}
 
 
 class _FakeClientCM:
