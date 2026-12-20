@@ -1104,6 +1104,33 @@ class TestAnHttpClient:
         _refused(caught, "http_service:ledger")
         assert peer.received == b""
 
+    async def test_a_refused_equal_group_service_under_an_admitted_base_stays_refused(
+        self, pki: Pki
+    ) -> None:
+        guard, _ = _strict(ca_file=pki.ca_file)
+        client = HttpClient()
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            await client.initialize(
+                peer.url, transport_guard=guard, transport_target="forze_http:a"
+            )
+            url = peer.url
+            # The peer goes away after the parent base was admitted: the service's own probe
+            # fails, though its group list equals the parent's.
+            peer.__exit__(None, None, None)
+
+            try:
+                with pytest.raises(CoreException):
+                    client.admit_service(f"{url}/v1", target="http_service:svc")
+
+                with pytest.raises(CoreException) as caught:
+                    await client.request("GET", f"{url}/v1/entries")
+
+            finally:
+                await client.close()
+
+        _refused(caught, "http_service:svc")
+
     async def test_a_service_s_own_client_is_not_opened_under_a_changed_proxy_environment(
         self, pki: Pki, monkeypatch: pytest.MonkeyPatch
     ) -> None:

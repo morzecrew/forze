@@ -338,8 +338,9 @@ class HttpClient(HttpClientPort):
     """The guard whose policy the open client was built on, which a leg's facts follow."""
     __target: str = attrs.field(default="forze_http:HttpClient", init=False)
     __injected: bool = attrs.field(default=False, init=False)
-    __admitted: list[str] = attrs.field(factory=list, init=False)
-    """Base URLs whose leg was admitted; a destination under one is not judged again."""
+    __admitted: list[tuple[str, str]] = attrs.field(factory=list, init=False)
+    """Base URLs and targets whose leg was admitted; a destination under one is not judged
+    again."""
     __services: list[tuple[str, str]] = attrs.field(factory=list, init=False)
     """Each declared service's base URL and target, judged when the client opens."""
     __observing: bool = attrs.field(default=False, init=False)
@@ -729,7 +730,7 @@ class HttpClient(HttpClientPort):
     def __admit(self, url: str, target: str, context: ssl.SSLContext | None = None) -> None:
         context = self.__verify if context is None else context
         self.__guard.admit(self.__leg(url, target), context=context)
-        self.__admitted.append(url)
+        self.__admitted.append((url, target))
 
     async def __judge_destination(
         self, request: httpx.Request, *, lane: ssl.SSLContext | None = None
@@ -744,9 +745,13 @@ class HttpClient(HttpClientPort):
             if self.__held
             else []
         )
+        matching = [(base, name) for base, name in self.__services if _is_under(url, base)]
+        admitted = set(self.__admitted)
 
-        if all(owner is context for owner in owners or [self.__verify]) and any(
-            _is_under(url, admitted) for admitted in self.__admitted
+        if (
+            all(owner is context for owner in owners or [self.__verify])
+            and any(_is_under(url, base) for base, _ in self.__admitted)
+            and all(each in admitted for each in matching)
         ):
             return
 
@@ -807,7 +812,7 @@ class HttpClient(HttpClientPort):
         if transport_guard is not None and transport_guard is not self.__guard:
             # The service is among the open legs it judges, on the context it runs on.
             self.__adopt(transport_guard, self.__target)
-            self.__admitted.append(base_url)
+            self.__admitted.append((base_url, target))
 
         else:
             self.__admit(base_url, target, held)
