@@ -298,10 +298,11 @@ class RoutedTenantClientBase(Generic[C]):
         # actually opened, not a fresh description of a connection under the new policy, with
         # nothing awaited between this and the pool caching it.
         if guard is not in_force or target != now_target:
+            contexts = self._recorded_contexts(guard, source, saved or ())
             guard.forget(source)
 
             try:
-                self._re_admit_legs(saved, in_force, now_target, source)
+                self._re_admit_legs(saved, in_force, now_target, source, contexts)
 
             except BaseException as error:
                 in_force.forget(source)
@@ -403,12 +404,39 @@ class RoutedTenantClientBase(Generic[C]):
 
         return client, guard, target, (None if legs is None else admitted)
 
+    def _recorded_contexts(
+        self,
+        guard: TransportGuard,
+        source: tuple[int, UUID, object],
+        legs: tuple[TransportLeg, ...],
+    ) -> tuple[Any, ...]:
+        """The driver contexts *guard* recorded for *source*'s built legs, where it records
+        evidence, so a replacing guard probes on the client's actual connections."""
+
+        evidence = guard.evidence
+        targets = getattr(evidence, "_targets", None) if evidence is not None else None
+        contexts: list[Any] = []
+
+        for leg in legs:
+            context = None
+            target = targets.get(leg.target) if isinstance(targets, dict) else None
+            sources = getattr(target, "sources", None) if target is not None else None
+
+            if isinstance(sources, dict):
+                held = sources.get((source, "leg", (leg.host or "", leg.port)))
+                context = getattr(held, "context", None) if held is not None else None
+
+            contexts.append(context)
+
+        return tuple(contexts)
+
     def _re_admit_legs(
         self,
         saved: tuple[TransportLeg, ...] | None,
         guard: TransportGuard,
         target: str,
         source: tuple[int, UUID, object],
+        contexts: tuple[Any, ...] = (),
     ) -> None:
         """Judge the legs a built client actually opened under the guard and target in force
         now, refusing it where they do not meet that guard."""
@@ -420,10 +448,13 @@ class RoutedTenantClientBase(Generic[C]):
 
         legs = tuple(attrs.evolve(leg, target=target) for leg in saved)
 
-        for leg in legs:
-            guard.admit(leg, tenant=source)
+        if len(contexts) != len(legs):
+            contexts = (None,) * len(legs)
 
-        for leg in legs:
+        for leg, context in zip(legs, contexts, strict=True):
+            guard.admit(leg, tenant=source, context=context)
+
+        for leg, context in zip(legs, contexts, strict=True):
             if guard.strict_groups(leg.target) is None:
                 continue
 
@@ -433,7 +464,7 @@ class RoutedTenantClientBase(Generic[C]):
                     "admitted, so the pool cannot confirm it."
                 )
 
-            guard.admit(leg, tenant=source)
+            guard.admit(leg, tenant=source, context=context)
 
     # ....................... #
 
