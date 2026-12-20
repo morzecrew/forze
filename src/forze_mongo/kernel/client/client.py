@@ -348,8 +348,13 @@ class MongoClient(MongoClientPort):
             if self.__client is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
-                    self.__guard = transport_guard
+                    transport_guard.admit(
+                        attrs.evolve(self.__leg, target=transport_target), owner=id(self)
+                    )
+
+                    if transport_guard is not self.__guard:
+                        self.__guard.forget(id(self))
+                        self.__guard = transport_guard
 
                 return
 
@@ -358,7 +363,7 @@ class MongoClient(MongoClientPort):
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(uri, target=transport_target)
-            guard.admit(leg)
+            guard.admit(leg, owner=id(self))
             self.__leg = leg
             self.__guard = guard
 
@@ -371,24 +376,32 @@ class MongoClient(MongoClientPort):
                 config.max_pool_size or None,
                 open_within=config.connect_timeout + _OPEN_MARGIN,
             )
-            self.__client = AsyncMongoClient(
-                uri,
-                appname=config.appname,
-                connectTimeoutMS=int(config.connect_timeout.total_seconds() * 1e3),
-                serverSelectionTimeoutMS=int(config.server_selection_timeout.total_seconds() * 1e3),
-                maxPoolSize=config.max_pool_size,
-                minPoolSize=config.min_pool_size,
-                document_class=JsonDict,
-                # BSON dates are UTC instants; decode them timezone-aware like the
-                # other backends. Naive reads made an aware echo of an unchanged
-                # datetime look touched in the history OCC three-way comparison
-                # (naive != aware), raising a false consistency conflict.
-                tz_aware=True,
-                # Always on, since listeners are fixed when the client is built: about 2 µs
-                # per operation, measured against a loopback find_one of about 195 µs.
-                event_listeners=[pool_events],
-                **transport.client_options(uri, guard.policy),
-            )
+            try:
+                self.__client = AsyncMongoClient(
+                    uri,
+                    appname=config.appname,
+                    connectTimeoutMS=int(config.connect_timeout.total_seconds() * 1e3),
+                    serverSelectionTimeoutMS=int(
+                        config.server_selection_timeout.total_seconds() * 1e3
+                    ),
+                    maxPoolSize=config.max_pool_size,
+                    minPoolSize=config.min_pool_size,
+                    document_class=JsonDict,
+                    # BSON dates are UTC instants; decode them timezone-aware like the
+                    # other backends. Naive reads made an aware echo of an unchanged
+                    # datetime look touched in the history OCC three-way comparison
+                    # (naive != aware), raising a false consistency conflict.
+                    tz_aware=True,
+                    # Always on, since listeners are fixed when the client is built: about 2 µs
+                    # per operation, measured against a loopback find_one of about 195 µs.
+                    event_listeners=[pool_events],
+                    **transport.client_options(uri, guard.policy),
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             self.__pool_events = pool_events
             logger.trace("Mongo client connected", db=db_name)
 
@@ -416,6 +429,7 @@ class MongoClient(MongoClientPort):
 
             self.__client = None
             self.__pool_events = None
+            self.__guard.forget(id(self))
             logger.trace("Mongo client closed")
 
     # ....................... #

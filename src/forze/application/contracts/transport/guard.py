@@ -117,13 +117,22 @@ class TransportGuard:
 
     # ....................... #
 
-    def admit(self, leg: TransportLeg, *, tenant: Hashable | None = None) -> None:
+    def admit(
+        self,
+        leg: TransportLeg,
+        *,
+        tenant: Hashable | None = None,
+        owner: Hashable | None = None,
+    ) -> None:
         """Return, warn, or refuse *leg*, then record its key-exchange evidence where
         :attr:`evidence` is bound.
 
         :param tenant: For a tenant-routed pool, an opaque key for the tenant's client, which the
             evidence keeps in memory only and the pool hands to :meth:`forget` when it drops the
             client.
+        :param owner: For a direct client, an opaque key for the client, which the evidence
+            keeps in memory only and the client hands to :meth:`forget` when it closes or
+            fails to construct. Ignored when *tenant* is given.
         :raises CoreException: ``configuration``, code ``core.transport.refused``, naming the
             target and the rules and never a value, when the policy enforces, the deployment is
             production and the target is not exempt. Otherwise each finding is logged once per
@@ -133,11 +142,11 @@ class TransportGuard:
         self._decide(leg.target, self.findings(leg))
 
         if self.evidence is not None:
-            self.evidence.admitted(leg, self.policy, tenant=tenant)
+            self.evidence.admitted(leg, self.policy, tenant=tenant, owner=owner)
 
     def forget(self, owner: Hashable) -> None:
         """Drop the key-exchange evidence *owner* holds: a tenant key :meth:`admit` was given, or
-        a client that observed its own connections."""
+        a client that admitted its legs or observed its own connections."""
 
         if self.evidence is not None:
             self.evidence.forget(owner)

@@ -435,45 +435,51 @@ class HttpClient(HttpClientPort):
             self.__proxied = frozenset() if transport is not None else env_proxied_schemes()
             self.__admitted = []
 
-            if base_url is not None:
-                self.__admit(base_url, transport_target)
+            try:
+                if base_url is not None:
+                    self.__admit(base_url, transport_target)
 
-            for service_url, service_target in self.__services:
-                self.__admit(service_url, service_target)
+                for service_url, service_target in self.__services:
+                    self.__admit(service_url, service_target)
 
-            cfg = config or HttpConfig()
-            self.__base_url = base_url
-            self.__max_response_bytes = cfg.max_response_bytes
-            self.__retry_after_headers = cfg.retry_after_headers
-            self.__default_headers = dict(default_headers or {})
+                cfg = config or HttpConfig()
+                self.__base_url = base_url
+                self.__max_response_bytes = cfg.max_response_bytes
+                self.__retry_after_headers = cfg.retry_after_headers
+                self.__default_headers = dict(default_headers or {})
 
-            # A cap holds only on codings decoded here step by step, so ask for no other.
-            if cfg.max_response_bytes is not None and not any(
-                name.lower() == "accept-encoding" for name in self.__default_headers
-            ):
-                self.__default_headers["Accept-Encoding"] = _ACCEPT_ENCODING_UNDER_CAP
+                # A cap holds only on codings decoded here step by step, so ask for no other.
+                if cfg.max_response_bytes is not None and not any(
+                    name.lower() == "accept-encoding" for name in self.__default_headers
+                ):
+                    self.__default_headers["Accept-Encoding"] = _ACCEPT_ENCODING_UNDER_CAP
 
-            timeout = httpx.Timeout(cfg.timeout.total_seconds())
-            client_kwargs: dict[str, Any] = {
-                "timeout": timeout,
-                "follow_redirects": cfg.follow_redirects,
-                "headers": self.__default_headers,
-                # httpx runs it before every hop, a followed redirect included.
-                "event_hooks": {"request": [self.__judge_destination]},
-            }
+                timeout = httpx.Timeout(cfg.timeout.total_seconds())
+                client_kwargs: dict[str, Any] = {
+                    "timeout": timeout,
+                    "follow_redirects": cfg.follow_redirects,
+                    "headers": self.__default_headers,
+                    # httpx runs it before every hop, a followed redirect included.
+                    "event_hooks": {"request": [self.__judge_destination]},
+                }
 
-            # Given to the client, not to a transport of forze's own: httpx then carries it to
-            # the proxy routes it builds from the environment, so no route changes.
-            if transport is None and (verify := policy_verify(guard)) is not None:
-                client_kwargs["verify"] = verify
+                # Given to the client, not to a transport of forze's own: httpx then carries it to
+                # the proxy routes it builds from the environment, so no route changes.
+                if transport is None and (verify := policy_verify(guard)) is not None:
+                    client_kwargs["verify"] = verify
 
-            if base_url is not None:
-                client_kwargs["base_url"] = base_url
+                if base_url is not None:
+                    client_kwargs["base_url"] = base_url
 
-            if transport is not None:
-                client_kwargs["transport"] = transport
+                if transport is not None:
+                    client_kwargs["transport"] = transport
 
-            self.__client = httpx.AsyncClient(**client_kwargs)
+                self.__client = httpx.AsyncClient(**client_kwargs)
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             self.__transport = transport
             self.__observe_connections()
             owned = True
@@ -517,8 +523,13 @@ class HttpClient(HttpClientPort):
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
 
-        for url, leg_target in legs:
-            guard.admit(self.__leg(url, leg_target))
+        try:
+            for url, leg_target in legs:
+                guard.admit(self.__leg(url, leg_target), owner=id(self))
+
+        except BaseException:
+            guard.forget(id(self))
+            raise
 
         # What the open connections showed the old guard is reported to this one instead.
         if guard is not self.__guard:
@@ -589,7 +600,7 @@ class HttpClient(HttpClientPort):
             evidence.observe(target, id(self), (url.host, url.port or 443), tls, at=handshake)
 
     def __admit(self, url: str, target: str) -> None:
-        self.__guard.admit(self.__leg(url, target))
+        self.__guard.admit(self.__leg(url, target), owner=id(self))
         self.__admitted.append(url)
 
     async def __judge_destination(self, request: httpx.Request) -> None:
@@ -599,7 +610,7 @@ class HttpClient(HttpClientPort):
             return
 
         # A destination of its own, judged under the client's target; not admitted for later.
-        self.__guard.admit(self.__leg(url, self.__target))
+        self.__guard.admit(self.__leg(url, self.__target), owner=id(self))
 
     def admit_service(
         self, base_url: str, *, target: str, transport_guard: TransportGuard | None = None

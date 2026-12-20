@@ -412,23 +412,33 @@ class ContainerEngine:
         """
 
         transport, base_url = endpoint(docker_host)
-        (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(
-            leg(docker_host, target=transport_target)
-        )
+        guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+        guard.admit(leg(docker_host, target=transport_target), owner=id(self))
         self._docker_host = docker_host
         self._timeout = timeout
-        self._client = httpx.AsyncClient(
-            transport=transport,
-            base_url=base_url,
-            # No total timeout: the run's own budget is the deadline, and a second one here
-            # would cut a legitimately long container off at a number nobody chose.
-            timeout=httpx.Timeout(None, connect=timeout),
-        )
+        self._guard = guard
+
+        try:
+            self._client = httpx.AsyncClient(
+                transport=transport,
+                base_url=base_url,
+                # No total timeout: the run's own budget is the deadline, and a second one here
+                # would cut a legitimately long container off at a number nobody chose.
+                timeout=httpx.Timeout(None, connect=timeout),
+            )
+
+        except BaseException:
+            guard.forget(id(self))
+            raise
 
     # ....................... #
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        try:
+            await self._client.aclose()
+
+        finally:
+            self._guard.forget(id(self))
 
     # ....................... #
 

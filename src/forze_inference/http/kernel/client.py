@@ -189,42 +189,47 @@ class InferenceHttpClient(InferenceHttpClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             injected = transport is not None or transport_factory is not None
             leg = endpoint_leg(base_url, target=transport_target, guard=guard, injected=injected)
-            guard.admit(leg)
+            guard.admit(leg, owner=id(self))
             self.__leg = leg
             self.__guard = self.__built_with = guard
             self.__target = transport_target
             self.__injected = injected
-            # httpx reads the proxy environment once, as the client is built below.
-            self.__proxied = frozenset() if injected else env_proxied_schemes()
-            client_kwargs: dict[str, Any] = {
-                "base_url": base_url,
-                "timeout": httpx.Timeout(timeout_s),
-                "headers": dict(default_headers or {}),
-                "event_hooks": {"request": [self.__judge_destination]},
-            }
-
-            # On the client rather than a transport, so httpx keeps the environment proxy.
-            if not injected and guard.policy.asks_for_context:
-                client_kwargs["verify"] = guard.policy.client_context(
-                    driver_default=httpx.create_ssl_context
-                )
-
-            used = transport_factory() if transport_factory is not None else transport
-            taken = True
-
-            if used is not None:
-                client_kwargs["transport"] = used
-
-            # The client owns the transport once it exists; until then nothing does, so a
-            # client that cannot be built, as for a base URL with no valid port, closes it.
             try:
-                self.__client = httpx.AsyncClient(**client_kwargs)
-                self.__transport = used
+                # httpx reads the proxy environment once, as the client is built below.
+                self.__proxied = frozenset() if injected else env_proxied_schemes()
+                client_kwargs: dict[str, Any] = {
+                    "base_url": base_url,
+                    "timeout": httpx.Timeout(timeout_s),
+                    "headers": dict(default_headers or {}),
+                    "event_hooks": {"request": [self.__judge_destination]},
+                }
+
+                # On the client rather than a transport, so httpx keeps the environment proxy.
+                if not injected and guard.policy.asks_for_context:
+                    client_kwargs["verify"] = guard.policy.client_context(
+                        driver_default=httpx.create_ssl_context
+                    )
+
+                used = transport_factory() if transport_factory is not None else transport
+                taken = True
+
+                if used is not None:
+                    client_kwargs["transport"] = used
+
+                # The client owns the transport once it exists; until then nothing does, so a
+                # client that cannot be built, as for a base URL with no valid port, closes it.
+                try:
+                    self.__client = httpx.AsyncClient(**client_kwargs)
+                    self.__transport = used
+
+                except BaseException:
+                    if used is not None:
+                        await used.aclose()
+
+                    raise
 
             except BaseException:
-                if used is not None:
-                    await used.aclose()
-
+                guard.forget(id(self))
                 raise
 
         try:
@@ -242,7 +247,11 @@ class InferenceHttpClient(InferenceHttpClientPort):
         # Opened by an earlier call: a guard this one brings judges the open leg too, and every
         # request to another origin from then on.
         if not taken and transport_guard is not None and self.__leg is not None:
-            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target), owner=id(self))
+
+            if transport_guard is not self.__guard:
+                self.__guard.forget(id(self))
+
             self.__guard = transport_guard
             self.__target = transport_target
 
@@ -260,7 +269,8 @@ class InferenceHttpClient(InferenceHttpClientPort):
                     guard=self.__built_with,
                     injected=self.__injected,
                     proxied_schemes=self.__proxied,
-                )
+                ),
+                owner=id(self),
             )
 
     # ....................... #
@@ -327,6 +337,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
             await self.__client.aclose()
             self.__client = None
             self.__transport = None
+            self.__guard.forget(id(self))
 
     async def close(self) -> None:
         await self.__lifecycle.close(self.aclose)

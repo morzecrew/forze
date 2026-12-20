@@ -55,6 +55,8 @@ class InngestClient(InngestClientPort):
 
     __judged: bool = attrs.field(default=False, init=False)
     """Whether a guard has judged the client's legs."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the client's admitted legs."""
 
     # ....................... #
 
@@ -77,9 +79,20 @@ class InngestClient(InngestClientPort):
         """
 
         guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+        previous = self.__guard
 
-        for leg in transport.legs(self._sdk, target=transport_target):
-            guard.admit(leg)
+        try:
+            for leg in transport.legs(self._sdk, target=transport_target):
+                guard.admit(leg, owner=id(self))
+
+        except BaseException:
+            guard.forget(id(self))
+            raise
+
+        if guard is not previous:
+            previous.forget(id(self))
+
+        self.__guard = guard
 
         self.__judged = True
 
@@ -97,6 +110,8 @@ class InngestClient(InngestClientPort):
         No-op: the Inngest SDK holds no persistent connection (events are sent
         over per-call HTTP), matching the previous routed-pool disposal.
         """
+
+        self.__guard.forget(id(self))
 
     # ....................... #
 

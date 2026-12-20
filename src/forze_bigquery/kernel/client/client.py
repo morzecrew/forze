@@ -162,6 +162,8 @@ class BigQueryClient(BigQueryClientPort):
         factory=OwnedTempPath.empty,
         init=False,
     )
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
     __api_root: str | None = attrs.field(default=None, init=False)
     __api_is_dev: bool = attrs.field(default=False, init=False)
     __session: Any = attrs.field(default=None, init=False)
@@ -222,8 +224,13 @@ class BigQueryClient(BigQueryClientPort):
                             self.__leg,
                             target=transport_target,
                             accepts_context=self.__leg.accepts_context and anchored,
-                        )
+                        ),
+                        owner=id(self),
                     )
+
+                    if transport_guard is not self.__guard:
+                        self.__guard.forget(id(self))
+                        self.__guard = transport_guard
 
                 return
 
@@ -231,16 +238,22 @@ class BigQueryClient(BigQueryClientPort):
             api_root, api_is_dev = emulator_root(allow_insecure=self.allow_insecure_emulator)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(api_root, target=transport_target, policy=guard.policy)
-            guard.admit(leg)
-            session = transport.session(leg, guard.policy)
-            self.__leg, self.__ca_file = leg, guard.policy.ca_file
+            guard.admit(leg, owner=id(self))
+            self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
 
-            self.__project_id = project_id
-            self.__config = cfg
-            self.__credential_path = OwnedTempPath(
-                path=service_file,
-                owned=service_file_owned,
-            )
+            try:
+                session = transport.session(leg, guard.policy)
+
+                self.__project_id = project_id
+                self.__config = cfg
+                self.__credential_path = OwnedTempPath(
+                    path=service_file,
+                    owned=service_file_owned,
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
 
             self.__api_root = api_root
             self.__api_is_dev = api_is_dev
@@ -290,6 +303,7 @@ class BigQueryClient(BigQueryClientPort):
                 self.__api_root = None
                 self.__api_is_dev = False
 
+            self.__guard.forget(id(self))
             errors = [e for e in (session_error, cred_error) if e is not None]
 
             if len(errors) == 1:

@@ -107,38 +107,43 @@ class KafkaClient(KafkaClientPort):
             leg = transport.leg(
                 bootstrap_servers, config, target=transport_target, policy=guard.policy
             )
-            guard.admit(leg)
+            guard.admit(leg, owner=id(self))
             self.__opened = self.__leg = leg
             self.__guard, self.__ca_file = guard, guard.policy.ca_file
             opened = True
 
-            self.__bootstrap = bootstrap_servers
-            self.__config = config
-            self.__ssl_context = transport.context(config, guard.policy)
-
-            producer = AIOKafkaProducer(
-                bootstrap_servers=bootstrap_servers,
-                acks=config.acks,
-                enable_idempotence=config.enable_idempotence,
-                compression_type=config.compression_type,
-                linger_ms=config.linger_ms,
-                request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
-                **self.__security_kwargs(),
-            )
-            admin = AIOKafkaAdminClient(
-                bootstrap_servers=bootstrap_servers,
-                request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
-                **self.__security_kwargs(),
-            )
-
-            await producer.start()
             try:
-                await admin.start()
-            except BaseException:  # pragma: no cover - admin start is an infra fault
-                # Roll back the started producer so a failed init leaves no live
-                # client behind and the ready check stays False.
-                with suppress(Exception):
-                    await producer.stop()
+                self.__bootstrap = bootstrap_servers
+                self.__config = config
+                self.__ssl_context = transport.context(config, guard.policy)
+
+                producer = AIOKafkaProducer(
+                    bootstrap_servers=bootstrap_servers,
+                    acks=config.acks,
+                    enable_idempotence=config.enable_idempotence,
+                    compression_type=config.compression_type,
+                    linger_ms=config.linger_ms,
+                    request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
+                    **self.__security_kwargs(),
+                )
+                admin = AIOKafkaAdminClient(
+                    bootstrap_servers=bootstrap_servers,
+                    request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
+                    **self.__security_kwargs(),
+                )
+
+                await producer.start()
+                try:
+                    await admin.start()
+                except BaseException:  # pragma: no cover - admin start is an infra fault
+                    # Roll back the started producer so a failed init leaves no live
+                    # client behind and the ready check stays False.
+                    with suppress(Exception):
+                        await producer.stop()
+                    raise
+
+            except BaseException:
+                guard.forget(id(self))
                 raise
 
             # Publish both only once both started — the ready lambda then flips.
@@ -163,8 +168,12 @@ class KafkaClient(KafkaClientPort):
                 accepts_context=self.__opened.accepts_context and anchored,
             )
             # Bound before it judges: a guard that refuses the open leg refuses each consumer too.
+            previous = self.__guard
             self.__leg, self.__guard = leg, transport_guard
-            transport_guard.admit(leg)
+            transport_guard.admit(leg, owner=id(self))
+
+            if transport_guard is not previous:
+                previous.forget(id(self))
 
     # ....................... #
 
@@ -172,7 +181,7 @@ class KafkaClient(KafkaClientPort):
         """Judge the client's leg before a consumer connects on it, as its producer's was."""
 
         if self.__leg is not None:
-            self.__guard.admit(self.__leg)
+            self.__guard.admit(self.__leg, owner=id(self))
 
     # ....................... #
 
@@ -206,6 +215,7 @@ class KafkaClient(KafkaClientPort):
                 logger.warning("Kafka close: admin close failed", exc_info=True)
             self.__admin = None
 
+        self.__guard.forget(id(self))
         logger.trace("Kafka client closed")
 
     # ....................... #

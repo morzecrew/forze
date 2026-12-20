@@ -205,6 +205,8 @@ class GCSClient(GCSClientPort):
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
     __ca_file: str | None = attrs.field(default=None, init=False)
     """The policy CA file the open session's context was built with, if any."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
     __project_id: str | None = attrs.field(default=None, init=False)
     __config: GCSConfig | None = attrs.field(default=None, init=False)
     __credential_path: OwnedTempPath = attrs.field(
@@ -273,38 +275,44 @@ class GCSClient(GCSClientPort):
             leg = transport.leg(
                 api_root, api_is_dev=api_is_dev, target=transport_target, policy=guard.policy
             )
-            guard.admit(leg)
-            self.__leg, self.__ca_file = leg, guard.policy.ca_file
+            guard.admit(leg, owner=id(self))
+            self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
             opened = True
 
-            key_file = service_file
-
-            if key_file is None and config is not None:
-                key_file = config.service_file
-
-            self.__session = transport.session(leg, guard.policy)
-
             try:
-                # `api_is_dev` is always explicit: left out, the library treats any api_root
-                # as an emulator.
-                self.__storage = Storage(
-                    service_file=key_file,
-                    # The library types its session as requests' where it is built for REST.
-                    session=cast(Any, self.__session),
-                    api_root=api_root,
-                    api_is_dev=api_is_dev,
-                )
+                key_file = service_file
+
+                if key_file is None and config is not None:
+                    key_file = config.service_file
+
+                self.__session = transport.session(leg, guard.policy)
+
+                try:
+                    # `api_is_dev` is always explicit: left out, the library treats any api_root
+                    # as an emulator.
+                    self.__storage = Storage(
+                        service_file=key_file,
+                        # The library types its session as requests' where it is built for REST.
+                        session=cast(Any, self.__session),
+                        api_root=api_root,
+                        api_is_dev=api_is_dev,
+                    )
+
+                except BaseException:
+                    # A key file that does not load leaves no session open behind it.
+                    if self.__session is not None:
+                        await self.__session.close()
+                        self.__session = None
+
+                    raise
+
+                # Taken over only once the client is built, so a failed call leaves it to the caller.
+                self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
 
             except BaseException:
-                # A key file that does not load leaves no session open behind it.
-                if self.__session is not None:
-                    await self.__session.close()
-                    self.__session = None
-
+                guard.forget(id(self))
                 raise
 
-            # Taken over only once the client is built, so a failed call leaves it to the caller.
-            self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
             logger.trace("GCS client connected", project_id=project_id)
 
         await self.__lifecycle.initialize(
@@ -322,8 +330,13 @@ class GCSClient(GCSClientPort):
                     self.__leg,
                     target=transport_target,
                     accepts_context=self.__leg.accepts_context and anchored,
-                )
+                ),
+                owner=id(self),
             )
+
+            if transport_guard is not self.__guard:
+                self.__guard.forget(id(self))
+                self.__guard = transport_guard
 
     # ....................... #
 
@@ -383,6 +396,7 @@ class GCSClient(GCSClientPort):
         except Exception as e:
             cred_error = e
 
+        self.__guard.forget(id(self))
         errors = [e for e in (close_error, cred_error) if e is not None]
 
         if len(errors) == 1:

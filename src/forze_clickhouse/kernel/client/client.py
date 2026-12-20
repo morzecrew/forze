@@ -70,6 +70,8 @@ class ClickHouseClient(ClickHouseClientPort):
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
     # ....................... #
 
     def query_timeout_limit(self) -> timedelta | None:
@@ -102,32 +104,44 @@ class ClickHouseClient(ClickHouseClientPort):
             if self.__client is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    transport_guard.admit(
+                        attrs.evolve(self.__leg, target=transport_target), owner=id(self)
+                    )
+
+                    if transport_guard is not self.__guard:
+                        self.__guard.forget(id(self))
+                        self.__guard = transport_guard
 
                 return
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(config, target=transport_target)
-            guard.admit(leg)
-            self.__leg = leg
+            guard.admit(leg, owner=id(self))
+            self.__leg, self.__guard = leg, guard
 
-            self.__config = config
-            timeout_sec = int(config.timeout.total_seconds())
-            read_timeout_sec = _read_timeout_sec(config.timeout)
-            self.__client = await create_async_client(  # type: ignore[reportUnknownReturnType]
-                host=config.host,
-                port=config.port,
-                username=config.username,
-                password=config.password.get_secret_value(),
-                database=config.database,
-                secure=config.secure,
-                ca_cert=transport.ca_cert(config, guard.policy),
-                connect_timeout=timeout_sec,
-                send_receive_timeout=read_timeout_sec,
-                connector_limit=config.connector_limit,
-                connector_limit_per_host=config.connector_limit_per_host,
-                keepalive_timeout=config.keepalive_timeout.total_seconds(),
-            )
+            try:
+                self.__config = config
+                timeout_sec = int(config.timeout.total_seconds())
+                read_timeout_sec = _read_timeout_sec(config.timeout)
+                self.__client = await create_async_client(  # type: ignore[reportUnknownReturnType]
+                    host=config.host,
+                    port=config.port,
+                    username=config.username,
+                    password=config.password.get_secret_value(),
+                    database=config.database,
+                    secure=config.secure,
+                    ca_cert=transport.ca_cert(config, guard.policy),
+                    connect_timeout=timeout_sec,
+                    send_receive_timeout=read_timeout_sec,
+                    connector_limit=config.connector_limit,
+                    connector_limit_per_host=config.connector_limit_per_host,
+                    keepalive_timeout=config.keepalive_timeout.total_seconds(),
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             logger.trace(
                 "ClickHouse client connected",
                 host=config.host,
@@ -146,6 +160,7 @@ class ClickHouseClient(ClickHouseClientPort):
                 logger.trace("ClickHouse client closed")
 
             self.__config = None
+            self.__guard.forget(id(self))
 
     # ....................... #
 

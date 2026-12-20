@@ -169,13 +169,21 @@ class TransportEvidence:
     # ....................... #
 
     def admitted(
-        self, leg: TransportLeg, transport: TransportPolicy, *, tenant: Hashable | None = None
+        self,
+        leg: TransportLeg,
+        transport: TransportPolicy,
+        *,
+        tenant: Hashable | None = None,
+        owner: Hashable | None = None,
     ) -> None:
         """Record *leg*, admitted under *transport*: probe it in the background where its
         driver takes a context forze builds, else record it as unobservable. Once per source.
 
         :param tenant: For a tenant-routed pool, an opaque key for the tenant's client, kept in
             memory only; ``None`` for a deployment's own client.
+        :param owner: For a direct client, an opaque key for the client that admitted the leg,
+            kept in memory only and handed to :meth:`forget` when it closes or fails to
+            construct; ``None`` keeps the source ownerless. Ignored when *tenant* is given.
         """
 
         declared = leg.channel != "tcp" and transport.local_leg(leg.target) is not None
@@ -185,7 +193,7 @@ class TransportEvidence:
             return
 
         origin: Origin = (leg.host or "", leg.port)
-        key: _SourceKey = (tenant, "leg", origin)
+        key: _SourceKey = (tenant if tenant is not None else owner, "leg", origin)
 
         with self._lock:
             target = self._targets.get(leg.target)
@@ -295,8 +303,10 @@ class TransportEvidence:
     # ....................... #
 
     def forget(self, owner: Hashable) -> None:
-        """Drop every source *owner* holds: a tenant's client the pool evicted, or a client
-        that closed. A target no source is left on is dropped from the ledger."""
+        """Drop every source *owner* holds: a tenant's client the pool evicted, a direct
+        client that closed or failed to construct, or the ownerless sources of an
+        :meth:`admitted` call given neither *tenant* nor *owner*. A target no source is left
+        on is dropped from the ledger."""
 
         with self._lock:
             for name, target in list(self._targets.items()):

@@ -151,6 +151,8 @@ class RabbitMQClient(RabbitMQClientPort):
     __ca_file: str | None = attrs.field(default=None, init=False)
     """The policy CA file the open connection's context was built with, if any."""
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     # ....................... #
     # Lifecycle
@@ -186,16 +188,22 @@ class RabbitMQClient(RabbitMQClientPort):
             resolved_dsn = dsn.get_secret_value() if isinstance(dsn, SecretStr) else dsn
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(resolved_dsn, target=transport_target, policy=guard.policy)
-            guard.admit(leg)
-            self.__leg, self.__ca_file = leg, guard.policy.ca_file
+            guard.admit(leg, owner=id(self))
+            self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
             opened = True
 
-            self.__config = config
-            self.__connection = await connect_robust(
-                _with_heartbeat(resolved_dsn, config.heartbeat),
-                timeout=config.connect_timeout.total_seconds(),
-                ssl_context=transport.context(resolved_dsn, guard.policy),
-            )
+            try:
+                self.__config = config
+                self.__connection = await connect_robust(
+                    _with_heartbeat(resolved_dsn, config.heartbeat),
+                    timeout=config.connect_timeout.total_seconds(),
+                    ssl_context=transport.context(resolved_dsn, guard.policy),
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             logger.trace("RabbitMQ connection opened")
 
         await self.__lifecycle.initialize(
@@ -213,8 +221,13 @@ class RabbitMQClient(RabbitMQClientPort):
                     self.__leg,
                     target=transport_target,
                     accepts_context=self.__leg.accepts_context and anchored,
-                )
+                ),
+                owner=id(self),
             )
+
+            if transport_guard is not self.__guard:
+                self.__guard.forget(id(self))
+                self.__guard = transport_guard
 
     # ....................... #
 
@@ -255,6 +268,7 @@ class RabbitMQClient(RabbitMQClientPort):
         # should surface the no-poison-sink warning again.
         self.__dead_letter_ready = False
         self.__poison_drop_warned_queues.clear()
+        self.__guard.forget(id(self))
 
     # ....................... #
 
