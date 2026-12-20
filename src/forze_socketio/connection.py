@@ -27,6 +27,7 @@ from typing import (
     final,
 )
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 import attrs
 from socketio.async_server import AsyncServer
@@ -295,6 +296,31 @@ async def _best_effort[**P](
 _FLOOR_SESSION_KEY: Final[str] = "forze.security_floor"
 """Session key holding the security floor and its revision when the connection's credential was
 last verified; the expiry sweep disconnects it once the revision moves."""
+
+_CONNECTION_LOCK_ATTR: Final[str] = "_forze_realtime_connection_locks"
+"""Server attribute holding the per-connection locks shared by reauth and the sweep."""
+
+
+def _connection_lock(sio: AsyncServer, sid: str, namespace: str) -> asyncio.Lock:
+    """The per-connection lock serializing a reauth's identity write and the sweep's
+    disconnect, so a completed reauth wins over the sweep's stale snapshot."""
+
+    locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] | None = getattr(
+        sio, _CONNECTION_LOCK_ATTR, None
+    )
+
+    if locks is None:
+        locks = WeakValueDictionary()
+        setattr(sio, _CONNECTION_LOCK_ATTR, locks)
+
+    key = (namespace, sid)
+    lock = locks.get(key)
+
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+
+    return lock
 
 
 def _serving_context(runtime: ExecutionRuntime) -> ExecutionContext:
@@ -572,24 +598,28 @@ class _ConnectionLifecycle:
 
         # The resolve awaited: the connection may have ended since — a later connect of the
         # namespace on the same transport shares its session — or another reauth refreshed
-        # it. The identity is checked and written with no await between.
-        if not self.sio.manager.is_connected(sid, self.namespace):
-            return build_core_exception_ack(
-                exc.authentication("The connection ended during reauth — reconnect")
-            )
+        # it. Serialized per connection with the sweep's snapshot-to-disconnect, so a
+        # reauth completing before the sweep's disconnect wins over its stale snapshot.
+        async with _connection_lock(self.sio, sid, self.namespace):
+            if not self.sio.manager.is_connected(sid, self.namespace):
+                return build_core_exception_ack(
+                    exc.authentication("The connection ended during reauth — reconnect")
+                )
 
-        session = await self.sio.get_session(sid, namespace=self.namespace)
+            session = await self.sio.get_session(sid, namespace=self.namespace)
 
-        if session.get(CONNECTION_SESSION_KEY) is not current:
-            return build_core_exception_ack(
-                exc.conflict("The connection's identity changed during this reauth; not applied")
-            )
+            if session.get(CONNECTION_SESSION_KEY) is not current:
+                return build_core_exception_ack(
+                    exc.conflict(
+                        "The connection's identity changed during this reauth; not applied"
+                    )
+                )
 
-        session[IDENTITY_SESSION_KEY] = refreshed.authn
-        session[AUTHN_ADMISSION_SESSION_KEY] = authn_admission
-        session[CONNECTION_SESSION_KEY] = refreshed
-        session[_FLOOR_SESSION_KEY] = floor_mark
-        await self.sio.save_session(sid, session, namespace=self.namespace)
+            session[IDENTITY_SESSION_KEY] = refreshed.authn
+            session[AUTHN_ADMISSION_SESSION_KEY] = authn_admission
+            session[CONNECTION_SESSION_KEY] = refreshed
+            session[_FLOOR_SESSION_KEY] = floor_mark
+            await self.sio.save_session(sid, session, namespace=self.namespace)
 
         return {"ok": True}
 
@@ -1199,6 +1229,28 @@ async def _session_of(sio: AsyncServer, sid: str, namespace: str) -> dict[str, A
 # ....................... #
 
 
+def _sweep_targets(session: Mapping[str, Any], moment: datetime) -> bool:
+    """Whether *session* belongs to a connection the sweep must end: its credential has
+    expired, or it was verified before the security floor last changed."""
+
+    connection: RealtimeConnection | None = session.get(CONNECTION_SESSION_KEY)
+
+    if connection is None:
+        return False
+
+    mark: tuple[SecurityFloorState, int] | None = session.get(_FLOOR_SESSION_KEY)
+
+    if mark is not None:
+        mark[0].drop_expired()  # a grant's end that nothing else saw moves it here
+
+    stale = mark is not None and mark[0].revision != mark[1]
+
+    return stale or connection.is_expired(moment)
+
+
+# ....................... #
+
+
 async def sweep_expired_connections(
     sio: AsyncServer,
     *,
@@ -1222,22 +1274,23 @@ async def sweep_expired_connections(
         # gone, transport hiccup) must not shield every later socket from the sweep —
         # that would extend expired credentials past their lifetime for as long as the
         # early failure persists. CancelledError is a BaseException and still propagates.
+        #
+        # The first read decides whether to take the connection's lock; the close is
+        # re-judged from a fresh read under that lock, serialized with reauth's identity
+        # write. A reauth completing after the first snapshot but before the disconnect
+        # therefore wins, while one starting after the lock waits for the disconnect.
         try:
             session = await _session_of(sio, sid, namespace)
 
-            if session is None:
+            if session is None or not _sweep_targets(session, moment):
                 continue
 
-            connection: RealtimeConnection | None = session.get(CONNECTION_SESSION_KEY)
+            async with _connection_lock(sio, sid, namespace):
+                refreshed = await _session_of(sio, sid, namespace)
 
-            mark: tuple[SecurityFloorState, int] | None = session.get(_FLOOR_SESSION_KEY)
+                if refreshed is None or not _sweep_targets(refreshed, moment):
+                    continue
 
-            if mark is not None:
-                mark[0].drop_expired()  # a grant's end that nothing else saw moves it here
-
-            stale = mark is not None and mark[0].revision != mark[1]
-
-            if connection is not None and (stale or connection.is_expired(moment)):
                 await sio.disconnect(sid, namespace=namespace)
                 dropped += 1
 
