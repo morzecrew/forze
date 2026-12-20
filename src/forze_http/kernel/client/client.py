@@ -762,6 +762,7 @@ class HttpClient(HttpClientPort):
 
     def __admit(self, url: str, target: str, context: ssl.SSLContext | None = None) -> None:
         context = self.__verify if context is None else context
+        self.__admitted = [each for each in self.__admitted if each != (url, target)]
         self.__guard.admit(self.__leg(url, target, context), context=context)
         self.__admitted.append((url, target))
 
@@ -844,6 +845,7 @@ class HttpClient(HttpClientPort):
 
         if transport_guard is not None and transport_guard is not self.__guard:
             # The service is among the open legs it judges, on the context it runs on.
+            self.__admitted = [each for each in self.__admitted if each != (base_url, target)]
             self.__adopt(transport_guard, self.__target)
             self.__admitted.append((base_url, target))
 

@@ -1264,6 +1264,33 @@ class TestAnHttpClient:
         assert caught.value.details["target"] == "B"  # type: ignore[index]
         assert peer.accepts == 0
 
+    async def test_a_failed_re_admission_removes_the_service_s_previous_admission(
+        self, pki: Pki
+    ) -> None:
+        guard, _ = _strict(ca_file=pki.ca_file, ttl=timedelta(milliseconds=20))
+        client = HttpClient()
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            await client.initialize(
+                peer.url, transport_guard=guard, transport_target="forze_http:a"
+            )
+            url = peer.url
+            client.admit_service(f"{url}/v1", target="http_service:svc")
+            time.sleep(0.05)
+            peer.__exit__(None, None, None)
+
+            try:
+                with pytest.raises(CoreException):
+                    client.admit_service(f"{url}/v1", target="http_service:svc")
+
+                with pytest.raises(CoreException) as caught:
+                    await client.request("GET", f"{url}/v1/entries")
+
+            finally:
+                await client.close()
+
+        _refused(caught, "http_service:svc")
+
     async def test_a_service_s_own_client_is_not_opened_under_a_changed_proxy_environment(
         self, pki: Pki, monkeypatch: pytest.MonkeyPatch
     ) -> None:
