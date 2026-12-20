@@ -352,6 +352,8 @@ class HttpClient(HttpClientPort):
     reported once to each, as of then."""
     __verify: ssl.SSLContext | None = attrs.field(default=None, init=False)
     """The context the open client's handshakes run on, where forze built one."""
+    __verify_policy: TransportPolicy | None = attrs.field(default=None, init=False)
+    """The policy that built :attr:`__verify`, or the one the shared client would use."""
     __settings: dict[str, Any] = attrs.field(factory=dict, init=False)
     """What the open client was built with, apart from its context, its hooks and its base."""
     __lanes: list[tuple[str, ssl.SSLContext, httpx.AsyncClient]] = attrs.field(
@@ -459,10 +461,10 @@ class HttpClient(HttpClientPort):
             self.__admitted = []
             # Given to the client, not to a transport of forze's own: httpx then carries it to
             # the proxy routes it builds from the environment, so no route changes.
-            verify = (
-                None if transport is not None else policy_verify(guard.policy_for(transport_target))
-            )
+            verify_policy = guard.policy_for(transport_target)
+            verify = None if transport is not None else policy_verify(verify_policy)
             self.__verify = verify
+            self.__verify_policy = verify_policy
             self.__held = {}
             lanes: list[tuple[str, ssl.SSLContext]] = []
 
@@ -540,7 +542,7 @@ class HttpClient(HttpClientPort):
         """The leg to *url* from the open client, with the facts of the policy that built the
         context carrying it; the open client's own policy for its shared context."""
 
-        policy = self.__built_with.policy_for(self.__target)
+        policy = self.__shared_policy()
 
         if context is not None and context is not self.__verify:
             policy = next(
@@ -559,6 +561,14 @@ class HttpClient(HttpClientPort):
             injected=self.__injected,
             proxied_schemes=self.__proxied,
         )
+
+    def __shared_policy(self) -> TransportPolicy:
+        """The policy that built the open client's shared context."""
+
+        if self.__verify_policy is not None:
+            return self.__verify_policy
+
+        return self.__built_with.policy_for(self.__target)
 
     def __adopt(self, guard: TransportGuard, target: str) -> None:
         """Judge the open legs with *guard*, the client's own under *target*, then admit every
@@ -621,7 +631,7 @@ class HttpClient(HttpClientPort):
         policy = guard.policy_for(target)
         groups = policy.kex_groups
 
-        if groups == self.__built_with.policy_for(self.__target).kex_groups:
+        if groups == self.__shared_policy().kex_groups:
             return None
 
         shared = next(
@@ -687,7 +697,7 @@ class HttpClient(HttpClientPort):
         ``None`` where none is, and the first service's client carries the request to be
         refused."""
 
-        shared = self.__built_with.policy_for(self.__target).kex_groups
+        shared = self.__shared_policy().kex_groups
         listed = {id(context): groups for groups, context, _ in self.__held.values()}
         permits = [
             self.__held[name][0] if name in self.__held else shared
@@ -874,6 +884,7 @@ class HttpClient(HttpClientPort):
             self.__lanes = []
             self.__held = {}
             self.__verify = None
+            self.__verify_policy = None
             self.__client = None
             self.__transport = None
             self.__base_url = None

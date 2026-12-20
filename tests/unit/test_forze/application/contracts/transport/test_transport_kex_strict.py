@@ -1226,6 +1226,44 @@ class TestAnHttpClient:
         assert set(second.negotiated) == {"X25519MLKEM768"}
         assert _status(second_guard, second_ledger, "http_service:b")[0] == "pass"
 
+    async def test_the_shared_context_keeps_the_facts_that_built_it_after_adoption(
+        self, pki: Pki
+    ) -> None:
+        kex = CryptoRequirement(
+            id="transport.kex",
+            purpose=CryptoPurpose.TRANSPORT,
+            component_prefix="B",
+            permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+        )
+        opening = TransportGuard(
+            policy=TransportPolicy(enforce=True, ca_file=pki.ca_file),
+            production=True,
+            evidence=TransportEvidence(
+                ledger=InMemoryCryptoEvidenceLedger(),
+                policy=CryptoPolicy(name="app/1", requirements=(kex,), mode="enforce"),
+            ),
+        )
+        runtime = TransportGuard(
+            policy=TransportPolicy(enforce=True, min_tls=TlsFloor.TLS1_3),
+            production=True,
+        )
+        client = HttpClient()
+
+        with TlsPeer(mode="tls12", pki=pki) as peer:
+            await client.initialize(transport_guard=opening, transport_target="A")
+            await client.initialize(transport_guard=runtime, transport_target="B")
+
+            try:
+                with pytest.raises(CoreException) as caught:
+                    await client.request("GET", f"{peer.url}/entries")
+
+            finally:
+                await client.close()
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details["target"] == "B"  # type: ignore[index]
+        assert peer.accepts == 0
+
     async def test_a_service_s_own_client_is_not_opened_under_a_changed_proxy_environment(
         self, pki: Pki, monkeypatch: pytest.MonkeyPatch
     ) -> None:
