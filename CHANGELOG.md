@@ -248,6 +248,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An `HttpClient` request under a service whose leg was not admitted is judged under that service's target,** even when an admitted base URL holds it too. An enforcing floor refuses it with `core.transport.refused` before it connects. A guard adoption refused inside the client leaves no service admitted under the weaker guard that stayed in force.
 
+- **A replacement transport policy with a different `ca_file` refuses re-admission of a tenant client still being built,** raising `core.transport.refused` and disposing it; cached tenant clients are evicted, so the next access builds and admits under the new policy.
+
 ## [0.28.0] - 2026-12-05
 
 ### Deprecated
