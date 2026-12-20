@@ -435,7 +435,8 @@ async def _audit(
 @asynccontextmanager
 async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
     """Open the audit port's transaction route when it names one, so the audit row and the floor
-    write commit or roll back together."""
+    write commit or roll back together. Refuses when the floor write would commit on another
+    connection than that transaction."""
     route = _audit_tx_route(ctx)
 
     if route is None:
@@ -443,6 +444,12 @@ async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
         return
 
     async with ctx.tx_ctx.scope(route):
+        # The floor write and its ALLOWED row stand or fall together; a floor store on another
+        # client would commit on its own beside the audit transaction. Fail closed instead.
+        ctx.tx_ctx.assert_enlisted(
+            ctx.doc.command(security_floor_spec()),
+            what=f"Security floor route {SECURITY_FLOOR_SPEC_NAME!r}",
+        )
         yield
 
 

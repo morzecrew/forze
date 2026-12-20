@@ -232,6 +232,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **A security floor raise or recovery grant is refused when the floor store and audit trail do not share a transaction.** Previously the floor write could commit without its `ALLOWED` audit row; now incompatible wiring raises `configuration` (`core.tx.not_enlisted`) before either write.
+
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
 
 - **The Vault client follows a redirect from an `https` address only to another `https` address,** and refuses any other with `infrastructure`. **Breaking** for a Vault that redirects to `http`: serve the redirect target over `https`.

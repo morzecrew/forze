@@ -38,8 +38,13 @@ from forze.application.contracts.crypto import (
     security_floor_spec,
 )
 from forze.application.contracts.crypto.floor import KeyringSealedStore, SecurityFloorUpdate
-from forze.application.contracts.deps import Deps
+from forze.application.contracts.deps import Deps, routed_constant
+from forze.application.contracts.document import (
+    DocumentCommandDepKey,
+    DocumentQueryDepKey,
+)
 from forze.application.contracts.execution import LifecycleStep
+from forze.application.contracts.transaction import TransactionManagerDepKey
 from forze.application.execution import (
     POSTURE_REFUSED,
     CryptoDepsModule,
@@ -69,10 +74,18 @@ from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
 from forze.testing.context import context_from_deps
 from forze_kits.integrations.audit import AuditDepsModule, audit_record_spec
+from forze_kms.local import LockableKeyManagement
 from forze_mock import MockDepsModule, MockKeyManagement, MockRouteConfig, MockState
+from forze_sqlite import (
+    ConfigurableSqliteDocument,
+    ConfigurableSqliteTx,
+    SqliteClient,
+    SqliteDepsModule,
+    SqliteTxManager,
+)
 from tests.support.security_floor import advance_floor_clock, epoch_grant, floor_record
 from tests.support.security_floor_conformance import SECURITY_FLOOR_BATTERY, Check, audit_deps
-from tests.support.sqlite_store import TX, sqlite_store
+from tests.support.sqlite_store import MASTER, TX, sqlite_store
 
 # ----------------------- #
 
@@ -441,6 +454,85 @@ class TestInitAndRaise:
         assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
             ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
         ]
+
+    async def test_a_separate_audit_client_fails_closed_before_the_floor_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        floor_client = SqliteClient(directory=tmp_path / "floor")
+        audit_client = SqliteClient(directory=tmp_path / "audit")
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        audit_documents = ConfigurableSqliteDocument(client=audit_client, store="audit")
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            SqliteDepsModule(
+                client=floor_client,
+                store="floor",
+                documents=["security_floor"],
+                tx=(),
+            )(),
+            routed_constant(
+                frozenset({"audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, audit_documents),
+                    (DocumentCommandDepKey, audit_documents),
+                ],
+            ),
+            routed_constant(
+                frozenset({"audit_tx"}),
+                bindings=[
+                    (
+                        TransactionManagerDepKey,
+                        ConfigurableSqliteTx(client=audit_client, store="audit"),
+                    )
+                ],
+            ),
+            AuditDepsModule(tx_route="audit_tx")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+        original = SqliteTxManager.transaction
+
+        @asynccontextmanager
+        async def failing_commit(
+            self: SqliteTxManager,
+            *,
+            read_only: bool = False,
+            isolation: Any = None,
+        ) -> AsyncIterator[None]:
+            is_root = not self.file.in_transaction()
+            async with original(self, read_only=read_only, isolation=isolation):
+                yield
+                if is_root:
+                    raise RuntimeError("simulated audit commit failure")
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                monkeypatch.setattr(SqliteTxManager, "transaction", failing_commit)
+
+                caught: BaseException | None = None
+
+                try:
+                    await raise_security_floor(ctx, floor, to=3, reason="raise")
+                except BaseException as error:
+                    caught = error
+                finally:
+                    monkeypatch.undo()
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert isinstance(caught, CoreException), (
+                f"the floor write must fail closed; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, audit rows={len(rows)}"
+            )
+            assert caught.code == "core.tx.not_enlisted"
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await floor_client.close()
+            await audit_client.close()
 
 
 class TestAcrossCompositions:
