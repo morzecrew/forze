@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -50,6 +51,7 @@ from forze.application.execution import (
 )
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
+from forze_http.kernel.client import transport as http_transport_module
 from forze_http.kernel.client.client import HttpClient
 from forze_kms.local import LocalKeyManagement
 from tests.support.tls_peer import Pki, TlsPeer, make_pki, wait_for_probes
@@ -1166,6 +1168,36 @@ class TestAnHttpClient:
 
         assert peer.negotiated == ["X25519MLKEM768", "X25519MLKEM768"]
         assert _status(runtime, ledger, "http_service:svc")[0] == "pass"
+
+    async def test_a_request_carried_on_the_shared_client_reports_that_client_s_facts(
+        self, pki: Pki, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        guard, _ = _two_lists(pki, inner="x25519mlkem768")
+        client = HttpClient()
+        policies: dict[str, Any] = {}
+        original = http_transport_module.url_leg
+
+        def spy(url: str, *, target: str, policy: Any, **kwargs: Any) -> Any:
+            policies[target] = policy
+
+            return original(url, target=target, policy=policy, **kwargs)
+
+        monkeypatch.setattr(http_transport_module, "url_leg", spy)
+
+        with TlsPeer(mode="good", pki=pki) as api, TlsPeer(mode="good", pki=pki) as service:
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            client.admit_service(f"{service.url}/v1", target="http_service:legacy")
+            client.admit_service(f"{service.url}/v1/inner", target="http_service:inner")
+
+            try:
+                policies.clear()
+                await client.request("GET", f"{service.url}/v1/inner/entries")
+
+            finally:
+                await client.close()
+
+        # Carried on the shared client, the legacy service is judged with that client's floor.
+        assert policies["http_service:legacy"].min_tls is TlsFloor.TLS1_3
 
     async def test_a_service_s_own_client_is_not_opened_under_a_changed_proxy_environment(
         self, pki: Pki, monkeypatch: pytest.MonkeyPatch

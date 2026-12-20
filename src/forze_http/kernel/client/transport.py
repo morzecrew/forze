@@ -43,11 +43,30 @@ def leg(
     """The leg to *url* from an httpx client, *injected* with a transport or built by forze,
     with the proxy schemes an open client kept (see :func:`url_leg`)."""
 
+    return leg_for_policy(
+        url,
+        target=target,
+        policy=guard.policy_for(target),
+        injected=injected,
+        proxied_schemes=proxied_schemes,
+    )
+
+
+def leg_for_policy(
+    url: str,
+    *,
+    target: str,
+    policy: TransportPolicy,
+    injected: bool,
+    proxied_schemes: frozenset[str] | None = None,
+) -> TransportLeg:
+    """The leg to *url* from an httpx client under an already-resolved *policy*."""
+
     return url_leg(
         url,
         target=target,
         kind="http",
-        policy=guard.policy_for(target),
+        policy=policy,
         injected=injected,
         proxied_schemes=proxied_schemes,
         driver_default=httpx.create_ssl_context,

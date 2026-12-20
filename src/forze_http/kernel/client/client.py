@@ -24,6 +24,7 @@ from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
     TransportGuard,
     TransportLeg,
+    TransportPolicy,
     env_proxied_schemes,
     group_readable,
 )
@@ -35,8 +36,7 @@ from .._logger import logger
 from .cleartext import is_absolute_url
 from .errors import RETRY_AFTER_HEADERS_EXTENSION, exc_interceptor
 from .port import HttpClientPort
-from .transport import leg as transport_leg
-from .transport import policy_verify
+from .transport import leg_for_policy, policy_verify
 from .value_objects import HttpConfig, RetryAfterHeader
 
 # ----------------------- #
@@ -360,12 +360,12 @@ class HttpClient(HttpClientPort):
     """Each service held to another key-exchange group list than the client's, or to none: its
     base URL, and the context and client its requests go through, since one context holds one
     list."""
-    __held: dict[str, tuple[tuple[str, ...] | None, ssl.SSLContext, TransportGuard]] = attrs.field(
+    __held: dict[str, tuple[tuple[str, ...] | None, ssl.SSLContext, TransportPolicy]] = attrs.field(
         factory=dict, init=False
     )
     """Each service target the guard holds to another group list than the client's, or to none
     while the client is held to one, with that list and the context it is admitted and run on,
-    which every target on the list shares, and the guard whose policy built that context."""
+    which every target on the list shares, and the policy that built that context."""
     __overlapping: bool = attrs.field(default=False, init=False)
     """Whether a declared service's base URL is another's or holds it, so that a request may fall
     under several services."""
@@ -536,16 +536,26 @@ class HttpClient(HttpClientPort):
 
     # ....................... #
 
-    def __leg(self, url: str, target: str) -> TransportLeg:
-        """The leg to *url* from the open client: on a service's own context, with the facts
-        that context's guard gives it; else with the facts the open client was built with."""
+    def __leg(self, url: str, target: str, context: ssl.SSLContext | None) -> TransportLeg:
+        """The leg to *url* from the open client, with the facts of the policy that built the
+        context carrying it; the open client's own policy for its shared context."""
 
-        guard = self.__held[target][2] if target in self.__held else self.__built_with
+        policy = self.__built_with.policy_for(self.__target)
 
-        return transport_leg(
+        if context is not None and context is not self.__verify:
+            policy = next(
+                (
+                    held_policy
+                    for _, held_context, held_policy in self.__held.values()
+                    if held_context is context
+                ),
+                policy,
+            )
+
+        return leg_for_policy(
             url,
             target=target,
-            guard=guard,
+            policy=policy,
             injected=self.__injected,
             proxied_schemes=self.__proxied,
         )
@@ -560,7 +570,8 @@ class HttpClient(HttpClientPort):
             legs.insert(0, (self.__base_url, target))
 
         for url, leg_target in legs:
-            guard.admit(self.__leg(url, leg_target), context=self.__service_context(leg_target))
+            context = self.__service_context(leg_target)
+            guard.admit(self.__leg(url, leg_target, context), context=context)
 
         # What the open connections showed the old guard is reported to this one instead.
         if guard is not self.__guard:
@@ -613,16 +624,19 @@ class HttpClient(HttpClientPort):
         if groups == self.__built_with.policy_for(self.__target).kex_groups:
             return None
 
-        shared = next((held for held in self.__held.values() if held[0] == groups), None)
+        shared = next(
+            (held for held in self.__held.values() if held[0] == groups),
+            None,
+        )
 
         if shared is None:
             context = policy.client_context(driver_default=httpx.create_ssl_context)
-            held_guard = guard
+            held_policy = policy
 
         else:
-            context, held_guard = shared[1], shared[2]
+            context, held_policy = shared[1], shared[2]
 
-        self.__held[target] = (groups, context, held_guard)
+        self.__held[target] = (groups, context, held_policy)
 
         return context
 
@@ -738,7 +752,7 @@ class HttpClient(HttpClientPort):
 
     def __admit(self, url: str, target: str, context: ssl.SSLContext | None = None) -> None:
         context = self.__verify if context is None else context
-        self.__guard.admit(self.__leg(url, target), context=context)
+        self.__guard.admit(self.__leg(url, target, context), context=context)
         self.__admitted.append((url, target))
 
     async def __judge_destination(
@@ -770,7 +784,7 @@ class HttpClient(HttpClientPort):
         held = [name for base, name in self.__services if _is_under(url, base)]
 
         for target in dict.fromkeys(held or [self.__target]):
-            self.__guard.admit(self.__leg(url, target), context=context)
+            self.__guard.admit(self.__leg(url, target, context), context=context)
 
     def admit_service(
         self, base_url: str, *, target: str, transport_guard: TransportGuard | None = None
