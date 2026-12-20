@@ -16,7 +16,8 @@ import socket
 import ssl
 import threading
 from collections import Counter
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final, final
 
@@ -250,6 +251,16 @@ class TransportEvidence:
         factory=set[tuple[str, str, str, str]], init=False
     )
     _idle: list[Callable[[], None]] = attrs.field(factory=list[Callable[[], None]], init=False)
+    _txn_depth: int = attrs.field(default=0, init=False)
+    _txn_targets: (
+        dict[str, tuple[_Target, dict[_SourceKey, _Source], bool, datetime | None]] | None
+    ) = attrs.field(default=None, init=False)
+    _txn_ledger: dict[str, CryptoEvidence | None] = attrs.field(
+        factory=dict[str, CryptoEvidence | None], init=False
+    )
+    _txn_logged: set[tuple[str, str, str, str]] = attrs.field(
+        factory=set[tuple[str, str, str, str]], init=False
+    )
 
     # ....................... #
 
@@ -374,6 +385,7 @@ class TransportEvidence:
                     groups=self._groups(leg.target, target.scope),
                 )
                 source = target.sources[key] = _Source(build=build, host=leg.host, port=leg.port)
+                self._refold(leg.target, target)
                 self._probe(leg.target, key, source)
                 return True
 
@@ -396,7 +408,7 @@ class TransportEvidence:
 
                     if all(each.observation is None for each in entry.sources.values()):
                         entry.lapses_at = None
-                        self.ledger.invalidate(leg.target)
+                        self._invalidate_record(leg.target)
 
                     else:
                         self._refold(leg.target, entry)
@@ -662,7 +674,78 @@ class TransportEvidence:
 
                 else:
                     del self._targets[name]
-                    self.ledger.invalidate(name)
+                    self._invalidate_record(name)
+
+    def forget_admitted(self, owner: Hashable) -> None:
+        """Drop every admitted leg source *owner* holds, keeping the sources its connections
+        observed. A target no source is left on is dropped from the ledger."""
+
+        with self._lock:
+            for name, target in list(self._targets.items()):
+                keys = [key for key in target.sources if key[0] == owner and key[1] == "leg"]
+
+                if not keys:
+                    continue
+
+                for key in keys:
+                    del target.sources[key]
+
+                if target.sources:
+                    self._refold(name, target)
+
+                else:
+                    del self._targets[name]
+                    self._invalidate_record(name)
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Undo every evidence change made inside the block when it raises."""
+
+        with self._lock:
+            self._txn_targets = {
+                name: (target, dict(target.sources), target.overflow, target.lapses_at)
+                for name, target in self._targets.items()
+            }
+            self._txn_ledger.clear()
+            self._txn_logged = set(self._logged)
+            self._txn_depth = 1
+
+        try:
+            yield
+
+        except BaseException:
+            with self._lock:
+                snapshot = self._txn_targets or {}
+                self._targets = {
+                    name: attrs.evolve(
+                        target,
+                        sources=dict(sources),
+                        overflow=overflow,
+                        lapses_at=lapses_at,
+                    )
+                    for name, (target, sources, overflow, lapses_at) in snapshot.items()
+                }
+                self._logged = set(self._txn_logged)
+                self._txn_targets = None
+                self._txn_depth = 0
+                self._txn_ledger.clear()
+                self._txn_logged.clear()
+
+            raise
+
+        else:
+            with self._lock:
+                pending = dict(self._txn_ledger)
+                self._txn_targets = None
+                self._txn_depth = 0
+                self._txn_ledger.clear()
+                self._txn_logged.clear()
+
+                for name, record in pending.items():
+                    if record is None:
+                        self._invalidate_record(name)
+                    else:
+                        self._record_evidence(record)
 
     # ....................... #
 
@@ -882,8 +965,22 @@ class TransportEvidence:
         # The record holds until its first live source expires, and is folded again then.
         target.lapses_at = min(expiries, default=now + ttl)
         evidence = self._record(name, target, views, now, target.lapses_at)
-        self.ledger.record(evidence)
+        self._record_evidence(evidence)
         self._log(evidence, now)
+
+    def _record_evidence(self, evidence: CryptoEvidence) -> None:
+        if self._txn_depth:
+            self._txn_ledger[evidence.component] = evidence
+
+        else:
+            self.ledger.record(evidence)
+
+    def _invalidate_record(self, name: str) -> None:
+        if self._txn_depth:
+            self._txn_ledger[name] = None
+
+        else:
+            self.ledger.invalidate(name)
 
     def _record(
         self,

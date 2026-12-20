@@ -277,18 +277,20 @@ class InferenceHttpClient(InferenceHttpClientPort):
                     for url in self.__destinations.values()
                 ]
                 previous = self.__guard
-                adopted_guard.check(leg)
 
-                for origin_leg in origin_legs:
-                    adopted_guard.check(origin_leg)
+                with previous.changing(adopted_guard):
+                    adopted_guard.check(leg)
 
-                if adopted_guard is not previous:
-                    previous.forget(id(self))
+                    for origin_leg in origin_legs:
+                        adopted_guard.check(origin_leg)
 
-                adopted_guard.admit(leg, owner=id(self), context=self.__verify)
+                    if adopted_guard is not previous:
+                        previous.forget(id(self))
 
-                for origin_leg in origin_legs:
-                    adopted_guard.admit(origin_leg, owner=id(self), context=self.__verify)
+                    adopted_guard.admit(leg, owner=id(self), context=self.__verify)
+
+                    for origin_leg in origin_legs:
+                        adopted_guard.admit(origin_leg, owner=id(self), context=self.__verify)
 
                 self.__guard = adopted_guard
                 self.__target = transport_target

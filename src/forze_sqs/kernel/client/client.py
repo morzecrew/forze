@@ -372,12 +372,14 @@ class SQSClient(SQSClientPort):
                 if transport_guard is not None and self.__leg is not None:
                     leg = attrs.evolve(self.__leg, target=transport_target)
                     previous = self.__guard
-                    transport_guard.check(leg)
 
-                    if transport_guard is not previous:
-                        previous.forget(id(self))
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
 
-                    transport_guard.admit(leg, owner=id(self))
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
                     self.__guard = transport_guard
 
                 return

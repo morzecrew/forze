@@ -33,19 +33,48 @@ from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, GuardedLifecycle, bind_time_source, utcnow
 from forze_bigquery.kernel.client import BigQueryClient
 from forze_bigquery.kernel.client import client as bigquery_module
+from forze_clickhouse.kernel.client import ClickHouseClient, ClickHouseConfig
+from forze_clickhouse.kernel.client import client as clickhouse_module
 from forze_duckdb.kernel.client import DuckDbClient
 from forze_duckdb.kernel.client import client as duckdb_module
+from forze_firestore.kernel.client import FirestoreClient
+from forze_firestore.kernel.client import client as firestore_module
 from forze_gcs.kernel.client import GCSClient
 from forze_gcs.kernel.client import client as gcs_module
 from forze_http.kernel.client.client import HttpClient
+from forze_inference.http.kernel import client as inference_module
 from forze_inference.http.kernel.client import InferenceHttpClient
+from forze_inference.sagemaker.kernel import client as sagemaker_module
+from forze_inference.sagemaker.kernel.client import SageMakerRuntimeClient
 from forze_inngest.kernel.client import InngestClient, InngestConfig
 from forze_kafka.kernel.client import KafkaClient, KafkaConfig
 from forze_kafka.kernel.client import client as kafka_module
+from forze_kms.aws.kernel.client import AwsKmsClient
+from forze_kms.aws.kernel.client import client as aws_kms_module
+from forze_kms.gcp.kernel.client import GcpKmsClient
+from forze_kms.gcp.kernel.client import client as gcp_kms_module
+from forze_kms.yc.kernel.client import YcKmsClient
+from forze_kms.yc.kernel.client import client as yc_kms_module
 from forze_meilisearch.kernel.client import MeilisearchClient
 from forze_meilisearch.kernel.client import client as meili_module
+from forze_mongo.kernel.client import MongoClient
+from forze_mongo.kernel.client import client as mongo_module
 from forze_neo4j.kernel.client import Neo4jClient
 from forze_neo4j.kernel.client import client as neo4j_module
+from forze_postgres.kernel.client import PostgresClient
+from forze_postgres.kernel.client import client as postgres_module
+from forze_rabbitmq.kernel.client import RabbitMQClient
+from forze_rabbitmq.kernel.client import client as rabbitmq_module
+from forze_redis.kernel.client import RedisClient
+from forze_redis.kernel.client import client as redis_module
+from forze_s3.kernel.client import S3Client
+from forze_s3.kernel.client import client as s3_module
+from forze_sandbox.container.kernel import client as sandbox_module
+from forze_sandbox.container.kernel.client import ContainerEngine
+from forze_sqs.kernel.client import SQSClient
+from forze_sqs.kernel.client import client as sqs_module
+from forze_temporal.kernel.client import TemporalClient, TemporalConfig
+from forze_temporal.kernel.client import client as temporal_module
 from forze_vault.kernel.client import VaultClient, VaultConfig
 from tests.support.tls_peer import make_pki, wait_for_probes
 
@@ -224,6 +253,44 @@ class TestReworkFindings:
         assert client._InferenceHttpClient__client is None
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
         assert _admitted(evidence) == []
+
+    async def test_inference_http_refused_swap_preserves_the_old_evidence(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
+        policy = CryptoPolicy(name="app/1", requirements=(KEX,), mode="enforce", evidence_ttl=TTL)
+        evidence = TransportEvidence(ledger=ledger, policy=policy)
+        pki = make_pki(tmp_path)
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        allowed = TransportGuard(policy=TransportPolicy(ca_file=pki.ca_file), evidence=evidence)
+        refusing = TransportGuard(
+            policy=TransportPolicy(enforce=True, ca_file=pki.ca_file),
+            production=True,
+            evidence=evidence,
+        )
+        client = InferenceHttpClient()
+        await client.initialize(
+            "https://api.example",
+            transport_guard=allowed,
+            transport_target=TARGET,
+        )
+        before_sources = _sources(evidence)
+        before_record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+        assert before_sources and before_record is not None
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                "https://api.example",
+                transport_guard=refusing,
+                transport_target=TARGET,
+            )
+
+        assert caught.value.code == "core.transport.refused"
+        assert _sources(evidence) == before_sources
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is before_record
+        assert client._InferenceHttpClient__guard is allowed
+        await client.close()
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
 
     async def test_inference_http_guard_swap_transfers_admitted_origins(
         self,
@@ -945,3 +1012,1057 @@ class TestRelease:
 
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
         assert _admitted(evidence) == []
+
+
+class _BlockingConnection:
+    def __init__(self, close_gate: asyncio.Event | None = None) -> None:
+        self.is_closed = False
+        self.close_gate = close_gate
+        self.close_started = asyncio.Event()
+
+    async def close(self) -> None:
+        self.close_started.set()
+
+        if self.close_gate is not None:
+            await self.close_gate.wait()
+
+
+class _BlockingKafkaResource:
+    def __init__(
+        self,
+        *,
+        start_gate: asyncio.Event | None = None,
+        stop_gate: asyncio.Event | None = None,
+    ) -> None:
+        self.start_gate = start_gate
+        self.stop_gate = stop_gate
+        self.started = asyncio.Event()
+        self.stopping = asyncio.Event()
+
+    async def start(self) -> None:
+        self.started.set()
+
+        if self.start_gate is not None:
+            await self.start_gate.wait()
+
+    async def stop(self) -> None:
+        self.stopping.set()
+
+        if self.stop_gate is not None:
+            await self.stop_gate.wait()
+
+    async def close(self) -> None:
+        pass
+
+
+class TestCloseCancellation:
+    async def test_rabbitmq_cancelled_close_before_the_lock_keeps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        connect_started = asyncio.Event()
+        release = asyncio.Event()
+        connection = _BlockingConnection()
+
+        async def connect(*args: Any, **kwargs: Any) -> _BlockingConnection:
+            connect_started.set()
+            await release.wait()
+            return connection
+
+        monkeypatch.setattr(rabbitmq_module, "connect_robust", connect)
+        client = RabbitMQClient()
+        initializing = asyncio.create_task(
+            client.initialize(
+                "amqps://broker.example:5671",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+        )
+        await asyncio.wait_for(connect_started.wait(), 1)
+        closing = asyncio.create_task(client.close())
+        await asyncio.sleep(0)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 5671))]
+        release.set()
+        await initializing
+        await client.close()
+        assert _admitted(evidence) == []
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+
+class _FakeClientCM:
+    def __init__(
+        self,
+        value: Any,
+        *,
+        enter_error: Exception | None = None,
+    ) -> None:
+        self.value = value
+        self.enter_error = enter_error
+        self.exited = False
+
+    async def __aenter__(self) -> Any:
+        if self.enter_error is not None:
+            raise self.enter_error
+
+        return self.value
+
+    async def __aexit__(self, *exc: Any) -> bool:
+        self.exited = True
+        return False
+
+
+class _FakeAwsSession:
+    def __init__(
+        self,
+        value: Any | None = None,
+        *,
+        client_error: Exception | None = None,
+        enter_error: Exception | None = None,
+    ) -> None:
+        self.value = value if value is not None else MagicMock()
+        self.client_error = client_error
+        self.enter_error = enter_error
+        self.created: list[_FakeClientCM] = []
+
+    def client(self, service: str, **kwargs: Any) -> _FakeClientCM:
+        if self.client_error is not None:
+            raise self.client_error
+
+        cm = _FakeClientCM(self.value, enter_error=self.enter_error)
+        self.created.append(cm)
+        return cm
+
+
+async def _reinit_and_close(
+    client: Any,
+    evidence: TransportEvidence,
+    ledger: InMemoryCryptoEvidenceLedger,
+    initialize: Any,
+) -> None:
+    first = _guard(evidence)
+    second = TransportGuard(policy=TransportPolicy(min_tls=TlsFloor.TLS1_2), evidence=evidence)
+
+    await initialize(first)
+    before = _sources(evidence)
+    assert before
+    assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+    await initialize(second)
+    after = _sources(evidence)
+    assert after
+    assert set(after) == set(before)
+    assert all(after[key] is not before[key] for key in before)
+
+    await initialize(second)
+
+    await client.close()
+    assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+    assert _admitted(evidence) == []
+
+
+class TestReworkCoverage:
+    async def test_clickhouse_reinit_and_close_cover_evidence_lifecycle(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(clickhouse_module, "create_async_client", AsyncMock())
+        client = ClickHouseClient()
+        config = ClickHouseConfig(host="olap.example", secure=True)
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(config, transport_guard=guard, transport_target=TARGET)
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            clickhouse_module,
+            "create_async_client",
+            AsyncMock(side_effect=RuntimeError("cannot connect clickhouse")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot connect clickhouse"):
+            await ClickHouseClient().initialize(
+                config,
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_firestore_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(firestore_module, "AsyncClient", MagicMock(return_value=MagicMock()))
+        client = FirestoreClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(project_id="p", transport_guard=guard, transport_target=TARGET)
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            firestore_module,
+            "AsyncClient",
+            MagicMock(side_effect=RuntimeError("cannot build firestore")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot build firestore"):
+            await FirestoreClient().initialize(
+                project_id="p",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_aws_kms_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        session = _FakeAwsSession()
+        monkeypatch.setattr(aws_kms_module.aioboto3, "Session", lambda: session)
+        client = AwsKmsClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                region_name="us-east-1",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            aws_kms_module.aioboto3,
+            "Session",
+            lambda: _FakeAwsSession(enter_error=RuntimeError("cannot enter kms")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot enter kms"):
+            await AwsKmsClient().initialize(
+                region_name="us-east-1",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_gcp_kms_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        built = MagicMock()
+        built.transport.close = AsyncMock()
+        monkeypatch.setattr(
+            gcp_kms_module,
+            "KeyManagementServiceAsyncClient",
+            MagicMock(return_value=built),
+        )
+        client = GcpKmsClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(transport_guard=guard, transport_target=TARGET)
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            gcp_kms_module,
+            "KeyManagementServiceAsyncClient",
+            MagicMock(side_effect=RuntimeError("cannot build gcp kms")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot build gcp kms"):
+            await GcpKmsClient().initialize(
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_yc_kms_reinit_and_failed_build_cover_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        sdk = MagicMock()
+        sdk.client = MagicMock(side_effect=lambda _stub: MagicMock())
+        monkeypatch.setattr(yc_kms_module.yandexcloud, "SDK", MagicMock(return_value=sdk))
+        client = YcKmsClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(transport_guard=guard, transport_target=TARGET)
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        failing = YcKmsClient()
+        monkeypatch.setattr(
+            yc_kms_module.yandexcloud,
+            "SDK",
+            MagicMock(side_effect=RuntimeError("cannot build SDK")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot build SDK"):
+            await failing.initialize(
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_mongo_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        built = MagicMock()
+        built.close = AsyncMock()
+        monkeypatch.setattr(mongo_module, "AsyncMongoClient", MagicMock(return_value=built))
+        client = MongoClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "mongodb+srv://cluster.example/app",
+                db_name="app",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+    async def test_postgres_reinit_and_failed_open_cover_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        pool = MagicMock()
+        pool.open = AsyncMock()
+        pool.close = AsyncMock()
+        monkeypatch.setattr(
+            postgres_module,
+            "AsyncConnectionPool",
+            MagicMock(return_value=pool),
+        )
+        client = PostgresClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "host=db.example sslmode=verify-full",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        failing_pool = MagicMock()
+        failing_pool.open = AsyncMock(side_effect=RuntimeError("cannot open pool"))
+        monkeypatch.setattr(
+            postgres_module,
+            "AsyncConnectionPool",
+            MagicMock(return_value=failing_pool),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot open pool"):
+            await PostgresClient().initialize(
+                "host=db.example sslmode=verify-full",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_redis_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        pool = MagicMock()
+        pool.disconnect = AsyncMock()
+        redis_client = MagicMock()
+        redis_client.ping = AsyncMock()
+        redis_client.aclose = AsyncMock()
+        monkeypatch.setattr(redis_module.ConnectionPool, "from_url", MagicMock(return_value=pool))
+        monkeypatch.setattr(redis_module, "Redis", MagicMock(return_value=redis_client))
+        client = RedisClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "rediss://cache.example/0",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+    async def test_s3_reinit_and_failed_build_cover_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(
+            s3_module.aioboto3,
+            "Session",
+            lambda: _FakeAwsSession(),
+        )
+        client = S3Client()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "https://s3.example",
+                access_key_id="k",
+                secret_access_key="s",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            s3_module.aioboto3,
+            "Session",
+            lambda: _FakeAwsSession(client_error=RuntimeError("cannot build S3")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot build S3"):
+            await S3Client().initialize(
+                "https://s3.example",
+                access_key_id="k",
+                secret_access_key="s",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_sqs_reinit_and_failed_build_cover_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(
+            sqs_module.aioboto3,
+            "Session",
+            lambda: _FakeAwsSession(),
+        )
+        client = SQSClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "https://sqs.example",
+                access_key_id="k",
+                secret_access_key="s",
+                region_name="us-east-1",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            sqs_module.aioboto3,
+            "Session",
+            lambda: _FakeAwsSession(client_error=RuntimeError("cannot build SQS")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot build SQS"):
+            await SQSClient().initialize(
+                "https://sqs.example",
+                access_key_id="k",
+                secret_access_key="s",
+                region_name="us-east-1",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_temporal_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(
+            temporal_module.Client,
+            "connect",
+            AsyncMock(return_value=MagicMock()),
+        )
+        client = TemporalClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "temporal.example:7233",
+                config=TemporalConfig(tls=True),
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+    async def test_sagemaker_reinit_and_failed_build_cover_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(
+            sagemaker_module.aioboto3,
+            "Session",
+            lambda: _FakeAwsSession(),
+        )
+        client = SageMakerRuntimeClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                endpoint_url="https://runtime.example",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            sagemaker_module.aioboto3,
+            "Session",
+            lambda: _FakeAwsSession(enter_error=RuntimeError("cannot enter runtime")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot enter runtime"):
+            await SageMakerRuntimeClient().initialize(
+                endpoint_url="https://runtime.example",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_vault_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(VaultClient, "_create_client", lambda self: MagicMock())
+        client = VaultClient(config=VaultConfig(url="https://vault.example", token="token"))
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(transport_guard=guard, transport_target=TARGET)
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+    async def test_meilisearch_reinit_swaps_evidence(self, sdk: MagicMock) -> None:
+        evidence, ledger = _evidence()
+        client = MeilisearchClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                URL,
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+    async def test_neo4j_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        driver = MagicMock()
+        driver.close = AsyncMock()
+        graph = MagicMock()
+        graph.driver.return_value = driver
+        monkeypatch.setattr(neo4j_module, "AsyncGraphDatabase", graph)
+        client = Neo4jClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "neo4j+s://graph.example",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+    async def test_bigquery_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        session = MagicMock()
+        session.close = AsyncMock()
+        monkeypatch.setattr(bigquery_module.transport, "session", lambda *a, **kw: session)
+        client = BigQueryClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "p",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            bigquery_module.transport,
+            "session",
+            MagicMock(side_effect=RuntimeError("cannot build bigquery")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot build bigquery"):
+            await BigQueryClient().initialize(
+                "p",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_gcs_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+
+        class _Storage:
+            async def close(self) -> None:
+                return None
+
+        class _Session:
+            async def close(self) -> None:
+                return None
+
+        monkeypatch.setattr(gcs_module, "Storage", lambda **kwargs: _Storage())
+        monkeypatch.setattr(gcs_module.transport, "session", lambda *a, **kw: _Session())
+        client = GCSClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "p",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        monkeypatch.setattr(
+            gcs_module,
+            "Storage",
+            MagicMock(side_effect=RuntimeError("cannot build gcs")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot build gcs"):
+            await GCSClient().initialize(
+                "p",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_rabbitmq_reinit_swaps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        connection = _BlockingConnection()
+        connection.close = AsyncMock()
+
+        async def connect(*args: Any, **kwargs: Any) -> _BlockingConnection:
+            return connection
+
+        monkeypatch.setattr(rabbitmq_module, "connect_robust", connect)
+        client = RabbitMQClient()
+
+        async def initialize(guard: TransportGuard) -> None:
+            await client.initialize(
+                "amqps://broker.example:5671",
+                transport_guard=guard,
+                transport_target=TARGET,
+            )
+
+        await _reinit_and_close(client, evidence, ledger, initialize)
+
+        async def failing_connect(*args: Any, **kwargs: Any) -> _BlockingConnection:
+            raise RuntimeError("cannot connect rabbit")
+
+        monkeypatch.setattr(rabbitmq_module, "connect_robust", failing_connect)
+
+        with pytest.raises(RuntimeError, match="cannot connect rabbit"):
+            await RabbitMQClient().initialize(
+                "amqps://broker.example:5671",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_inference_http_failed_build_forgets_its_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for transport in (
+            None,
+            httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+        ):
+            evidence, ledger = _evidence()
+            monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+            monkeypatch.setattr(
+                inference_module.httpx,
+                "AsyncClient",
+                MagicMock(side_effect=RuntimeError("cannot build client")),
+            )
+            client = InferenceHttpClient()
+
+            with pytest.raises(RuntimeError, match="cannot build client"):
+                await client.initialize(
+                    "https://api.example",
+                    transport=transport,
+                    transport_guard=_guard(evidence),
+                    transport_target=TARGET,
+                )
+
+            assert _admitted(evidence) == []
+            assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+            monkeypatch.undo()
+
+    async def test_inference_http_adopt_returns_when_leg_is_gone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        allowed = _guard(evidence)
+        replacement = TransportGuard(
+            policy=TransportPolicy(min_tls=TlsFloor.TLS1_2),
+            evidence=evidence,
+        )
+        client = InferenceHttpClient()
+        await client.initialize(
+            "https://api.example",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+            transport_guard=allowed,
+            transport_target=TARGET,
+        )
+        before = _sources(evidence)
+        client._InferenceHttpClient__leg = None
+
+        await client.initialize(
+            "https://api.example",
+            transport_guard=replacement,
+            transport_target=TARGET,
+        )
+
+        assert _sources(evidence) == before
+        await client.close()
+
+    async def test_sandbox_container_failed_build_forgets_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(
+            sandbox_module.httpx,
+            "AsyncClient",
+            MagicMock(side_effect=RuntimeError("cannot build engine")),
+        )
+
+        with pytest.raises(RuntimeError, match="cannot build engine"):
+            ContainerEngine(
+                "https://daemon.example",
+                timeout=1.0,
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+    async def test_bigquery_close_reports_session_and_credential_errors(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FailingSession:
+            async def close(self) -> None:
+                raise RuntimeError("session close failed")
+
+        monkeypatch.setattr(bigquery_module.transport, "session", lambda *a, **kw: _FailingSession())
+        client = BigQueryClient()
+        await client.initialize("p")
+        credential_path = MagicMock()
+        credential_path.release.side_effect = RuntimeError("release failed")
+        client._BigQueryClient__credential_path = credential_path
+
+        with pytest.raises(ExceptionGroup) as caught:
+            await client.close()
+
+        assert {str(error) for error in caught.value.exceptions} == {
+            "session close failed",
+            "release failed",
+        }
+
+    async def test_gcs_close_reports_storage_session_and_credential_errors(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _FailingStorage:
+            async def close(self) -> None:
+                raise RuntimeError("storage close failed")
+
+        class _FailingSession:
+            async def close(self) -> None:
+                raise RuntimeError("session close failed")
+
+        monkeypatch.setattr(gcs_module, "Storage", lambda **kwargs: _FailingStorage())
+        monkeypatch.setattr(gcs_module.transport, "session", lambda *a, **kw: _FailingSession())
+        client = GCSClient()
+        await client.initialize("p")
+        credential_path = MagicMock()
+        credential_path.release.side_effect = RuntimeError("release failed")
+        client._GCSClient__credential_path = credential_path
+
+        with pytest.raises(ExceptionGroup) as caught:
+            await client.close()
+
+        messages = [str(error) for error in caught.value.exceptions]
+        assert messages == ["storage close failed", "release failed"]
+
+    async def test_legacy_evidence_double_and_connection_only_forget(self) -> None:
+        class _LegacyEvidence:
+            def __init__(self) -> None:
+                self.forgotten: list[Any] = []
+
+            def strict_groups(self, target: str) -> tuple[str, ...] | None:
+                return None
+
+            def admitted(self, *args: Any, **kwargs: Any) -> bool:
+                return True
+
+            def forget(self, owner: Any) -> None:
+                self.forgotten.append(owner)
+
+        legacy = _LegacyEvidence()
+        legacy_guard = TransportGuard(evidence=legacy)  # type: ignore[arg-type]
+        legacy_guard.admit(_leg(TARGET), owner="client")
+        legacy_guard.forget_admitted("client")
+
+        assert legacy.forgotten == ["client"]
+
+        evidence, _ = _evidence()
+        evidence.observe(
+            TARGET,
+            "client",
+            ("db.internal.example", 5432),
+            MagicMock(
+                version=lambda: "TLSv1.3",
+                session_reused=False,
+                group=lambda: "X25519MLKEM768",
+            ),
+        )
+        evidence.forget_admitted("client")
+
+        assert _admitted(evidence) == []
+
+        seeded, _ = _evidence()
+        seeded.admitted(_leg(TARGET), TransportPolicy(), owner="other")
+        seeded.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+        seeded.forget_admitted("client")
+        seeded.forget_admitted("missing")
+
+        assert _admitted(seeded) == [("other", "leg", ("db.internal.example", 5432))]
+
+    async def test_rabbitmq_close_ignores_channel_and_connection_close_errors(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        connection = _BlockingConnection()
+        connection.close = AsyncMock(side_effect=RuntimeError("connection close failed"))
+
+        async def connect(*args: Any, **kwargs: Any) -> _BlockingConnection:
+            return connection
+
+        monkeypatch.setattr(rabbitmq_module, "connect_robust", connect)
+        client = RabbitMQClient()
+        await client.initialize(
+            "amqps://broker.example:5671",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        channel = MagicMock(is_closed=False)
+        channel.close = AsyncMock(side_effect=RuntimeError("channel close failed"))
+        client._RabbitMQClient__pending_channel = channel
+
+        await client.close()
+
+        channel.close.assert_awaited_once()
+        connection.close.assert_awaited_once()
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+    async def test_redis_ping_failure_forgets_and_close_stops_the_hub(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        pool = MagicMock()
+        pool.disconnect = AsyncMock()
+        redis_client = MagicMock()
+        redis_client.ping = AsyncMock(side_effect=RuntimeError("cannot ping"))
+        redis_client.aclose = AsyncMock()
+        monkeypatch.setattr(redis_module.ConnectionPool, "from_url", MagicMock(return_value=pool))
+        monkeypatch.setattr(redis_module, "Redis", MagicMock(return_value=redis_client))
+
+        with pytest.raises(RuntimeError, match="cannot ping"):
+            await RedisClient().initialize(
+                "rediss://cache.example/0",
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+
+        assert _admitted(evidence) == []
+
+        redis_client.ping = AsyncMock()
+        client = RedisClient()
+        await client.initialize(
+            "rediss://cache.example/0",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        hub = MagicMock()
+        hub.stop = AsyncMock()
+        client._RedisClient__invalidation_hub = hub
+
+        await client.close()
+
+        hub.stop.assert_awaited_once()
+        assert _admitted(evidence) == []
+
+    async def test_duckdb_cancelled_close_before_the_lock_keeps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, _ = _evidence()
+        monkeypatch.setattr(duckdb_module.duckdb, "connect", MagicMock())
+        monkeypatch.setattr(duckdb_module, "ThreadPoolExecutor", MagicMock())
+        original = duckdb_module.asyncio.to_thread
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def block(*args: Any, **kwargs: Any) -> None:
+            started.set()
+            await release.wait()
+
+        monkeypatch.setattr(duckdb_module.asyncio, "to_thread", block)
+        client = DuckDbClient()
+        initializing = asyncio.create_task(
+            client.initialize(
+                extensions=(),
+                transport_legs=(_leg(TARGET),),
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+        )
+        await asyncio.wait_for(started.wait(), 1)
+        closing = asyncio.create_task(client.close())
+        await asyncio.sleep(0)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert _admitted(evidence) == [(id(client), "leg", ("db.internal.example", 5432))]
+        release.set()
+        await initializing
+        monkeypatch.setattr(duckdb_module.asyncio, "to_thread", original)
+        await client.close()
+        assert _admitted(evidence) == []
+
+    async def test_rabbitmq_cancelled_close_after_the_lock_still_forgets(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        gate = asyncio.Event()
+        connection = _BlockingConnection(gate)
+
+        async def connect(*args: Any, **kwargs: Any) -> _BlockingConnection:
+            return connection
+
+        monkeypatch.setattr(rabbitmq_module, "connect_robust", connect)
+        client = RabbitMQClient()
+        await client.initialize(
+            "amqps://broker.example:5671",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(connection.close_started.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert _admitted(evidence) == []
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+    async def test_kafka_cancelled_close_before_the_lock_keeps_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        release = asyncio.Event()
+        producer = _BlockingKafkaResource(start_gate=release)
+
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", lambda *a, **k: producer)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _KafkaResource)
+        client = KafkaClient()
+        config = KafkaConfig(security_protocol="SSL")
+        initializing = asyncio.create_task(
+            client.initialize(
+                "broker.example:9093",
+                config=config,
+                transport_guard=_guard(evidence),
+                transport_target=TARGET,
+            )
+        )
+        await asyncio.wait_for(producer.started.wait(), 1)
+        closing = asyncio.create_task(client.close())
+        await asyncio.sleep(0)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
+        release.set()
+        await initializing
+        await client.close()
+        assert _admitted(evidence) == []
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+    async def test_kafka_cancelled_close_after_the_lock_still_forgets(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        gate = asyncio.Event()
+        producer = _BlockingKafkaResource(stop_gate=gate)
+
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", lambda *a, **k: producer)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _KafkaResource)
+        client = KafkaClient()
+        await client.initialize(
+            "broker.example:9093",
+            config=KafkaConfig(security_protocol="SSL"),
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(producer.stopping.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert _admitted(evidence) == []
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None

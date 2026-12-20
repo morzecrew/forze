@@ -510,17 +510,17 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
                     evolved_legs = [
                         attrs.evolve(leg, target=transport_target) for leg in self.__legs
                     ]
-
-                    for leg in evolved_legs:
-                        transport_guard.check(leg)
-
                     previous = self.__guard
 
-                    if transport_guard is not previous:
-                        previous.forget(id(self))
+                    with previous.changing(transport_guard):
+                        for leg in evolved_legs:
+                            transport_guard.check(leg)
 
-                    for leg in evolved_legs:
-                        transport_guard.admit(leg, owner=id(self))
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        for leg in evolved_legs:
+                            transport_guard.admit(leg, owner=id(self))
 
                     self.__guard = transport_guard
 

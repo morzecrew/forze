@@ -82,14 +82,15 @@ class InngestClient(InngestClientPort):
         previous = self.__guard
         legs = tuple(transport.legs(self._sdk, target=transport_target))
 
-        for leg in legs:
-            guard.check(leg)
+        with previous.changing(guard):
+            for leg in legs:
+                guard.check(leg)
 
-        if guard is not previous:
-            previous.forget(id(self))
+            if guard is not previous:
+                previous.forget(id(self))
 
-        for leg in legs:
-            guard.admit(leg, owner=id(self))
+            for leg in legs:
+                guard.admit(leg, owner=id(self))
 
         self.__guard = guard
 

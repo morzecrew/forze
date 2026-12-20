@@ -188,12 +188,14 @@ class VaultClient(VaultClientPort):
         if not opened and transport_guard is not None and self._leg is not None:
             leg = attrs.evolve(self._leg, target=transport_target)
             previous = self._guard
-            transport_guard.check(leg)
 
-            if transport_guard is not previous:
-                previous.forget(id(self))
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
 
-            transport_guard.admit(leg, owner=id(self))
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self))
             self._guard = transport_guard
 
     # ....................... #

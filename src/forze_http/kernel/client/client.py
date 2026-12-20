@@ -870,14 +870,15 @@ class HttpClient(HttpClientPort):
         previous = self.__guard
 
         try:
-            for _, _, _, leg in prepared:
-                guard.check(leg)
+            with previous.changing(guard):
+                for _, _, _, leg in prepared:
+                    guard.check(leg)
 
-            if guard is not previous:
-                previous.forget(id(self))
+                if guard is not previous:
+                    previous.forget(id(self))
 
-            for _, _, context, leg in prepared:
-                guard.admit(leg, owner=id(self), context=context)
+                for _, _, context, leg in prepared:
+                    guard.admit(leg, owner=id(self), context=context)
 
         except BaseException as error:
             if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
@@ -1257,8 +1258,8 @@ class HttpClient(HttpClientPort):
                 self.__proxied = frozenset()
                 self.__admitted = []
                 self.__refused = []
-                # What its connections showed goes with them.
-                self.__guard.forget(id(self))
+                # Its admitted legs go; what its connections showed ages out on its own.
+                self.__guard.forget_admitted(id(self))
                 self.__observing = False
                 self.__seen = WeakKeyDictionary()
                 # Opened again, it holds no guard but one a call then brings.

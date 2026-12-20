@@ -191,12 +191,14 @@ class KafkaClient(KafkaClientPort):
             previous = self.__guard
             self.__leg = leg
             self.__consumer_guard = transport_guard
-            transport_guard.check(leg)
 
-            if transport_guard is not previous:
-                previous.forget(id(self))
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
 
-            transport_guard.admit(leg, owner=id(self), context=self.__ssl_context)
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self), context=self.__ssl_context)
             self.__guard = transport_guard
 
     # ....................... #
@@ -210,46 +212,41 @@ class KafkaClient(KafkaClientPort):
     # ....................... #
 
     async def close(self) -> None:
+        await self.__lifecycle.close(self.__teardown)
+
+    # ....................... #
+
+    async def __teardown(self) -> None:
         try:
-            await self.__lifecycle.close(self.__teardown)
+            async with self.__consumer_lock:
+                consumers = list(self.__consumers.values())
+                self.__consumers.clear()
+
+            for consumer in consumers:
+                try:
+                    await consumer.stop()
+                except Exception:  # pragma: no cover - close must never raise
+                    logger.warning("Kafka close: consumer stop failed", exc_info=True)
+
+            if self.__producer is not None:
+                try:
+                    await self.__producer.stop()
+                except Exception:  # pragma: no cover - close must never raise
+                    logger.warning("Kafka close: producer stop failed", exc_info=True)
+                self.__producer = None
+
+            if self.__admin is not None:
+                try:
+                    await self.__admin.close()
+                except Exception:  # pragma: no cover - close must never raise
+                    logger.warning("Kafka close: admin close failed", exc_info=True)
+                self.__admin = None
 
         finally:
             self.__guard.forget(id(self))
 
             if self.__consumer_guard is not self.__guard:
                 self.__consumer_guard.forget(id(self))
-
-    # ....................... #
-
-    async def __teardown(self) -> None:
-        async with self.__consumer_lock:
-            consumers = list(self.__consumers.values())
-            self.__consumers.clear()
-
-        for consumer in consumers:
-            try:
-                await consumer.stop()
-            except Exception:  # pragma: no cover - close must never raise
-                logger.warning("Kafka close: consumer stop failed", exc_info=True)
-
-        if self.__producer is not None:
-            try:
-                await self.__producer.stop()
-            except Exception:  # pragma: no cover - close must never raise
-                logger.warning("Kafka close: producer stop failed", exc_info=True)
-            self.__producer = None
-
-        if self.__admin is not None:
-            try:
-                await self.__admin.close()
-            except Exception:  # pragma: no cover - close must never raise
-                logger.warning("Kafka close: admin close failed", exc_info=True)
-            self.__admin = None
-
-        self.__guard.forget(id(self))
-
-        if self.__consumer_guard is not self.__guard:
-            self.__consumer_guard.forget(id(self))
 
         logger.trace("Kafka client closed")
 

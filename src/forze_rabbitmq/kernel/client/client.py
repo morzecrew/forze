@@ -232,58 +232,59 @@ class RabbitMQClient(RabbitMQClientPort):
                 accepts_context=self.__leg.accepts_context and anchored,
             )
             previous = self.__guard
-            transport_guard.check(leg)
 
-            if transport_guard is not previous:
-                previous.forget(id(self))
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
 
-            transport_guard.admit(leg, owner=id(self), context=self.__context)
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self), context=self.__context)
             self.__guard = transport_guard
 
     # ....................... #
 
     async def close(self) -> None:
-        try:
-            await self.__lifecycle.close(self.__teardown)
-
-        finally:
-            self.__guard.forget(id(self))
+        await self.__lifecycle.close(self.__teardown)
 
     # ....................... #
 
     async def __teardown(self) -> None:
-        # Return unacked deliveries to the broker *before* tearing the
-        # channel down: nack(requeue=True) makes them redeliverable
-        # immediately instead of only after the broker notices the
-        # connection drop. Best-effort — close() must never raise.
-        await self.__nack_pending_on_close()
-
         try:
-            if self.__pending_channel is not None and not self.__pending_channel.is_closed:
-                await self.__pending_channel.close()
-        except Exception as e:
-            logger.warning("RabbitMQ close: pending channel close failed: %s", e)
+            # Return unacked deliveries to the broker *before* tearing the
+            # channel down: nack(requeue=True) makes them redeliverable
+            # immediately instead of only after the broker notices the
+            # connection drop. Best-effort — close() must never raise.
+            await self.__nack_pending_on_close()
 
-        self.__pending_channel = None
+            try:
+                if self.__pending_channel is not None and not self.__pending_channel.is_closed:
+                    await self.__pending_channel.close()
+            except Exception as e:
+                logger.warning("RabbitMQ close: pending channel close failed: %s", e)
 
-        try:
-            if self.__connection is not None and not self.__connection.is_closed:
-                await self.__connection.close()
-        except Exception as e:
-            logger.warning("RabbitMQ close: connection close failed: %s", e)
+            self.__pending_channel = None
 
-        self.__connection = None
-        logger.trace("RabbitMQ connection closed")
+            try:
+                if self.__connection is not None and not self.__connection.is_closed:
+                    await self.__connection.close()
+            except Exception as e:
+                logger.warning("RabbitMQ close: connection close failed: %s", e)
 
-        async with self.__pending_lock:
-            self.__pending.clear()
-            self.__pending_watermark_warned = False
+            self.__connection = None
+            logger.trace("RabbitMQ connection closed")
 
-        # A fresh connection must re-declare the DLX topology, and a fresh run
-        # should surface the no-poison-sink warning again.
-        self.__dead_letter_ready = False
-        self.__poison_drop_warned_queues.clear()
-        self.__guard.forget(id(self))
+            async with self.__pending_lock:
+                self.__pending.clear()
+                self.__pending_watermark_warned = False
+
+            # A fresh connection must re-declare the DLX topology, and a fresh run
+            # should surface the no-poison-sink warning again.
+            self.__dead_letter_ready = False
+            self.__poison_drop_warned_queues.clear()
+
+        finally:
+            self.__guard.forget(id(self))
 
     # ....................... #
 

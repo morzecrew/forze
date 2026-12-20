@@ -87,12 +87,14 @@ class MeilisearchClient(MeilisearchClientPort):
                         accepts_context=self.__leg.accepts_context and anchored,
                     )
                     previous = self.__guard
-                    transport_guard.check(leg)
 
-                    if transport_guard is not previous:
-                        previous.forget(id(self))
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
 
-                    transport_guard.admit(leg, owner=id(self))
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
                     self.__guard = transport_guard
 
                 return

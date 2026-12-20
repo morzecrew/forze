@@ -2,7 +2,7 @@
 
 import ssl
 from collections.abc import Hashable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast, final
 
@@ -263,6 +263,40 @@ class TransportGuard:
 
         if self.evidence is not None:
             self.evidence.forget(owner)
+
+    def forget_admitted(self, owner: Hashable) -> None:
+        """Drop the admitted legs *owner* holds, keeping the sources its connections observed."""
+
+        if self.evidence is not None:
+            from .evidence import TransportEvidence
+
+            if isinstance(self.evidence, TransportEvidence):
+                self.evidence.forget_admitted(owner)
+
+            else:
+                self.evidence.forget(owner)
+
+    @contextmanager
+    def changing(self, replacement: "TransportGuard") -> Iterator[None]:
+        """Undo evidence changes on either guard's registry when the block raises."""
+
+        from .evidence import TransportEvidence
+
+        evidences: list[TransportEvidence] = []
+
+        for guard in (self, replacement):
+            evidence = guard.evidence
+
+            if isinstance(evidence, TransportEvidence) and all(
+                evidence is not seen for seen in evidences
+            ):
+                evidences.append(evidence)
+
+        with ExitStack() as stack:
+            for evidence in evidences:
+                stack.enter_context(evidence.transaction())
+
+            yield
 
     def admit_unjudged(self, target: str) -> None:
         """Return, warn, or refuse a leg no adapter can describe yet, as :meth:`admit` does.
