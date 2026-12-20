@@ -174,11 +174,12 @@ class KafkaClient(KafkaClientPort):
             previous = self.__guard
             self.__leg = leg
             self.__consumer_guard = transport_guard
-            transport_guard.admit(leg, owner=id(self))
+            transport_guard.check(leg)
 
             if transport_guard is not previous:
                 previous.forget(id(self))
 
+            transport_guard.admit(leg, owner=id(self))
             self.__guard = transport_guard
 
     # ....................... #

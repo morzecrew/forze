@@ -150,13 +150,15 @@ class RedisClient(RedisClientPort):
             if self.__client is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(
-                        attrs.evolve(self.__leg, target=transport_target), owner=id(self)
-                    )
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+                    transport_guard.check(leg)
 
-                    if transport_guard is not self.__guard:
-                        self.__guard.forget(id(self))
-                        self.__guard = transport_guard
+                    if transport_guard is not previous:
+                        previous.forget(id(self))
+
+                    transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 logger.trace("Client already initialized, skipping")
                 return

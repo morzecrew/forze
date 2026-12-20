@@ -507,19 +507,22 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
             if self.__conn is not None:
                 # Opened by an earlier call: a guard this one brings judges the open legs too.
                 if transport_guard is not None:
-                    try:
-                        for leg in self.__legs:
-                            transport_guard.admit(
-                                attrs.evolve(leg, target=transport_target), owner=id(self)
-                            )
+                    evolved_legs = [
+                        attrs.evolve(leg, target=transport_target) for leg in self.__legs
+                    ]
 
-                    except BaseException:
-                        transport_guard.forget(id(self))
-                        raise
+                    for leg in evolved_legs:
+                        transport_guard.check(leg)
 
-                    if transport_guard is not self.__guard:
-                        self.__guard.forget(id(self))
-                        self.__guard = transport_guard
+                    previous = self.__guard
+
+                    if transport_guard is not previous:
+                        previous.forget(id(self))
+
+                    for leg in evolved_legs:
+                        transport_guard.admit(leg, owner=id(self))
+
+                    self.__guard = transport_guard
 
                 return
 

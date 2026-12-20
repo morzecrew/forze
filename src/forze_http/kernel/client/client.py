@@ -523,18 +523,19 @@ class HttpClient(HttpClientPort):
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
 
-        try:
-            for url, leg_target in legs:
-                guard.admit(self.__leg(url, leg_target), owner=id(self))
+        previous = self.__guard
 
-        except BaseException:
-            guard.forget(id(self))
-            raise
+        for url, leg_target in legs:
+            guard.check(self.__leg(url, leg_target))
+
+        if guard is not previous:
+            previous.forget(id(self))
+
+        for url, leg_target in legs:
+            guard.admit(self.__leg(url, leg_target), owner=id(self))
 
         # What the open connections showed the old guard is reported to this one instead.
-        if guard is not self.__guard:
-            self.__guard.forget(id(self))
-
+        if guard is not previous:
             # Each keeps when it was first seen, so the new guard hears no old handshake as new.
             for _, reported in self.__seen.values():
                 reported.clear()

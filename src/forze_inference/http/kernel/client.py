@@ -247,11 +247,14 @@ class InferenceHttpClient(InferenceHttpClientPort):
         # Opened by an earlier call: a guard this one brings judges the open leg too, and every
         # request to another origin from then on.
         if not taken and transport_guard is not None and self.__leg is not None:
-            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target), owner=id(self))
+            leg = attrs.evolve(self.__leg, target=transport_target)
+            previous = self.__guard
+            transport_guard.check(leg)
 
-            if transport_guard is not self.__guard:
-                self.__guard.forget(id(self))
+            if transport_guard is not previous:
+                previous.forget(id(self))
 
+            transport_guard.admit(leg, owner=id(self))
             self.__guard = transport_guard
             self.__target = transport_target
 

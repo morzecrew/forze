@@ -325,18 +325,19 @@ class GCSClient(GCSClientPort):
             # A probe under this guard trusts its policy's CA file, not the one the open client's
             # context was built with, so it measures that client only where the two agree.
             anchored = transport_guard.policy.ca_file == self.__ca_file
-            transport_guard.admit(
-                attrs.evolve(
-                    self.__leg,
-                    target=transport_target,
-                    accepts_context=self.__leg.accepts_context and anchored,
-                ),
-                owner=id(self),
+            leg = attrs.evolve(
+                self.__leg,
+                target=transport_target,
+                accepts_context=self.__leg.accepts_context and anchored,
             )
+            previous = self.__guard
+            transport_guard.check(leg)
 
-            if transport_guard is not self.__guard:
-                self.__guard.forget(id(self))
-                self.__guard = transport_guard
+            if transport_guard is not previous:
+                previous.forget(id(self))
+
+            transport_guard.admit(leg, owner=id(self))
+            self.__guard = transport_guard
 
     # ....................... #
 

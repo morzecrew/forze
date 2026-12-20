@@ -142,18 +142,19 @@ class Neo4jClient(Neo4jClientPort):
                     # driver's context was built with, so it measures that driver only where the
                     # two agree.
                     anchored = transport_guard.policy.ca_file == self._ca_file
-                    transport_guard.admit(
-                        attrs.evolve(
-                            self._leg,
-                            target=transport_target,
-                            accepts_context=self._leg.accepts_context and anchored,
-                        ),
-                        owner=id(self),
+                    leg = attrs.evolve(
+                        self._leg,
+                        target=transport_target,
+                        accepts_context=self._leg.accepts_context and anchored,
                     )
+                    previous = self._guard
+                    transport_guard.check(leg)
 
-                    if transport_guard is not self._guard:
-                        self._guard.forget(id(self))
-                        self._guard = transport_guard
+                    if transport_guard is not previous:
+                        previous.forget(id(self))
+
+                    transport_guard.admit(leg, owner=id(self))
+                    self._guard = transport_guard
 
                 return
 

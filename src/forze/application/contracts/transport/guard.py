@@ -117,6 +117,17 @@ class TransportGuard:
 
     # ....................... #
 
+    def check(self, leg: TransportLeg) -> None:
+        """Return, warn, or refuse *leg*, recording no evidence.
+
+        Lets a client re-judge its open legs under a new guard before releasing the old
+        guard's evidence, so a refusal changes nothing.
+
+        :raises CoreException: As :meth:`admit` refuses.
+        """
+
+        self._decide(leg.target, self.findings(leg))
+
     def admit(
         self,
         leg: TransportLeg,

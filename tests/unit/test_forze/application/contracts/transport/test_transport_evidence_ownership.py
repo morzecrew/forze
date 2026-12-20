@@ -30,7 +30,9 @@ from forze.application.contracts.transport.kex import KexObservation
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, bind_time_source, utcnow
+from forze_duckdb.kernel.client import DuckDbClient
 from forze_http.kernel.client.client import HttpClient
+from forze_inngest.kernel.client import InngestClient, InngestConfig
 from forze_kafka.kernel.client import KafkaClient, KafkaConfig
 from forze_kafka.kernel.client import client as kafka_module
 from forze_meilisearch.kernel.client import MeilisearchClient
@@ -70,6 +72,11 @@ def _admitted(evidence: TransportEvidence, target: str = TARGET) -> list[tuple[A
         return []
 
     return [key for key in state.sources if key[1] == "leg"]
+
+
+def _sources(evidence: TransportEvidence, target: str = TARGET) -> dict[tuple[Any, ...], Any]:
+    state = evidence._targets.get(target)
+    return {} if state is None else dict(state.sources)
 
 
 def _leg(target: str) -> TransportLeg:
@@ -129,6 +136,289 @@ class TestTheAdmissionOwner:
 
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
         assert _admitted(evidence) == []
+
+
+class _KafkaResource:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def start(self) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        pass
+
+
+class TestReinit:
+    async def test_http_refused_reinit_preserves_the_old_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        allowed = TransportGuard(evidence=evidence)
+        refusing = TransportGuard(
+            policy=TransportPolicy(enforce=True),
+            production=True,
+            evidence=evidence,
+        )
+        client = HttpClient()
+        await client.initialize(
+            URL,
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            transport_guard=allowed,
+            transport_target=TARGET,
+        )
+        before = _sources(evidence)
+        assert before
+
+        with pytest.raises(CoreException):
+            await client.initialize(URL, transport_guard=refusing, transport_target=TARGET)
+
+        assert _sources(evidence) == before
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.aclose()
+
+    async def test_http_successful_reinit_records_the_new_admission_and_releases_the_old(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        evidence, ledger = _evidence()
+        pki = make_pki(tmp_path)
+        allowed = TransportGuard(evidence=evidence)
+        new_policy = TransportPolicy(ca_file=pki.ca_file)
+        replacement = TransportGuard(policy=new_policy, evidence=evidence)
+        admitted_policies: list[TransportPolicy] = []
+        original = TransportEvidence.admitted
+
+        def spy(
+            self: TransportEvidence,
+            leg: TransportLeg,
+            transport: TransportPolicy,
+            *,
+            tenant: Any = None,
+            owner: Any = None,
+        ) -> None:
+            admitted_policies.append(transport)
+            original(self, leg, transport, tenant=tenant, owner=owner)
+
+        monkeypatch.setattr(TransportEvidence, "admitted", spy)
+        client = HttpClient()
+        await client.initialize(
+            URL,
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            transport_guard=allowed,
+            transport_target=TARGET,
+        )
+        before = _sources(evidence)
+
+        await client.initialize(URL, transport_guard=replacement, transport_target=TARGET)
+
+        after = _sources(evidence)
+        assert after
+        assert set(after) == set(before)
+        assert all(after[key] is not before[key] for key in before)
+        assert admitted_policies[-1] is new_policy
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.aclose()
+
+    async def test_kafka_refused_reinit_preserves_the_old_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", _KafkaResource)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _KafkaResource)
+        allowed = TransportGuard(evidence=evidence)
+        refusing = TransportGuard(
+            policy=TransportPolicy(enforce=True, min_tls=TlsFloor.TLS1_3),
+            production=True,
+            evidence=evidence,
+        )
+        client = KafkaClient()
+        config = KafkaConfig(security_protocol="SSL")
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=allowed,
+            transport_target=TARGET,
+        )
+        before = _sources(evidence)
+
+        with pytest.raises(CoreException):
+            await client.initialize(
+                "broker.example:9093",
+                config=config,
+                transport_guard=refusing,
+                transport_target=TARGET,
+            )
+
+        assert _sources(evidence) == before
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.close()
+
+    async def test_kafka_successful_reinit_records_the_new_admission_and_releases_the_old(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", _KafkaResource)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _KafkaResource)
+        allowed = TransportGuard(evidence=evidence)
+        replacement = TransportGuard(
+            policy=TransportPolicy(min_tls=TlsFloor.TLS1_2), evidence=evidence
+        )
+        client = KafkaClient()
+        config = KafkaConfig(security_protocol="SSL")
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=allowed,
+            transport_target=TARGET,
+        )
+        before = _sources(evidence)
+
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=replacement,
+            transport_target=TARGET,
+        )
+
+        after = _sources(evidence)
+        assert after
+        assert set(after) == set(before)
+        assert all(after[key] is not before[key] for key in before)
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.close()
+
+    async def test_duckdb_refused_reinit_preserves_the_old_evidence(self) -> None:
+        evidence, ledger = _evidence()
+        allowed = TransportGuard(evidence=evidence)
+        refusing = TransportGuard(
+            policy=TransportPolicy(enforce=True, min_tls=TlsFloor.TLS1_3),
+            production=True,
+            evidence=evidence,
+        )
+        client = DuckDbClient()
+        await client.initialize(
+            extensions=(),
+            transport_legs=(_leg(TARGET),),
+            transport_guard=allowed,
+            transport_target=TARGET,
+        )
+        before = _sources(evidence)
+
+        with pytest.raises(CoreException):
+            await client.initialize(
+                extensions=(),
+                transport_legs=(_leg(TARGET),),
+                transport_guard=refusing,
+                transport_target=TARGET,
+            )
+
+        assert _sources(evidence) == before
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.close()
+
+    async def test_duckdb_successful_reinit_records_the_new_admission_and_releases_the_old(
+        self,
+    ) -> None:
+        evidence, ledger = _evidence()
+        allowed = TransportGuard(evidence=evidence)
+        replacement = TransportGuard(
+            policy=TransportPolicy(min_tls=TlsFloor.TLS1_2), evidence=evidence
+        )
+        client = DuckDbClient()
+        await client.initialize(
+            extensions=(),
+            transport_legs=(_leg(TARGET),),
+            transport_guard=allowed,
+            transport_target=TARGET,
+        )
+        before = _sources(evidence)
+
+        await client.initialize(
+            extensions=(),
+            transport_legs=(_leg(TARGET),),
+            transport_guard=replacement,
+            transport_target=TARGET,
+        )
+
+        after = _sources(evidence)
+        assert after
+        assert set(after) == set(before)
+        assert all(after[key] is not before[key] for key in before)
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.close()
+
+    async def test_inngest_refused_reinit_preserves_the_old_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in (
+            "INNGEST_DEV",
+            "INNGEST_BASE_URL",
+            "INNGEST_API_BASE_URL",
+            "INNGEST_EVENT_API_BASE_URL",
+            "INNGEST_EVENT_KEY",
+            "INNGEST_SIGNING_KEY",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+        evidence, ledger = _evidence()
+        allowed = TransportGuard(evidence=evidence)
+        refusing = TransportGuard(
+            policy=TransportPolicy(enforce=True, min_tls=TlsFloor.TLS1_3),
+            production=True,
+            evidence=evidence,
+        )
+        client = InngestClient(
+            app_id="forze-evidence-ownership",
+            config=InngestConfig(is_production=True),
+        )
+        await client.initialize(transport_guard=allowed, transport_target=TARGET)
+        before = _sources(evidence)
+        assert len(before) == 2
+
+        with pytest.raises(CoreException):
+            await client.initialize(transport_guard=refusing, transport_target=TARGET)
+
+        assert _sources(evidence) == before
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.close()
+
+    async def test_inngest_successful_reinit_records_the_new_admission_and_releases_the_old(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in (
+            "INNGEST_DEV",
+            "INNGEST_BASE_URL",
+            "INNGEST_API_BASE_URL",
+            "INNGEST_EVENT_API_BASE_URL",
+            "INNGEST_EVENT_KEY",
+            "INNGEST_SIGNING_KEY",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+        evidence, ledger = _evidence()
+        allowed = TransportGuard(evidence=evidence)
+        replacement = TransportGuard(
+            policy=TransportPolicy(min_tls=TlsFloor.TLS1_2), evidence=evidence
+        )
+        client = InngestClient(
+            app_id="forze-evidence-ownership",
+            config=InngestConfig(is_production=True),
+        )
+        await client.initialize(transport_guard=allowed, transport_target=TARGET)
+        before = _sources(evidence)
+        assert len(before) == 2
+
+        await client.initialize(transport_guard=replacement, transport_target=TARGET)
+
+        after = _sources(evidence)
+        assert after
+        assert set(after) == set(before)
+        assert all(after[key] is not before[key] for key in before)
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.close()
 
     async def test_reopening_under_another_ca_file_is_a_new_admission(
         self, sdk: MagicMock, tmp_path: Path
