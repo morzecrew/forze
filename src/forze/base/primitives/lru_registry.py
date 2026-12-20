@@ -184,6 +184,10 @@ class SimpleLruRegistry(Generic[K, V, R]):
     dedup_key: Callable[[K], R] | None = attrs.field(default=None, repr=False, eq=False)
     """When set, LRU slots are keyed by ``dedup_key(logical_key)``."""
 
+    publishable: Callable[[V], bool] | None = attrs.field(default=None, repr=False, eq=False)
+    """When set, a value ``create`` returns is published only while this stays true; a
+    superseded value is disposed and the slot is created again."""
+
     # ....................... #
 
     _lock: asyncio.Lock = attrs.field(
@@ -299,7 +303,13 @@ class SimpleLruRegistry(Generic[K, V, R]):
                     self._entries.move_to_end(slot)
                     return value
 
-            value = await self._invoke_create(key, slot)
+            while True:
+                value = await self._invoke_create(key, slot)
+
+                if self.publishable is None or self.publishable(value):
+                    break
+
+                await self.dispose(value)
 
             evicted: list[V] = []
             existing: V | None = None
@@ -509,6 +519,10 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
     dedup_key: Callable[[K], R] | None = attrs.field(default=None, repr=False, eq=False)
     """When set, LRU slots are keyed by ``dedup_key(logical_key)``."""
+
+    publishable: Callable[[V], bool] | None = attrs.field(default=None, repr=False, eq=False)
+    """When set, a value ``create`` returns is published only while this stays true; a
+    superseded value is disposed and the slot is created again."""
 
     # ....................... #
 
@@ -874,7 +888,13 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
                 return
 
-            value = await self._invoke_create(key, slot)
+            while True:
+                value = await self._invoke_create(key, slot)
+
+                if self.publishable is None or self.publishable(value):
+                    break
+
+                await self.dispose(value)
 
             async with self._registry_lock:
                 if slot in self._slots:

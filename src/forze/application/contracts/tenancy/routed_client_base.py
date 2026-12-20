@@ -126,6 +126,14 @@ class RoutedTenantClientBase(Generic[C]):
     """Each live tenant client's guard and evidence source, which the guard forgets when the
     pool drops the client."""
 
+    _generation: int = attrs.field(default=0, init=False)
+    """Publication generation, incremented whenever a guard or target replaces the one in
+    force; a build is publishable only while it was confirmed under the generation in force."""
+
+    _publication: dict[int, int] = attrs.field(factory=dict[int, int], init=False)
+    """Each live tenant client's publication generation, which the pool checks before caching
+    it and drops when it lets the client go."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -134,6 +142,8 @@ class RoutedTenantClientBase(Generic[C]):
             create=self._create_client,
             dispose=self._release_client,
             guarded=self.guarded,
+            current_token=lambda: self._generation,
+            token_of=lambda client: self._publication.get(id(client)),
         )
 
         if self.fingerprint_ttl is not None and self.fingerprint_ttl.total_seconds() <= 0:
@@ -173,15 +183,20 @@ class RoutedTenantClientBase(Generic[C]):
         """
 
         before = self.leg_target
+        changed = False
 
         if transport_guard is not None and transport_guard is not self.transport_guard:
             self.transport_guard = transport_guard
-            self._stale = True
+            changed = True
 
         if self.transport_target is None and transport_target is not None:
             self.transport_target = transport_target
 
         if self.leg_target != before:
+            changed = True
+
+        if changed:
+            self._generation += 1
             self._stale = True
 
         if self._stale:
@@ -293,6 +308,7 @@ class RoutedTenantClientBase(Generic[C]):
         client, guard, target, saved = await self._admit_legs(tenant_id, creds, source)
         in_force = self.transport_guard or DEFAULT_TRANSPORT_GUARD
         now_target = self.leg_target
+        generation = self._generation
 
         # A guard or target adopted while the client was built judges the facts this build
         # actually opened, not a fresh description of a connection under the new policy, with
@@ -336,6 +352,8 @@ class RoutedTenantClientBase(Generic[C]):
                 raise
 
             guard = in_force
+
+        self._publication[id(client)] = generation
 
         if saved is not None:
             self._sources[id(client)] = (guard, source)
@@ -508,6 +526,8 @@ class RoutedTenantClientBase(Generic[C]):
 
     async def _release_client(self, client: C) -> None:
         """Forget what the tenant's leg showed, then dispose of its client."""
+
+        self._publication.pop(id(client), None)
 
         if (held := self._sources.pop(id(client), None)) is not None:
             guard, source = held

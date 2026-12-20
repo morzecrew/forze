@@ -64,6 +64,12 @@ class TenantClientRegistry[C, R]:
     guarded: bool = attrs.field(default=False, on_setattr=attrs.setters.frozen)
     """Whether to use a guarded LRU registry underneath."""
 
+    current_token: Callable[[], object] | None = None
+    """The publication token in force now, when the pool fences entries by generation."""
+
+    token_of: Callable[[C], object | None] | None = None
+    """The publication token a client was confirmed under, or ``None`` when untracked."""
+
     # ....................... #
 
     __fingerprints: OrderedDict[UUID, R] = attrs.field(
@@ -108,7 +114,16 @@ class TenantClientRegistry[C, R]:
             create=self._counted_create,
             dispose=self._counted_dispose,
             dedup_key=lambda tid: self.__fingerprints[tid],
+            publishable=self._publishable,
         )
+
+    # ....................... #
+
+    def _publishable(self, client: C) -> bool:
+        if self.current_token is None or self.token_of is None:
+            return True
+
+        return self.token_of(client) == self.current_token()
 
     # ....................... #
 
@@ -169,12 +184,31 @@ class TenantClientRegistry[C, R]:
         """Evict every tenant's client; one in use is disposed when its last use ends.
 
         A tenant whose client is still being built keeps its entry, so the client lands where
-        the tenant's next access, and the next eviction, find it.
+        the tenant's next access, and the next eviction, find it. Under a publication token, a
+        client confirmed under the token in force now is kept: it was admitted after the change
+        that started this eviction.
         """
 
+        current = (
+            self.current_token()
+            if self.current_token is not None and self.token_of is not None
+            else None
+        )
+
         for tenant_id in self.__registry.cached_keys():
-            if self.__registry.peek(tenant_id) is not None:
-                await self.evict(tenant_id)
+            value = self.__registry.peek(tenant_id)
+
+            if value is None:
+                continue
+
+            if (
+                current is not None
+                and self.token_of is not None
+                and self.token_of(value) == current
+            ):
+                continue
+
+            await self.evict(tenant_id)
 
     # ....................... #
 
