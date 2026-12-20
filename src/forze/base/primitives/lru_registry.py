@@ -184,6 +184,10 @@ class SimpleLruRegistry(Generic[K, V, R]):
     dedup_key: Callable[[K], R] | None = attrs.field(default=None, repr=False, eq=False)
     """When set, LRU slots are keyed by ``dedup_key(logical_key)``."""
 
+    publishable: Callable[[V], bool] | None = attrs.field(default=None, repr=False, eq=False)
+    """When set, a value ``create`` returns is published only while this stays true; a
+    superseded value is disposed and the slot is created again."""
+
     # ....................... #
 
     _lock: asyncio.Lock = attrs.field(
@@ -299,37 +303,47 @@ class SimpleLruRegistry(Generic[K, V, R]):
                     self._entries.move_to_end(slot)
                     return value
 
-            value = await self._invoke_create(key, slot)
+            while True:
+                value = await self._invoke_create(key, slot)
+                evicted: list[V] = []
+                existing: V | None = None
+                stale = False
 
-            evicted: list[V] = []
-            existing: V | None = None
+                async with self._lock:
+                    if slot in self._entries:
+                        existing = self._entries[slot]
+                        self._entries.move_to_end(slot)
 
-            async with self._lock:
-                if slot in self._entries:
-                    existing = self._entries[slot]
-                    self._entries.move_to_end(slot)
+                    elif self.publishable is not None and not self.publishable(value):
+                        # Re-checked under the lock that inserts it: the token could have
+                        # changed while this acquisition was waiting.
+                        stale = True
 
-                else:
-                    self._entries[slot] = value
-                    self._entries.move_to_end(slot)
+                    else:
+                        self._entries[slot] = value
+                        self._entries.move_to_end(slot)
 
-                    while len(self._entries) > self.max_entries:
-                        evicted_slot, old = self._entries.popitem(last=False)
-                        self._dedup.release_slot(evicted_slot)
-                        self._init_locks.pop(evicted_slot, None)
-                        evicted.append(old)
+                        while len(self._entries) > self.max_entries:
+                            evicted_slot, old = self._entries.popitem(last=False)
+                            self._dedup.release_slot(evicted_slot)
+                            self._init_locks.pop(evicted_slot, None)
+                            evicted.append(old)
 
-            if existing is not None:
-                # Lost the create race: dispose our now-redundant value *outside* the lock —
-                # a slow dispose (closing a pool) must not stall every registry op, and a
-                # dispose that re-enters the registry would deadlock the non-reentrant lock.
-                await self.dispose(value)
-                return existing
+                if existing is not None:
+                    # Lost the create race: dispose our now-redundant value *outside* the lock —
+                    # a slow dispose (closing a pool) must not stall every registry op, and a
+                    # dispose that re-enters the registry would deadlock the non-reentrant lock.
+                    await self.dispose(value)
+                    return existing
 
-            for old in evicted:
-                await self.dispose(old)
+                if stale:
+                    await self.dispose(value)
+                    continue
 
-            return value
+                for old in evicted:
+                    await self.dispose(old)
+
+                return value
 
     # ....................... #
 
@@ -509,6 +523,10 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
     dedup_key: Callable[[K], R] | None = attrs.field(default=None, repr=False, eq=False)
     """When set, LRU slots are keyed by ``dedup_key(logical_key)``."""
+
+    publishable: Callable[[V], bool] | None = attrs.field(default=None, repr=False, eq=False)
+    """When set, a value ``create`` returns is published only while this stays true; a
+    superseded value is disposed and the slot is created again."""
 
     # ....................... #
 
@@ -874,34 +892,44 @@ class GuardedLruRegistry(Generic[K, V, R]):
 
                 return
 
-            value = await self._invoke_create(key, slot)
+            while True:
+                value = await self._invoke_create(key, slot)
+                existing: _GuardedEntry[V, R] | None = None
+                new_entry: _GuardedEntry[V, R] | None = None
 
-            async with self._registry_lock:
-                if slot in self._slots:
-                    existing = self._slots[slot]
-                    self._slots.move_to_end(slot)
-                    existing.reserve()
+                async with self._registry_lock:
+                    if slot in self._slots:
+                        existing = self._slots[slot]
+                        self._slots.move_to_end(slot)
+                        existing.reserve()
 
-                else:
-                    existing = None
+                    elif self.publishable is not None and not self.publishable(value):
+                        # Re-checked under the lock that publishes it: the token could have
+                        # changed while this acquisition was waiting.
+                        pass
 
-            if existing is not None:
-                # Dispose the losing duplicate inside the reserved-use scope and
-                # outside the registry lock: disposal may be slow I/O, and if it
-                # raises, ``use_reserved`` still releases the reservation taken
-                # above (otherwise the entry would be unevictable forever).
-                async with existing.use_reserved():
+                    else:
+                        new_entry = self._make_entry(slot, value)
+                        self._slots[slot] = new_entry
+                        self._slots.move_to_end(slot)
+                        new_entry.reserve()
+
+                if existing is not None:
+                    # Dispose the losing duplicate inside the reserved-use scope and
+                    # outside the registry lock: disposal may be slow I/O, and if it
+                    # raises, ``use_reserved`` still releases the reservation taken
+                    # above (otherwise the entry would be unevictable forever).
+                    async with existing.use_reserved():
+                        await self.dispose(value)
+                        yield existing
+
+                    return
+
+                if new_entry is None:
                     await self.dispose(value)
-                    yield existing
+                    continue
 
-                return
-
-            new_entry = self._make_entry(slot, value)
-
-            async with self._registry_lock:
-                self._slots[slot] = new_entry
-                self._slots.move_to_end(slot)
-                new_entry.reserve()
+                break
 
             # The reservation taken above is owned by this scope from here on:
             # overflow eviction (here or in a concurrent task) sees a non-zero
