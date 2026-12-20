@@ -551,3 +551,29 @@ entries:
   at: "2026-12-20T00:15:39Z"
   note: |-
     Second convergence round, CodeAnt finding rebutted: the saved target record for a tenant-pooled multi-bootstrap leg does fold no _unsettled() placeholders for later origins, because RoutedKafkaClient admits only its first bootstrap leg before the tenant client is built (RoutedTenantClientBase.transport_legs calls transport_leg, which returns the first server's leg), while later origins tried during the build enter with observation None (TransportEvidence._strict), which _refold skips; p2#27 and p2#28 also require a server that completed no handshake to leave no fact. Tested with a down first server, a passing second and an untried third: only the first (no observation) and second (passed) sources exist and the record reads passed.
+- n: 35
+  decision: 22
+  grade: ASSUMED
+  kind: resolved
+  at: "2026-12-20T01:04:27Z"
+  attempt: 1
+  claim: |-
+    Row 22 held: admission is tracked per base URL and target, so a service whose own probe failed stays judged on its own target even when a request falls under an already-admitted parent base.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:1107
+  action: decided
+- n: 36
+  decision: 22
+  grade: ASSUMED
+  kind: resolved
+  at: "2026-12-20T01:04:27Z"
+  attempt: 1
+  claim: |-
+    Row 22 held: a service lane's leg reports the facts of the policy that built its context, so a service introduced under a TLS 1.3 strict guard is judged on its TLS 1.3 context while transports that remain unchanged keep the open client's facts.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:1134
+  action: decided
+- n: 37
+  at: "2026-12-20T01:04:27Z"
+  note: |-
+    Round 3, CodeRabbit inline fixes: F4 retained per-target admission so a refused equal-group service under an admitted base cannot skip judging (__admitted now (url,target); __judge_destination requires every matching service target admitted); F5 made __leg take the guard whose policy built the target's lane context (__held stores that guard), so __adopt judges a new lane with its actual policy facts. Architecture findings adjudicated read-only this turn: Arch1 valid (TransportEvidence._room overflow latch at evidence.py:736-746 never clears when sources retire, only target rewrite/delete or new target; minimal fix ~10-15 lines in evidence.py _room/forget/observe plus test, row 11); Arch2 valid (KafkaClient.__admit_consumer at src/forze_kafka/kernel/client/client.py:187-191 re-admits only the startup-passed leg, so expired-pass refusal blocks get_consumer/new_transient_consumer even though __bootstrap lists other servers; minimal fix ~20-30 lines in forze_kafka client.py plus test, p2#25/rows 21/36); Arch3 valid (evidence.py:129-132 _IN_FLIGHT keyed only by origin and 336/555-563 reuse one source per target/origin, so a second client's probe can replace the first's observation while its context stays in use; minimal fix ~20-40 lines in evidence.py probe slot/source keying plus test, rows 5/11 and p2#32).
