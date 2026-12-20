@@ -1,6 +1,7 @@
 """Async HTTP client wrapper using httpx."""
 
 import asyncio
+import ipaddress
 import ssl
 import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
@@ -247,6 +248,123 @@ def _origin(parts: SplitResult) -> tuple[str, str | None, int | None]:
 # ....................... #
 
 
+_DEFAULT_PORTS: Final = {"http": 80, "https": 443}
+_HOST_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-_.")
+
+
+def _decode_percent(value: str) -> str | None:
+    """*value* percent-decoded to a fixed point, as a lenient peer could read it, or ``None``
+    when its percent escapes are not UTF-8."""
+
+    try:
+        while (decoded := unquote(value, errors="strict")) != value:
+            value = decoded
+
+    except UnicodeDecodeError:
+        return None
+
+    return value
+
+
+def _ipv4_literal(host: str) -> str | None:
+    """*host* as a dotted-quad IPv4 address if a resolver reads it as one, else ``None``."""
+
+    parts = host.split(".")
+
+    if not 1 <= len(parts) <= 4:
+        return None
+
+    numbers: list[int] = []
+
+    for part in parts:
+        if not part or any(char not in "0123456789abcdefABCDEFxX" for char in part):
+            return None
+
+        try:
+            if part.lower().startswith("0x"):
+                number = int(part[2:] or "0", 16)
+            elif len(part) > 1 and part.startswith("0"):
+                number = int(part, 8)
+            else:
+                number = int(part, 10)
+
+        except ValueError:
+            return None
+
+        numbers.append(number)
+
+    if any(number > 255 for number in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+
+    address = 0
+
+    for number in numbers[:-1]:
+        address = (address << 8) | number
+
+    address = (address << (8 * (5 - len(numbers)))) | numbers[-1]
+
+    return ".".join(str((address >> shift) & 0xFF) for shift in (24, 16, 8, 0))
+
+
+def _refusal_host(raw_host: bytes) -> str | None:
+    """*raw_host* canonicalized for refusal matching, or ``None`` where it reads two ways."""
+
+    decoded = _decode_percent(raw_host.decode("ascii"))
+
+    if decoded is None:
+        return None
+
+    host = decoded.lower().rstrip(".")
+
+    if not host:
+        return None
+
+    if ":" in host:
+        try:
+            address = ipaddress.ip_address(host)
+
+        except ValueError:
+            return None
+
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+
+        return address.compressed
+
+    literal = _ipv4_literal(host)
+
+    if literal is not None:
+        return literal
+
+    if host.startswith(".") or ".." in host or any(char not in _HOST_CHARS for char in host):
+        return None
+
+    return host
+
+
+def _refusal_origin(url: str, parts: SplitResult) -> tuple[str, str, int | None] | None:
+    """Scheme, canonical host and port of *url* for refusal matching, or ``None`` if unreliable."""
+
+    try:
+        port = parts.port
+        raw_host = httpx.URL(url).raw_host
+
+    except (ValueError, httpx.InvalidURL):
+        return None
+
+    host = _refusal_host(raw_host)
+
+    if host is None:
+        return None
+
+    scheme = parts.scheme.lower()
+
+    return scheme, host, _DEFAULT_PORTS.get(scheme) if port is None else port
+
+
+# ....................... #
+
+
 def _is_under(url: str, base_url: str) -> bool:
     """Whether *url* is *base_url* or a path below it, on the same scheme, host and port.
 
@@ -293,43 +411,62 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
 
     Unlike :func:`_is_under`, this keeps every path an admission check skips as unsafe: a
     refused service cannot be reached by a path parameter, encoded or double-encoded, on any
-    segment of either side, or by an escaped ``%``.
+    segment of either side, or by an escaped ``%``. Origins are canonicalized too: a
+    percent-encoded or trailing-dot host, an IDN, a legacy IPv4 literal and an IPv6 address
+    written another way still name the refused service.
     """
 
     try:
         target, base = urlsplit(url), urlsplit(base_url)
 
-        if _origin(target) != _origin(base):
-            return False
-
     except ValueError:
         # Fail closed: an unparseable target may still reach the refused service.
         return True
+
+    target_origin = _refusal_origin(url, target)
+    base_origin = _refusal_origin(base_url, base)
+
+    if target_origin is None or base_origin is None:
+        return True
+
+    if target_origin != base_origin:
+        return False
 
     # Admission fails closed on userinfo; a refused service is never reached around it.
     if target.username is not None or target.password is not None:
         return True
 
     prefix = _refusal_segments(base.path)
+    segments = _refusal_segments(target.path)
 
-    return _refusal_segments(target.path)[: len(prefix)] == prefix
+    if prefix is None or segments is None:
+        return True
+
+    return segments[: len(prefix)] == prefix
 
 
-def _refusal_segments(path: str) -> list[str]:
+def _refusal_segments(path: str) -> list[str] | None:
     """Path segments resolved the way a lenient peer could read them: percent-decoded to a
     fixed point, split on encoded slashes and backslashes, stripped of ``;`` parameters, with
-    dot segments resolved, and empty segments dropped."""
+    dot segments resolved, and empty segments dropped. ``None`` where a decoded control
+    character leaves it unreadable."""
 
     segments: list[str] = []
 
     for part in path.split("/"):
-        decoded = part
+        decoded = _decode_percent(part)
 
-        while (next_decoded := unquote(decoded)) != decoded:
-            decoded = next_decoded
+        if decoded is None:
+            return None
+
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in decoded):
+            return None
 
         for piece in decoded.replace("\\", "/").split("/"):
             cleaned = piece.split(";", 1)[0]
+
+            for delimiter in ("?", "#"):
+                cleaned = cleaned.split(delimiter, 1)[0]
 
             if cleaned in ("", "."):
                 continue

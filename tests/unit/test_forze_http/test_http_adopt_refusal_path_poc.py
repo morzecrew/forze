@@ -201,7 +201,19 @@ _SVC_VARIANTS = [
     "//svc",
 ]
 _SUFFIXES = ["", "resource", "resource;v=1", "%25resource", "resource%2Fchild", "resource//"]
-_ORIGINS = ["http://example.com", "http://EXAMPLE.COM"]
+_ORIGINS = [
+    "http://example.com",
+    "http://EXAMPLE.COM",
+    "http://example.com.",
+    "http://example.com..",
+    "http://%65xample.com",
+    "http://%45XAMPLE%2Ecom",
+    "http://example%2Ecom",
+    "http://%2565xample.com",
+    "http://example.com:80",
+    "http://example.com:080",
+    "http://example.com:",
+]
 
 
 def _variant_paths(base_segment: str) -> list[str]:
@@ -331,12 +343,211 @@ async def test_the_same_path_matrix_on_a_sibling_service_still_serves() -> None:
 
         paths = _variant_paths("other")
 
-        for path in paths:
-            response = await client.request("GET", f"http://example.com{path}")
+        for origin, path in product(_ORIGINS, paths):
+            response = await client.request("GET", f"{origin}{path}")
 
             assert response.status_code == 200
 
-        assert len(sent) == len(paths)
+        assert len(sent) == len(_ORIGINS) * len(paths)
 
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://example.com./svc/resource",
+        "http://example.com../svc/resource",
+        "http://%65xample.com/svc/resource",
+        "http://%45XAMPLE%2Ecom/svc/resource",
+        "http://%2565xample.com/svc/resource",
+        "http://example%2Ecom/svc/resource",
+        "http://EXAMPLE.COM/svc/resource",
+        "http://example.com:80/svc/resource",
+        "http://example.com:080/svc/resource",
+        "http://example.com:/svc/resource",
+    ],
+)
+async def test_origin_aliases_are_refused_under_a_non_root_base(target: str) -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+
+        return httpx.Response(200, request=request)
+
+    client = HttpClient()
+    await client.initialize()
+    client.admit_service("http://example.com/svc", target="http_service:svc")
+    client._require_client()._transport = httpx.MockTransport(handler)
+
+    try:
+        with pytest.raises(CoreException):
+            client.admit_service(
+                "https://b.example",
+                target="http_service:b",
+                transport_guard=TransportGuard(
+                    policy=TransportPolicy(enforce=True), production=True
+                ),
+            )
+
+        with pytest.raises(CoreException) as caught:
+            await client.request("GET", target)
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details == {"target": "http_service:svc", "rules": [PLAINTEXT]}
+        assert sent == []
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ("service_url", "target"),
+    [
+        ("http://xn--exmple-cua.com/svc", "http://exämple.com/svc/resource"),
+        ("http://exämple.com/svc", "http://xn--exmple-cua.com/svc/resource"),
+        ("http://example.com/svc", "http://example.com。/svc/resource"),
+        ("http://[::1]/svc", "http://[0:0::1]/svc/resource"),
+        ("http://[::1]/svc", "http://[0:0:0:0:0:0:0:1]/svc/resource"),
+        ("http://127.0.0.1/svc", "http://2130706433/svc/resource"),
+        ("http://127.0.0.1/svc", "http://0x7f000001/svc/resource"),
+        ("http://127.0.0.1/svc", "http://127.1/svc/resource"),
+        ("http://127.0.0.1/svc", "http://0x7f.0.0.1/svc/resource"),
+        ("http://127.0.0.1/svc", "http://017700000001/svc/resource"),
+        ("http://127.0.0.1/svc", "http://127.0.0.1./svc/resource"),
+        ("http://127.0.0.1/svc", "http://[::ffff:127.0.0.1]/svc/resource"),
+    ],
+)
+async def test_idn_and_ip_aliases_are_refused(service_url: str, target: str) -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+
+        return httpx.Response(200, request=request)
+
+    client = HttpClient()
+    await client.initialize()
+    client.admit_service(service_url, target="http_service:svc")
+    client._require_client()._transport = httpx.MockTransport(handler)
+
+    try:
+        with pytest.raises(CoreException):
+            client.admit_service(
+                "https://b.example",
+                target="http_service:b",
+                transport_guard=TransportGuard(
+                    policy=TransportPolicy(enforce=True), production=True
+                ),
+            )
+
+        with pytest.raises(CoreException) as caught:
+            await client.request("GET", target)
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert sent == []
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://other.example/svc/resource",
+        "http://other.example./svc/resource",
+        "http://example.com.evil/svc/resource",
+        "http://example.com./other/resource",
+        "http://%65xample.com/other/resource",
+        "http://example.com:8080/svc/resource",
+        "https://example.com/svc/resource",
+        "http://example.com./svc2/resource",
+        "http://example.com/other?next=/svc",
+        "http://example.com/other#/svc",
+    ],
+)
+async def test_origin_aliases_leave_other_services_serving(target: str) -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+
+        return httpx.Response(200, request=request)
+
+    client = HttpClient()
+    await client.initialize()
+    client.admit_service("http://example.com/svc", target="http_service:svc")
+    client._require_client()._transport = httpx.MockTransport(handler)
+
+    try:
+        with pytest.raises(CoreException):
+            client.admit_service(
+                "https://b.example",
+                target="http_service:b",
+                transport_guard=TransportGuard(
+                    policy=TransportPolicy(enforce=True), production=True
+                ),
+            )
+
+        response = await client.request("GET", target)
+
+        assert response.status_code == 200
+        assert len(sent) == 1
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ("target", "base", "refused"),
+    [
+        ("HTTP://example.com/svc/x", "http://example.com/svc", True),
+        ("HTTPS://example.com/svc/x", "http://example.com/svc", False),
+        ("http://EXAMPLE.COM/svc/x", "http://example.com/svc", True),
+        ("http://example.com:80/svc/x", "http://example.com/svc", True),
+        ("http://example.com:080/svc/x", "http://example.com/svc", True),
+        ("http://example.com:/svc/x", "http://example.com/svc", True),
+        ("http://example.com/svc/x", "http://example.com:80/svc", True),
+        ("https://example.com:443/svc/x", "https://example.com/svc", True),
+        ("http://example.com:8080/svc/x", "http://example.com/svc", False),
+        ("http://example.com:0/svc/x", "http://example.com/svc", False),
+        ("http://example.com:bad/svc/x", "http://example.com/svc", True),
+        ("http://example.com:65536/svc/x", "http://example.com/svc", True),
+        ("http://example.com/svc/x?q=1", "http://example.com/svc", True),
+        ("http://example.com/svc/x#f", "http://example.com/svc", True),
+        ("http://example.com/other?q=/svc", "http://example.com/svc", False),
+        ("http://example.com/other#/svc", "http://example.com/svc", False),
+        ("http://example.com/svc%3Fv/x", "http://example.com/svc", True),
+        ("http://example.com/svc%23v/x", "http://example.com/svc", True),
+        ("http://example.com/other%3Fsvc", "http://example.com/svc", False),
+        ("http://example.com/svc%00/x", "http://example.com/svc", True),
+        ("http://example.com/svc%0a/x", "http://example.com/svc", True),
+        ("http://user@example.com/other", "http://example.com/svc", True),
+        ("http://%75ser@example.com/other", "http://example.com/svc", True),
+        ("http://example.com\\evil/svc/x", "http://example.com/svc", True),
+        ("http://example.com%2Fevil/svc/x", "http://example.com/svc", True),
+        ("http://example.com%40evil/svc/x", "http://example.com/svc", True),
+        ("http://example.com../svc/x", "http://example.com/svc", True),
+        ("http://exämple.com/svc/x", "http://xn--exmple-cua.com/svc", True),
+        ("http://0177.0.0.1/svc/x", "http://127.0.0.1/svc", True),
+        ("http://017700000001/svc/x", "http://127.0.0.1/svc", True),
+        ("http://0x7f.0.0.1/svc/x", "http://127.0.0.1/svc", True),
+        ("http://127.0.0.1./svc/x", "http://127.0.0.1/svc", True),
+        ("http://[::ffff:127.0.0.1]/svc/x", "http://127.0.0.1/svc", True),
+        ("http://example.com/svc/x", "http://example.com./svc", True),
+        ("http://example.com/svc/x", "http://%65xample.com/svc", True),
+        ("http://[::1]/svc/x", "http://[0:0::1]/svc", True),
+        ("http://example.com/svc%ff/x", "http://example.com/svc", True),
+        ("http://example%FF.com/svc/x", "http://example.com/svc", True),
+        ("http://%2e/svc/x", "http://example.com/svc", True),
+        ("http://example.com%3A80/svc/x", "http://example.com/svc", True),
+        ("http://999999999999/svc/x", "http://example.com/svc", False),
+        ("http://1.2.3.4.5/svc/x", "http://example.com/svc", False),
+        ("http://0/svc/x", "http://0.0.0.0/svc", True),
+        ("http://example.com/svc/x", "http://user@example.com/svc", True),
+    ],
+)
+def test_refusal_origin_and_path_normalization_audit(target: str, base: str, refused: bool) -> None:
+    assert _is_under_refusal(target, base) is refused
