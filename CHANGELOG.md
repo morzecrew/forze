@@ -230,6 +230,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`forze schema` quotes the partition and trigger names it prints in a bookkeeping table's comments.**
 
+- **A realtime reauth that completes while an expiry or security-floor close is in flight keeps the connection open** on the WebSocket and Socket.IO transports, where the close used to disconnect it after the reauth succeeded.
+
 ### Security
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.

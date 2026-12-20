@@ -112,6 +112,40 @@ async def _kept(server: AsyncServer) -> dict[str, Any]:
 # ----------------------- #
 
 
+def _gate_sweep_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[asyncio.Event, asyncio.Event]:
+    """Pause the sweep right after its first per-connection session snapshot, returning
+    the *snapshot taken* and *release* events so a test can land a reauth in between."""
+
+    from forze_socketio import connection as connection_module
+
+    snapshot_taken = asyncio.Event()
+    release = asyncio.Event()
+    calls = {"n": 0}
+    original = connection_module._session_of
+
+    async def gated_session_of(
+        sio: Any, sid: str, namespace: str
+    ) -> dict[str, Any] | None:
+        result = await original(sio, sid, namespace)
+        snapshot = None if result is None else dict(result)
+        calls["n"] += 1
+
+        if calls["n"] == 1:
+            snapshot_taken.set()
+            await release.wait()
+
+        return snapshot
+
+    monkeypatch.setattr(connection_module, "_session_of", gated_session_of)
+
+    return snapshot_taken, release
+
+
+# ----------------------- #
+
+
 class _FailingPresence(InMemoryRealtimePresence):
     def __init__(self) -> None:
         super().__init__()
@@ -183,6 +217,31 @@ class TestIdentityEndsWithTheConnection:
         assert "eio-1" in server.eio.sockets  # the sweep ends the namespace, not the transport
 
         assert await _kept(server) == {}
+
+    async def test_a_reauth_between_the_sweep_snapshot_and_disconnect_keeps_the_connection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A reauth that saves a fresh ``expires_at`` after the sweep's session snapshot
+        and before its awaited disconnect must win: the sweep re-judges under the
+        per-connection lock shared with the reauth's identity write."""
+
+        server = _server()
+        attach_realtime_connection(server, resolve=_resolve)
+        await _connect(server, "expired")
+        [sid] = _sids(server)
+        snapshot_taken, release = _gate_sweep_snapshot(monkeypatch)
+
+        sweep = asyncio.ensure_future(sweep_expired_connections(server, namespace="/"))
+        await asyncio.wait_for(snapshot_taken.wait(), timeout=1.0)
+
+        ack = await server.handlers["/"][REALTIME_REAUTH_EVENT](sid, {"token": "fresh"})
+        assert ack == {"ok": True}
+
+        release.set()
+        dropped = await asyncio.wait_for(sweep, timeout=1.0)
+
+        assert dropped == 0
+        assert sid in _sids(server)
 
     # ....................... #
 
@@ -346,3 +405,27 @@ class TestSecurityFloorChange:
 
         assert ack == {"ok": True}
         assert await sweep_expired_connections(server, namespace="/") == 0
+
+    async def test_a_reauth_between_the_sweep_snapshot_and_floor_disconnect_keeps_the_connection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same serialized re-check covers a floor-mark sweep: a reauth that saves a
+        fresh floor mark after the sweep's snapshot but before its disconnect wins."""
+
+        server, floor = self._attached()
+        await _connect(server, "ok")
+        [sid] = _sids(server)
+        floor.observe(floor_record(4), now=utcnow())
+        snapshot_taken, release = _gate_sweep_snapshot(monkeypatch)
+
+        sweep = asyncio.ensure_future(sweep_expired_connections(server, namespace="/"))
+        await asyncio.wait_for(snapshot_taken.wait(), timeout=1.0)
+
+        ack = await server.handlers["/"][REALTIME_REAUTH_EVENT](sid, {"token": "ok"})
+        assert ack == {"ok": True}
+
+        release.set()
+        dropped = await asyncio.wait_for(sweep, timeout=1.0)
+
+        assert dropped == 0
+        assert sid in _sids(server)
