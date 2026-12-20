@@ -578,16 +578,31 @@ class HttpClient(HttpClientPort):
 
     def __adopt(self, guard: TransportGuard, target: str) -> None:
         """Judge the open legs with *guard*, the client's own under *target*, then admit every
-        destination with it from then on. Nothing changes where it refuses one."""
+        destination with it from then on. Where it refuses one, the guard stays as it was and
+        every open leg is held to *guard* for later requests until it is admitted again."""
 
         legs = list(self.__services)
 
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
 
-        for url, leg_target in legs:
-            context = self.__service_context(leg_target)
-            guard.admit(self.__leg(url, leg_target, context), context=context)
+        try:
+            for url, leg_target in legs:
+                context = self.__service_context(leg_target)
+                guard.admit(self.__leg(url, leg_target, context), context=context)
+
+        except BaseException as error:
+            if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
+                for url, leg_target in legs:
+                    if any(
+                        each[:2] == (url, leg_target) and each[2] is guard
+                        for each in self.__refused
+                    ):
+                        continue
+
+                    self.__refused.append((url, leg_target, guard))
+
+            raise
 
         # What the open connections showed the old guard is reported to this one instead.
         if guard is not self.__guard:
@@ -597,6 +612,8 @@ class HttpClient(HttpClientPort):
             for _, reported in self.__seen.values():
                 reported.clear()
 
+        admitted_legs = {(url, leg_target) for url, leg_target in legs}
+        self.__refused = [each for each in self.__refused if each[:2] not in admitted_legs]
         self.__guard = guard
         self.__target = target
         self.__observe_connections()
@@ -883,7 +900,7 @@ class HttpClient(HttpClientPort):
             try:
                 self.__adopt(transport_guard, self.__target)
 
-            except BaseException as error:
+            except BaseException:
                 # Adoption is all-or-nothing: nothing this call added stays behind, and a
                 # destination under a service the guard refused is never admitted under the
                 # weaker guard that remained in force.
@@ -894,10 +911,6 @@ class HttpClient(HttpClientPort):
 
                 if added:
                     self.__services.remove(service)
-
-                if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
-                    self.__refused = [each for each in self.__refused if each[:2] != service]
-                    self.__refused.append((base_url, target, transport_guard))
 
                 raise
 
