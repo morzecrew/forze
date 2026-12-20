@@ -515,9 +515,11 @@ posture = ProductionPosture(
   that brings no context forze built is refused and closed before its first call. A client whose
   start outlasts the evidence TTL is probed again on its context before its first call. A refused
   tenant is not cached: its next call builds the client, and probes, again.
-- **HTTP services.** An `HttpClient` runs on one context, and one client, per group list. Static
-  services whose requirement permits other groups than the client's share a client held to their
-  list, and the requests under their base URLs go through it. While the client is held to a list,
+- **HTTP services.** An `HttpClient` runs on one context, and one client, per group list and
+  policy: services sharing a list share a client while the policy building its context is the
+  same. Static services whose requirement permits other groups than the client's share a client
+  held to their list, and the requests under their base URLs go through it. While the client is
+  held to a list,
   static services held to none, whether no requirement selects them or an `Exempt` names them,
   share one client on the transport policy's own context, so a peer the policy's floor admits
   is reached. A request under a service's base

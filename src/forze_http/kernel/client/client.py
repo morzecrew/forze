@@ -625,7 +625,7 @@ class HttpClient(HttpClientPort):
             return None
 
         shared = next(
-            (held for held in self.__held.values() if held[0] == groups),
+            (held for held in self.__held.values() if held[0] == groups and held[2] == policy),
             None,
         )
 

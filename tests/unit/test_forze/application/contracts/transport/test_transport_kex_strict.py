@@ -1199,6 +1199,33 @@ class TestAnHttpClient:
         # Carried on the shared client, the legacy service is judged with that client's floor.
         assert policies["http_service:legacy"].min_tls is TlsFloor.TLS1_3
 
+    async def test_services_under_guards_with_different_anchors_do_not_share_a_lane(
+        self, pki: Pki, tmp_path: Path
+    ) -> None:
+        other = make_pki(tmp_path)
+        first_guard, _ = _strict(ca_file=pki.ca_file)
+        second_guard, second_ledger = _strict(ca_file=other.ca_file)
+        client = HttpClient()
+
+        with TlsPeer(mode="good", pki=pki) as first, TlsPeer(mode="good", pki=other) as second:
+            await client.initialize()
+            client.admit_service(
+                f"{first.url}/a", target="http_service:a", transport_guard=first_guard
+            )
+            client.admit_service(
+                f"{second.url}/b", target="http_service:b", transport_guard=second_guard
+            )
+
+            try:
+                await client.request("GET", f"{first.url}/a/x")
+                await client.request("GET", f"{second.url}/b/x")
+
+            finally:
+                await client.close()
+
+        assert set(second.negotiated) == {"X25519MLKEM768"}
+        assert _status(second_guard, second_ledger, "http_service:b")[0] == "pass"
+
     async def test_a_service_s_own_client_is_not_opened_under_a_changed_proxy_environment(
         self, pki: Pki, monkeypatch: pytest.MonkeyPatch
     ) -> None:
