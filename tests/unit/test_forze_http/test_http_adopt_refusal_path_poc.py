@@ -201,6 +201,16 @@ _SVC_VARIANTS = [
     "//svc",
 ]
 _SUFFIXES = ["", "resource", "resource;v=1", "%25resource", "resource%2Fchild", "resource//"]
+_STAGE_AMBIGUOUS_PATHS = [
+    "/svc/%252e%252e/item",
+    "/svc/%2e%2e/item",
+    "/svc/%25252e%25252e/item",
+    "/svc/..%3Fid/item",
+    "/svc/%2e%2e%3Fid/item",
+    "/svc%3F/other",
+    "/svc/..%2Fitem",
+    "/x/../svc/resource",
+]
 _ORIGINS = [
     "http://example.com",
     "http://EXAMPLE.COM",
@@ -213,6 +223,14 @@ _ORIGINS = [
     "http://example.com:80",
     "http://example.com:080",
     "http://example.com:",
+]
+_IPV6_ORIGINS = [
+    "http://[::1]",
+    "http://[0:0::1]",
+    "http://[0:0:0:0:0:0:0:1]",
+    "http://[::1%25eth0]",
+    "http://[::1%2525eth0]",
+    "http://[::1%25ETH0]:80",
 ]
 
 
@@ -236,7 +254,17 @@ def _variant_paths(base_segment: str) -> list[str]:
     ]
 
 
-async def test_the_dot_segment_and_encoding_matrix_never_bypasses_a_refused_service() -> None:
+@pytest.mark.parametrize(
+    ("service_url", "origins"),
+    [
+        ("http://example.com/svc", _ORIGINS),
+        ("http://[::1]/svc", _IPV6_ORIGINS),
+    ],
+    ids=["host-aliases", "ipv6-zone-ids"],
+)
+async def test_the_dot_segment_and_encoding_matrix_never_bypasses_a_refused_service(
+    service_url: str, origins: list[str]
+) -> None:
     sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -246,7 +274,7 @@ async def test_the_dot_segment_and_encoding_matrix_never_bypasses_a_refused_serv
 
     client = HttpClient()
     await client.initialize()
-    client.admit_service("http://example.com/svc", target="http_service:svc")
+    client.admit_service(service_url, target="http_service:svc")
     client._require_client()._transport = httpx.MockTransport(handler)
 
     try:
@@ -259,9 +287,9 @@ async def test_the_dot_segment_and_encoding_matrix_never_bypasses_a_refused_serv
                 ),
             )
 
-        paths = _variant_paths("svc")
+        paths = [*_variant_paths("svc"), *_STAGE_AMBIGUOUS_PATHS]
 
-        for origin, path in product(_ORIGINS, paths):
+        for origin, path in product(origins, paths):
             with pytest.raises(CoreException) as caught:
                 await client.request("GET", f"{origin}{path}")
 
@@ -309,6 +337,93 @@ async def test_the_cited_dot_segment_inputs_are_refused(path: str) -> None:
             await client.request("GET", f"http://example.com{path}")
 
         assert caught.value.code == TRANSPORT_REFUSED
+        assert sent == []
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ("service_url", "path"),
+    [
+        ("http://example.com/svc", "/svc/%252e%252e/item"),
+        ("http://example.com/svc", "/svc/%2e%2e/item"),
+        ("http://example.com/private", "/private/..%3Fid/item"),
+    ],
+)
+async def test_multi_stage_decoding_cannot_escape_a_refused_service(
+    service_url: str, path: str
+) -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+
+        return httpx.Response(200, request=request)
+
+    client = HttpClient()
+    await client.initialize()
+    client.admit_service(service_url, target="http_service:svc")
+    client._require_client()._transport = httpx.MockTransport(handler)
+
+    try:
+        with pytest.raises(CoreException):
+            client.admit_service(
+                "https://b.example",
+                target="http_service:b",
+                transport_guard=TransportGuard(
+                    policy=TransportPolicy(enforce=True), production=True
+                ),
+            )
+
+        with pytest.raises(CoreException) as caught:
+            await client.request("GET", f"http://example.com{path}")
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert sent == []
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.timeout(5)
+async def test_an_overlong_or_deep_percent_decode_fails_closed_without_hanging() -> None:
+    chain = "%" + "25" * 100 + "41"
+    huge = "%" + "25" * 10000 + "41"
+
+    assert _is_under_refusal(f"http://example.com/{chain}/svc", "http://example.com/svc") is True
+    assert _is_under_refusal(f"http://{chain}.com/svc", "http://example.com/svc") is True
+    assert _is_under_refusal(f"http://example.com/{'a' * 9000}", "http://example.com/svc") is True
+    assert _is_under_refusal(f"http://example.com/{huge}/svc", "http://example.com/svc") is True
+
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+
+        return httpx.Response(200, request=request)
+
+    client = HttpClient()
+    await client.initialize()
+    client.admit_service("http://example.com/svc", target="http_service:svc")
+    client._require_client()._transport = httpx.MockTransport(handler)
+
+    try:
+        with pytest.raises(CoreException):
+            client.admit_service(
+                "https://b.example",
+                target="http_service:b",
+                transport_guard=TransportGuard(
+                    policy=TransportPolicy(enforce=True), production=True
+                ),
+            )
+
+        for chain_value in (chain, huge):
+            with pytest.raises(CoreException) as caught:
+                await client.request("GET", f"http://example.com/{chain_value}/svc")
+
+            assert caught.value.code == TRANSPORT_REFUSED
+
         assert sent == []
 
     finally:
@@ -418,6 +533,14 @@ async def test_origin_aliases_are_refused_under_a_non_root_base(target: str) -> 
         ("http://127.0.0.1/svc", "http://017700000001/svc/resource"),
         ("http://127.0.0.1/svc", "http://127.0.0.1./svc/resource"),
         ("http://127.0.0.1/svc", "http://[::ffff:127.0.0.1]/svc/resource"),
+        ("http://[::1]/svc", "http://[::1%25eth0]/svc/resource"),
+        ("http://[::1%25eth0]/svc", "http://[::1]/svc/resource"),
+        ("http://[::1]/svc", "http://[::1%2525eth0]/svc/resource"),
+        ("http://[::1%25eth0]/svc", "http://[::1%2525eth0]/svc/resource"),
+        ("http://[::1]/svc", "http://[::1%25ETH0]:80/svc/resource"),
+        ("http://[::1]/svc", "http://[::1%25]/svc/resource"),
+        ("http://127.0.0.1/svc", "http://[::ffff:127.0.0.1%25eth0]/svc/resource"),
+        ("http://[fe80::1]/svc", "http://[fe80::1%25eth0]/svc/resource"),
     ],
 )
 async def test_idn_and_ip_aliases_are_refused(service_url: str, target: str) -> None:
@@ -466,6 +589,7 @@ async def test_idn_and_ip_aliases_are_refused(service_url: str, target: str) -> 
         "http://example.com./svc2/resource",
         "http://example.com/other?next=/svc",
         "http://example.com/other#/svc",
+        "http://[::2%25eth0]/svc/resource",
     ],
 )
 async def test_origin_aliases_leave_other_services_serving(target: str) -> None:
@@ -521,7 +645,7 @@ async def test_origin_aliases_leave_other_services_serving(target: str) -> None:
         ("http://example.com/other#/svc", "http://example.com/svc", False),
         ("http://example.com/svc%3Fv/x", "http://example.com/svc", True),
         ("http://example.com/svc%23v/x", "http://example.com/svc", True),
-        ("http://example.com/other%3Fsvc", "http://example.com/svc", False),
+        ("http://example.com/other%3Fsvc", "http://example.com/svc", True),
         ("http://example.com/svc%00/x", "http://example.com/svc", True),
         ("http://example.com/svc%0a/x", "http://example.com/svc", True),
         ("http://user@example.com/other", "http://example.com/svc", True),
@@ -547,6 +671,30 @@ async def test_origin_aliases_leave_other_services_serving(target: str) -> None:
         ("http://1.2.3.4.5/svc/x", "http://example.com/svc", False),
         ("http://0/svc/x", "http://0.0.0.0/svc", True),
         ("http://example.com/svc/x", "http://user@example.com/svc", True),
+        ("http://[::1%25eth0]/svc/x", "http://[::1]/svc", True),
+        ("http://[::1]/svc/x", "http://[::1%25eth0]/svc", True),
+        ("http://[::1%2525eth0]/svc/x", "http://[::1]/svc", True),
+        ("http://[::1%25ETH0]:80/svc/x", "http://[::1]/svc", True),
+        ("http://[::1%250]/svc/x", "http://[::1]/svc", True),
+        ("http://[::ffff:127.0.0.1%25eth0]/svc/x", "http://127.0.0.1/svc", True),
+        ("http://[fe80::1%25eth0]/svc/x", "http://[fe80::1]/svc", True),
+        ("http://[::2%25eth0]/svc/x", "http://[::1]/svc", False),
+        ("http://[::1%25eth0]/svc/x", "http://[::1%25lo]/svc", True),
+        ("http://example.com%2E/svc/x", "http://example.com/svc", True),
+        ("http://%65xample.com./svc/x", "http://example.com/svc", True),
+        ("http://example。com/svc/x", "http://example.com/svc", True),
+        ("http://@example.com/other", "http://example.com/svc", True),
+        ("http://example.com/svc/x", "HTTP://example.com/svc", True),
+        ("http://example.com/svc/x", "http://example.com/s%76c", True),
+        ("http://example.com/svc/x", "http://example.com/x/../svc", True),
+        ("http://example.com/svc/x", "http://example.com:080/svc", True),
+        ("http://example.com./svc/x", "http://EXAMPLE.COM/svc", True),
+        ("http://example.com/svc/x", "http://example.com/svc%3Fv", True),
+        ("http://example.com/svc/../other", "http://example.com/svc", True),
+        ("http://example.com/svc/%2e%2e/other", "http://example.com/svc", True),
+        ("http://example.com/x/../svc/other", "http://example.com/svc", True),
+        ("http://example.com/other/..%3Fsvc", "http://example.com/svc", True),
+        ("http://example.com/svc/x", "http://example.com/svc%ff", True),
     ],
 )
 def test_refusal_origin_and_path_normalization_audit(target: str, base: str, refused: bool) -> None:

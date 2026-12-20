@@ -250,20 +250,40 @@ def _origin(parts: SplitResult) -> tuple[str, str | None, int | None]:
 
 _DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 _HOST_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-_.")
+_MAX_REFUSAL_DECODE_PASSES: Final = 8
+_MAX_REFUSAL_LENGTH: Final = 8192
 
 
-def _decode_percent(value: str) -> str | None:
-    """*value* percent-decoded to a fixed point, as a lenient peer could read it, or ``None``
-    when its percent escapes are not UTF-8."""
+def _refusal_stages(value: str) -> list[str] | None:
+    """*value* at every percent-decoding stage, or ``None`` when it does not decode or takes
+    more than a bounded number of stages."""
+
+    stages = [value]
+    passes = 0
 
     try:
         while (decoded := unquote(value, errors="strict")) != value:
+            passes += 1
+
+            if passes > _MAX_REFUSAL_DECODE_PASSES:
+                return None
+
+            stages.append(decoded)
             value = decoded
 
     except UnicodeDecodeError:
         return None
 
-    return value
+    return stages
+
+
+def _decode_percent(value: str) -> str | None:
+    """*value* percent-decoded to a fixed point, as a lenient peer could read it, or ``None``
+    when its percent escapes are not UTF-8 or do not settle in bounded stages."""
+
+    stages = _refusal_stages(value)
+
+    return None if stages is None else stages[-1]
 
 
 def _ipv4_literal(host: str) -> str | None:
@@ -321,7 +341,9 @@ def _refusal_host(raw_host: bytes) -> str | None:
 
     if ":" in host:
         try:
-            address = ipaddress.ip_address(host)
+            # A zone id picks a local interface, not another host: an IPv6 address with one is
+            # still the same address a refused service could listen on.
+            address = ipaddress.ip_address(host.split("%", 1)[0])
 
         except ValueError:
             return None
@@ -413,8 +435,13 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
     refused service cannot be reached by a path parameter, encoded or double-encoded, on any
     segment of either side, or by an escaped ``%``. Origins are canonicalized too: a
     percent-encoded or trailing-dot host, an IDN, a legacy IPv4 literal and an IPv6 address
-    written another way still name the refused service.
+    written another way still name the refused service. Every percent-decoding stage of the
+    path is checked, so a path that stays under the refused base before a later stage resolves
+    it away is refused, and an ambiguous decoded delimiter or overlong input fails closed.
     """
+
+    if len(url) > _MAX_REFUSAL_LENGTH or len(base_url) > _MAX_REFUSAL_LENGTH:
+        return True
 
     try:
         target, base = urlsplit(url), urlsplit(base_url)
@@ -437,49 +464,90 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
         return True
 
     prefix = _refusal_segments(base.path)
-    segments = _refusal_segments(target.path)
 
-    if prefix is None or segments is None:
+    if prefix is None:
         return True
 
-    return segments[: len(prefix)] == prefix
+    return _refusal_path_hits(target.path, prefix)
+
+
+def _refusal_path_hits(path: str, prefix: list[str]) -> bool:
+    """Whether any decoding stage of *path* is *prefix* or below it."""
+
+    stages = _refusal_stages(path)
+
+    if stages is None:
+        return True
+
+    for stage in stages:
+        view = _refusal_stage(stage)
+
+        if view is None:
+            return True
+
+        raw, resolved = view
+
+        if raw[: len(prefix)] == prefix or resolved[: len(prefix)] == prefix:
+            return True
+
+    return False
 
 
 def _refusal_segments(path: str) -> list[str] | None:
-    """Path segments resolved the way a lenient peer could read them: percent-decoded to a
-    fixed point, split on encoded slashes and backslashes, stripped of ``;`` parameters, with
-    dot segments resolved, and empty segments dropped. ``None`` where a decoded control
-    character leaves it unreadable."""
+    """Resolved segments of the fully decoded *path*, or ``None`` where a decoding stage is
+    unreadable."""
 
-    segments: list[str] = []
+    stages = _refusal_stages(path)
+
+    if stages is None:
+        return None
+
+    resolved: list[str] = []
+
+    for stage in stages:
+        view = _refusal_stage(stage)
+
+        if view is None:
+            return None
+
+        resolved = view[1]
+
+    return resolved
+
+
+def _refusal_stage(path: str) -> tuple[list[str], list[str]] | None:
+    """Segments of one decoding stage of *path*, before and after dot resolution: split on
+    encoded slashes and backslashes, ``;`` parameters stripped, empty segments dropped, and
+    ``None`` where a control character or decoded ``?`` or ``#`` leaves it unreadable."""
+
+    raw: list[str] = []
+    resolved: list[str] = []
 
     for part in path.split("/"):
-        decoded = _decode_percent(part)
-
-        if decoded is None:
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in part):
             return None
 
-        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in decoded):
-            return None
+        for piece in part.replace("\\", "/").split("/"):
+            if "?" in piece or "#" in piece:
+                return None
 
-        for piece in decoded.replace("\\", "/").split("/"):
             cleaned = piece.split(";", 1)[0]
-
-            for delimiter in ("?", "#"):
-                cleaned = cleaned.split(delimiter, 1)[0]
 
             if cleaned in ("", "."):
                 continue
 
             if cleaned == "..":
-                if segments:
-                    segments.pop()
+                raw.append(cleaned)
+
+                if resolved:
+                    resolved.pop()
 
                 continue
 
-            segments.append(cleaned)
+            raw.append(cleaned)
+            resolved.append(cleaned)
 
-    return segments
+    return raw, resolved
 
 
 # ....................... #
