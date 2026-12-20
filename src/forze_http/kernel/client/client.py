@@ -344,12 +344,10 @@ class HttpClient(HttpClientPort):
     again."""
     __services: list[tuple[str, str]] = attrs.field(factory=list, init=False)
     """Each declared service's base URL and target, judged when the client opens."""
-    __refused: list[tuple[str, str, TransportGuard, ssl.SSLContext | None]] = attrs.field(
-        factory=list, init=False
-    )
+    __refused: list[tuple[str, str, TransportGuard]] = attrs.field(factory=list, init=False)
     """Each declared service whose admission under a stronger guard was refused: its base URL,
-    target, the guard that refused it and the context it was refused on. A destination under one
-    is judged under that guard until the service is admitted again."""
+    target and the guard that refused it. A destination under one is judged under that guard,
+    on the connection it actually runs on, until the service is admitted again."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
     __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
@@ -778,15 +776,15 @@ class HttpClient(HttpClientPort):
         self, request: httpx.Request, *, lane: ssl.SSLContext | None = None
     ) -> None:
         url = str(request.url)
-
-        # A service whose admission under a stronger guard was refused is judged under that
-        # guard until it is admitted again, never under the weaker guard that stayed in force.
-        for base, target, guard, held_context in self.__refused:
-            if _is_under(url, base):
-                guard.admit(self.__leg(url, target, held_context), context=held_context)
-
         # The context this request's connection runs on: its service's own client's, else the one.
         context = self.__verify if lane is None else lane
+
+        # A service whose admission under a stronger guard was refused is judged under that
+        # guard, on the context this request actually runs on, until it is admitted again.
+        for base, target, guard in self.__refused:
+            if _is_under(url, base):
+                guard.admit(self.__leg(url, target, context), context=context)
+
         # The contexts the services it falls under are admitted on, admitted or refused: with
         # none held to a list of its own, every one is the open client's.
         owners = (
@@ -889,8 +887,6 @@ class HttpClient(HttpClientPort):
                 # Adoption is all-or-nothing: nothing this call added stays behind, and a
                 # destination under a service the guard refused is never admitted under the
                 # weaker guard that remained in force.
-                context = self.__service_context(target)
-
                 if had_held and held_old is not None:
                     self.__held[target] = held_old
                 else:
@@ -901,7 +897,7 @@ class HttpClient(HttpClientPort):
 
                 if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
                     self.__refused = [each for each in self.__refused if each[:2] != service]
-                    self.__refused.append((base_url, target, transport_guard, context))
+                    self.__refused.append((base_url, target, transport_guard))
 
                 raise
 
