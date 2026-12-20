@@ -588,7 +588,9 @@ class HttpClient(HttpClientPort):
 
         self.__observing = True
 
-    def __lane_context(self, target: str) -> ssl.SSLContext | None:
+    def __lane_context(
+        self, target: str, guard: TransportGuard | None = None
+    ) -> ssl.SSLContext | None:
         """The context of the services the guard holds to another group list than the client's,
         one per list, built under the policy their targets are given. Those it holds to none,
         while the client is held to one, share one on the policy's own floor. ``None`` for any
@@ -600,11 +602,11 @@ class HttpClient(HttpClientPort):
         if target in self.__held:
             return self.__held[target][1]
 
-        guard = self.__built_with
+        guard = self.__guard if guard is None else guard
         policy = guard.policy_for(target)
         groups = policy.kex_groups
 
-        if groups == guard.policy_for(self.__target).kex_groups:
+        if groups == self.__built_with.policy_for(self.__target).kex_groups:
             return None
 
         context = next(
@@ -787,7 +789,7 @@ class HttpClient(HttpClientPort):
 
             return
 
-        held = self.__lane_context(target)
+        held = self.__lane_context(target, transport_guard)
 
         # httpx reads the proxy environment as it builds a client: one built now must route as
         # the open client does, which the leg's facts are read from.

@@ -802,6 +802,31 @@ class TestAnHttpClient:
         assert legacy.received.count(b"GET /") == 1
         assert _status(runtime, ledger, "http_service:ledger")[0] == "pass"
 
+    async def test_a_service_a_new_guard_brings_is_admitted_on_that_guard_s_context(
+        self, pki: Pki
+    ) -> None:
+        guard, _ = _strict("x25519mlkem768", ca_file=pki.ca_file)
+        runtime, ledger = _two_lists(pki)
+        client = HttpClient()
+
+        with (
+            TlsPeer(mode="good", pki=pki) as api,
+            TlsPeer(mode="good", pki=pki, groups="SecP384r1MLKEM1024") as ledger_peer,
+        ):
+            await client.initialize(api.url, transport_guard=guard, transport_target="forze_http:a")
+            client.admit_service(
+                ledger_peer.url, target="http_service:ledger", transport_guard=runtime
+            )
+
+            try:
+                await client.request("GET", f"{ledger_peer.url}/entries")
+
+            finally:
+                await client.close()
+
+        assert ledger_peer.negotiated == ["SecP384r1MLKEM1024", "SecP384r1MLKEM1024"]
+        assert _status(runtime, ledger, "http_service:ledger")[0] == "pass"
+
     async def test_a_service_declared_before_it_opens_gets_its_own_client_too(
         self, pki: Pki
     ) -> None:
