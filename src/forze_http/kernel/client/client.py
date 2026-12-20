@@ -360,12 +360,12 @@ class HttpClient(HttpClientPort):
     """Each service held to another key-exchange group list than the client's, or to none: its
     base URL, and the context and client its requests go through, since one context holds one
     list."""
-    __held: dict[str, tuple[tuple[str, ...] | None, ssl.SSLContext]] = attrs.field(
+    __held: dict[str, tuple[tuple[str, ...] | None, ssl.SSLContext, TransportGuard]] = attrs.field(
         factory=dict, init=False
     )
     """Each service target the guard holds to another group list than the client's, or to none
     while the client is held to one, with that list and the context it is admitted and run on,
-    which every target on the list shares."""
+    which every target on the list shares, and the guard whose policy built that context."""
     __overlapping: bool = attrs.field(default=False, init=False)
     """Whether a declared service's base URL is another's or holds it, so that a request may fall
     under several services."""
@@ -537,12 +537,15 @@ class HttpClient(HttpClientPort):
     # ....................... #
 
     def __leg(self, url: str, target: str) -> TransportLeg:
-        """The leg to *url* from the open client, with the facts it was built with."""
+        """The leg to *url* from the open client: on a service's own context, with the facts
+        that context's guard gives it; else with the facts the open client was built with."""
+
+        guard = self.__held[target][2] if target in self.__held else self.__built_with
 
         return transport_leg(
             url,
             target=target,
-            guard=self.__built_with,
+            guard=guard,
             injected=self.__injected,
             proxied_schemes=self.__proxied,
         )
@@ -610,10 +613,16 @@ class HttpClient(HttpClientPort):
         if groups == self.__built_with.policy_for(self.__target).kex_groups:
             return None
 
-        context = next(
-            (each for listed, each in self.__held.values() if listed == groups), None
-        ) or policy.client_context(driver_default=httpx.create_ssl_context)
-        self.__held[target] = (groups, context)
+        shared = next((held for held in self.__held.values() if held[0] == groups), None)
+
+        if shared is None:
+            context = policy.client_context(driver_default=httpx.create_ssl_context)
+            held_guard = guard
+
+        else:
+            context, held_guard = shared[1], shared[2]
+
+        self.__held[target] = (groups, context, held_guard)
 
         return context
 
@@ -665,7 +674,7 @@ class HttpClient(HttpClientPort):
         refused."""
 
         shared = self.__built_with.policy_for(self.__target).kex_groups
-        listed = {id(context): groups for groups, context in self.__held.values()}
+        listed = {id(context): groups for groups, context, _ in self.__held.values()}
         permits = [
             self.__held[name][0] if name in self.__held else shared
             for base, name in self.__services

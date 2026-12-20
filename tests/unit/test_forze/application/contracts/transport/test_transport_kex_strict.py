@@ -1131,6 +1131,42 @@ class TestAnHttpClient:
 
         _refused(caught, "http_service:svc")
 
+    async def test_a_service_a_new_guard_brings_reports_the_lane_s_own_floor(
+        self, pki: Pki
+    ) -> None:
+        ledger = InMemoryCryptoEvidenceLedger()
+        kex = CryptoRequirement(
+            id="transport.kex",
+            purpose=CryptoPurpose.TRANSPORT,
+            permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+        )
+        runtime = TransportGuard(
+            policy=TransportPolicy(
+                enforce=True, ca_file=pki.ca_file, min_tls=TlsFloor.TLS1_3
+            ),
+            production=True,
+            evidence=TransportEvidence(
+                ledger=ledger,
+                policy=CryptoPolicy(name="app/1", requirements=(kex,), mode="enforce"),
+            ),
+        )
+        client = HttpClient()
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            await client.initialize()
+            client.admit_service(
+                peer.url, target="http_service:svc", transport_guard=runtime
+            )
+
+            try:
+                await client.request("GET", f"{peer.url}/entries")
+
+            finally:
+                await client.close()
+
+        assert peer.negotiated == ["X25519MLKEM768", "X25519MLKEM768"]
+        assert _status(runtime, ledger, "http_service:svc")[0] == "pass"
+
     async def test_a_service_s_own_client_is_not_opened_under_a_changed_proxy_environment(
         self, pki: Pki, monkeypatch: pytest.MonkeyPatch
     ) -> None:

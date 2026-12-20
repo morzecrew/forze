@@ -524,6 +524,8 @@ posture = ProductionPosture(
   URL that reaches it on another context, as a redirect another client follows, or a request
   under two services held to different lists, is judged under each service's target on the
   context that carries it, and refused where a service does not permit that context's list. A
+  service whose own admission was refused under an admitted base stays judged on its own target.
+  A service's leg reports the facts of the policy that built the context it runs on. A
   request under several services goes through the first of their clients, then the shared one,
   whose list every one of them permits, whatever order they were declared in; where none is, it
   goes through the first one's and is refused.
