@@ -736,6 +736,44 @@ class TestAnOpenClient:
 
         assert caught.value.details == {"target": "http_service:billing", "rules": [PLAINTEXT]}
 
+    async def test_a_request_under_a_refused_service_is_judged_under_its_target(self) -> None:
+        sent: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(str(request.url))
+
+            return httpx.Response(200)
+
+        target = _target()
+        guard = TransportGuard(
+            policy=TransportPolicy(enforce=True), production=True, exempt=frozenset({target})
+        )
+        client = HttpClient()
+        await client.initialize(
+            "http://api.example",
+            transport=httpx.MockTransport(handler),
+            transport_guard=guard,
+            transport_target=target,
+        )
+
+        try:
+            with pytest.raises(CoreException) as refused:
+                client.admit_service("http://api.example/v1", target="http_service:v1")
+
+            with pytest.raises(CoreException) as caught:
+                await client.request("GET", "/v1/x")
+
+            # The client's own base URL, outside the service, is still admitted.
+            await client.request("GET", "/v2/x")
+
+        finally:
+            await client.close()
+
+        for error in (refused, caught):
+            assert error.value.details == {"target": "http_service:v1", "rules": [PLAINTEXT]}
+
+        assert sent == ["http://api.example/v2/x"]
+
     async def test_a_later_guard_judges_every_destination_from_then_on(self) -> None:
         client = HttpClient()
         await client.initialize("https://api.example")

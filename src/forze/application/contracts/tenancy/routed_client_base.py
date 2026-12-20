@@ -166,7 +166,8 @@ class RoutedTenantClientBase(Generic[C]):
 
         :param transport_guard: The runtime's guard, which replaces any held. A tenant client
             built under another guard is dropped, so its next access builds it under this one;
-            where dropping them fails, the call raises and a retry drops the rest.
+            where dropping them fails, the call raises and a retry drops the rest. One still
+            being built is admitted under this guard before the pool caches it.
         :param transport_target: Used only when the client was built without a target. A
             tenant client built under the class's target is then dropped too.
         """
@@ -286,15 +287,74 @@ class RoutedTenantClientBase(Generic[C]):
 
     async def _create_client(self, tenant_id: UUID) -> C:
         creds = await self.resolve_credentials(tenant_id)
-        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
-        legs = self.transport_legs(tenant_id, creds)
         # This build's evidence source, held by the guard in memory and never exported: a
         # tenant's next client, built while this one lives on, is a source of its own.
         source = (id(self), tenant_id, object())
+        client, guard, target, saved = await self._admit_legs(tenant_id, creds, source)
+        in_force = self.transport_guard or DEFAULT_TRANSPORT_GUARD
+        now_target = self.leg_target
+
+        # A guard or target adopted while the client was built judges the facts this build
+        # actually opened, not a fresh description of a connection under the new policy, with
+        # nothing awaited between this and the pool caching it.
+        if guard is not in_force or target != now_target:
+            contexts = self._recorded_contexts(guard, source, saved or ())
+            guard.forget(source)
+
+            try:
+                self._re_admit_legs(
+                    saved,
+                    in_force,
+                    now_target,
+                    source,
+                    contexts,
+                    previous_target=target,
+                )
+
+            except BaseException as error:
+                in_force.forget(source)
+
+                # The refusal is what the caller hears, whatever closing the client raises.
+                try:
+                    await self._dispose_client(client)
+
+                except Exception:
+                    logger.exception(
+                        "transport.tenant.dispose_failed",
+                        tenant_id=str(tenant_id),
+                        target=now_target,
+                    )
+
+                if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
+                    logger.warning(
+                        "transport.tenant.refused",
+                        tenant_id=str(tenant_id),
+                        target=now_target,
+                    )
+
+                raise
+
+            guard = in_force
+
+        if saved is not None:
+            self._sources[id(client)] = (guard, source)
+
+        return client
+
+    async def _admit_legs(
+        self, tenant_id: UUID, creds: Any, source: tuple[int, UUID, object]
+    ) -> tuple[C, TransportGuard, str, tuple[TransportLeg, ...] | None]:
+        """Build the tenant's client under the guard and target in force, admit the legs it
+        opens, and return it with the guard, target and confirmed legs (``None`` unjudged)."""
+
+        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
+        target = self.leg_target
+        legs = self.transport_legs(tenant_id, creds)
+        admitted: tuple[TransportLeg, ...] = ()
 
         try:
             if legs is None:
-                guard.admit_unjudged(self.leg_target)
+                guard.admit_unjudged(target)
 
             for leg in legs or ():
                 guard.admit(leg, tenant=source)
@@ -306,7 +366,9 @@ class RoutedTenantClientBase(Generic[C]):
             try:
                 # Admitted again: a strict leg the client's own admission never settled is
                 # refused here.
-                for leg in self._admitted_legs(client, legs or ()):
+                admitted = self._admitted_legs(client, legs or ())
+
+                for leg in admitted:
                     if guard.strict_groups(leg.target) is None:
                         continue
 
@@ -327,7 +389,7 @@ class RoutedTenantClientBase(Generic[C]):
                     logger.exception(
                         "transport.tenant.dispose_failed",
                         tenant_id=str(tenant_id),
-                        target=self.leg_target,
+                        target=target,
                     )
 
                 raise
@@ -342,15 +404,83 @@ class RoutedTenantClientBase(Generic[C]):
                 logger.warning(
                     "transport.tenant.refused",
                     tenant_id=str(tenant_id),
-                    target=self.leg_target,
+                    target=target,
                 )
 
             raise
 
-        if legs is not None:
-            self._sources[id(client)] = (guard, source)
+        return client, guard, target, (None if legs is None else admitted)
 
-        return client
+    def _recorded_contexts(
+        self,
+        guard: TransportGuard,
+        source: tuple[int, UUID, object],
+        legs: tuple[TransportLeg, ...],
+    ) -> tuple[Any, ...]:
+        """The driver contexts *guard* recorded for *source*'s built legs, where a source
+        confirms *enforced* — its context is the one the driver connected on — so a replacing
+        guard probes on the client's actual connections, never a background probe's context."""
+
+        evidence = guard.evidence
+        targets = getattr(evidence, "_targets", None) if evidence is not None else None
+        contexts: list[Any] = []
+
+        for leg in legs:
+            context = None
+            target = targets.get(leg.target) if isinstance(targets, dict) else None
+            sources = getattr(target, "sources", None) if target is not None else None
+
+            if isinstance(sources, dict):
+                held = sources.get((source, "leg", (leg.host or "", leg.port)))
+
+                if held is not None and getattr(held, "enforced", False):
+                    context = getattr(held, "context", None)
+
+            contexts.append(context)
+
+        return tuple(contexts)
+
+    def _re_admit_legs(
+        self,
+        saved: tuple[TransportLeg, ...] | None,
+        guard: TransportGuard,
+        target: str,
+        source: tuple[int, UUID, object],
+        contexts: tuple[Any, ...] = (),
+        previous_target: str | None = None,
+    ) -> None:
+        """Judge the legs a built client actually opened under the guard and target in force
+        now, refusing it where they do not meet that guard."""
+
+        if saved is None:
+            guard.admit_unjudged(target)
+
+            return
+
+        legs = tuple(
+            attrs.evolve(leg, target=target)
+            if previous_target is not None and leg.target == previous_target
+            else leg
+            for leg in saved
+        )
+
+        if len(contexts) != len(legs):
+            contexts = (None,) * len(legs)
+
+        for leg, context in zip(legs, contexts, strict=True):
+            guard.admit(leg, tenant=source, context=context)
+
+        for leg, context in zip(legs, contexts, strict=True):
+            if guard.strict_groups(leg.target) is None:
+                continue
+
+            if guard.evidence is not None and not guard.evidence.holds(source, leg):
+                raise exc.internal(
+                    f"{type(self).__name__}._admitted_legs returned a leg this build never "
+                    "admitted, so the pool cannot confirm it."
+                )
+
+            guard.admit(leg, tenant=source, context=context)
 
     # ....................... #
 
