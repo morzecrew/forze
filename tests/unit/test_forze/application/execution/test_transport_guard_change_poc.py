@@ -115,3 +115,53 @@ async def test_a_client_built_under_an_earlier_floor_is_not_cached_under_a_later
 
     assert routed._peek_client(tenant[0]) is client
     assert client.floor is TlsFloor.TLS1_3
+
+
+class _OwnTargetRouted(_FloorRouted):
+    def transport_leg(self, creds: str) -> TransportLeg:
+        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
+        policy = guard.policy
+
+        return TransportLeg(
+            target=f"{self.leg_target}:leg",
+            kind="broker",
+            host="broker.example",
+            channel="tcp",
+            encrypted=True,
+            verifies_chain=True,
+            verifies_hostname=True,
+            min_tls=policy.min_tls if policy.asks_for_context else TlsFloor.TLS1_2,
+            stack="python-ssl",
+            policy_context=policy.asks_for_context,
+            accepts_context=True,
+        )
+
+
+async def test_a_guard_only_replacement_preserves_an_adapter_leg_target() -> None:
+    tenant = [uuid4()]
+    pool_target = f"t:{uuid4().hex[:6]}"
+    routed = _OwnTargetRouted(
+        secrets=MagicMock(),
+        secret_ref_for_tenant={},
+        tenant_provider=lambda: tenant[0],
+        transport_target=pool_target,
+    )
+    await routed.startup()
+
+    build = asyncio.create_task(routed._get_client())
+    await routed.building.wait()
+    await routed.adopt_transport(
+        transport_guard=TransportGuard(
+            policy=TransportPolicy(enforce=True, min_tls=TlsFloor.TLS1_3),
+            production=True,
+            exempt=frozenset({pool_target}),
+        )
+    )
+    routed.proceed.set()
+
+    with pytest.raises(CoreException) as caught:
+        await build
+
+    assert caught.value.code == TRANSPORT_REFUSED
+    assert caught.value.details == {"target": f"{pool_target}:leg", "rules": [FLOOR_BELOW]}
+    assert routed._peek_client(tenant[0]) is None

@@ -302,7 +302,14 @@ class RoutedTenantClientBase(Generic[C]):
             guard.forget(source)
 
             try:
-                self._re_admit_legs(saved, in_force, now_target, source, contexts)
+                self._re_admit_legs(
+                    saved,
+                    in_force,
+                    now_target,
+                    source,
+                    contexts,
+                    previous_target=target,
+                )
 
             except BaseException as error:
                 in_force.forget(source)
@@ -440,6 +447,7 @@ class RoutedTenantClientBase(Generic[C]):
         target: str,
         source: tuple[int, UUID, object],
         contexts: tuple[Any, ...] = (),
+        previous_target: str | None = None,
     ) -> None:
         """Judge the legs a built client actually opened under the guard and target in force
         now, refusing it where they do not meet that guard."""
@@ -449,7 +457,12 @@ class RoutedTenantClientBase(Generic[C]):
 
             return
 
-        legs = tuple(attrs.evolve(leg, target=target) for leg in saved)
+        legs = tuple(
+            attrs.evolve(leg, target=target)
+            if previous_target is not None and leg.target == previous_target
+            else leg
+            for leg in saved
+        )
 
         if len(contexts) != len(legs):
             contexts = (None,) * len(legs)

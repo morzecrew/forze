@@ -292,7 +292,8 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
     """Whether *url* falls under *base_url* for enforcing a refusal.
 
     Unlike :func:`_is_under`, this keeps every path an admission check skips as unsafe: a
-    refused service cannot be reached by a ``;`` path parameter or an escaped ``%``.
+    refused service cannot be reached by a ``;`` path parameter on any segment or an escaped
+    ``%``.
     """
 
     try:
@@ -304,9 +305,16 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
     except ValueError:
         return False
 
-    prefix = base.path.rstrip("/").split("/")
+    prefix = [_without_params(part) for part in base.path.rstrip("/").split("/")]
+    path = [_without_params(part) for part in target.path.split("/")[: len(prefix)]]
 
-    return target.path.split("/")[: len(prefix)] == prefix
+    return path == prefix
+
+
+def _without_params(segment: str) -> str:
+    """The segment before its first ``;`` path parameter."""
+
+    return segment.split(";", 1)[0]
 
 
 # ....................... #
@@ -368,10 +376,11 @@ class HttpClient(HttpClientPort):
     again."""
     __services: list[tuple[str, str]] = attrs.field(factory=list, init=False)
     """Each declared service's base URL and target, judged when the client opens."""
-    __refused: list[tuple[str, str, TransportGuard]] = attrs.field(factory=list, init=False)
-    """Each open leg whose admission under a stronger guard was refused: its base URL, target
-    and the guard that refused it. A destination under one is judged under that guard, on the
-    connection it actually runs on, until admitted again."""
+    __refused: list[tuple[str, str, TransportGuard, bool]] = attrs.field(factory=list, init=False)
+    """Each open leg whose admission under a stronger guard was refused: its base URL, target,
+    the guard that refused it and whether it is the client's own (base URL) leg. A destination
+    under one is judged under that guard, on the connection it actually runs on, until admitted
+    again."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
     __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
@@ -606,6 +615,7 @@ class HttpClient(HttpClientPort):
         every open leg is held to *guard* for later requests until it is admitted again."""
 
         legs = list(self.__services)
+        base_own = self.__base_url is not None
 
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
@@ -617,14 +627,14 @@ class HttpClient(HttpClientPort):
 
         except BaseException as error:
             if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
-                for url, leg_target in legs:
+                for index, (url, leg_target) in enumerate(legs):
                     if any(
                         each[:2] == (url, leg_target) and each[2] is guard
                         for each in self.__refused
                     ):
                         continue
 
-                    self.__refused.append((url, leg_target, guard))
+                    self.__refused.append((url, leg_target, guard, base_own and index == 0))
 
             raise
 
@@ -636,8 +646,14 @@ class HttpClient(HttpClientPort):
             for _, reported in self.__seen.values():
                 reported.clear()
 
-        # Every open leg is admitted under the adopted guard, so earlier refusals are spent.
-        self.__refused = []
+        # The legs admitted here, and the client's own base under its replacement target,
+        # supersede their refusals; a rolled-back service keeps its refusal until re-admitted.
+        admitted_legs = {(url, leg_target) for url, leg_target in legs}
+        self.__refused = [
+            each
+            for each in self.__refused
+            if each[:2] not in admitted_legs and not (each[3] and each[0] == self.__base_url)
+        ]
         self.__guard = guard
         self.__target = target
         self.__observe_connections()
@@ -822,7 +838,7 @@ class HttpClient(HttpClientPort):
 
         # A service whose admission under a stronger guard was refused is judged under that
         # guard, on the context this request actually runs on, until it is admitted again.
-        for base, target, guard in self.__refused:
+        for base, target, guard, _ in self.__refused:
             if _is_under_refusal(url, base):
                 guard.admit(self.__leg(url, target, context), context=context)
 
