@@ -1196,9 +1196,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_firestore_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_firestore_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         monkeypatch.setattr(firestore_module, "AsyncClient", MagicMock(return_value=MagicMock()))
@@ -1224,9 +1222,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_aws_kms_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_aws_kms_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         session = _FakeAwsSession()
@@ -1257,9 +1253,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_gcp_kms_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_gcp_kms_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         built = MagicMock()
@@ -1320,9 +1314,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_mongo_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_mongo_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         built = MagicMock()
@@ -1381,9 +1373,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_redis_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_redis_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         pool = MagicMock()
@@ -1486,9 +1476,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_temporal_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_temporal_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         monkeypatch.setattr(
@@ -1544,9 +1532,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_vault_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_vault_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         monkeypatch.setattr(VaultClient, "_create_client", lambda self: MagicMock())
@@ -1570,9 +1556,7 @@ class TestReworkCoverage:
 
         await _reinit_and_close(client, evidence, ledger, initialize)
 
-    async def test_neo4j_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_neo4j_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         driver = MagicMock()
         driver.close = AsyncMock()
@@ -1590,9 +1574,7 @@ class TestReworkCoverage:
 
         await _reinit_and_close(client, evidence, ledger, initialize)
 
-    async def test_bigquery_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_bigquery_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         session = MagicMock()
@@ -1624,9 +1606,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_gcs_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_gcs_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
 
@@ -1666,9 +1646,7 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_rabbitmq_reinit_swaps_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_rabbitmq_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         connection = _BlockingConnection()
@@ -1734,7 +1712,7 @@ class TestReworkCoverage:
     async def test_inference_http_adopt_returns_when_leg_is_gone(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        evidence, ledger = _evidence()
+        evidence, _ = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
         allowed = _guard(evidence)
         replacement = TransportGuard(
@@ -1788,7 +1766,9 @@ class TestReworkCoverage:
             async def close(self) -> None:
                 raise RuntimeError("session close failed")
 
-        monkeypatch.setattr(bigquery_module.transport, "session", lambda *a, **kw: _FailingSession())
+        monkeypatch.setattr(
+            bigquery_module.transport, "session", lambda *a, **kw: _FailingSession()
+        )
         client = BigQueryClient()
         await client.initialize("p")
         credential_path = MagicMock()
