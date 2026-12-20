@@ -158,6 +158,56 @@ class _NoSavepointTxManager:
             yield
 
 
+class _ClientlessGateway:
+    """Delegates to a gateway without exposing the client behind it."""
+
+    client: Any = None
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class _ClientlessWriteEnlistmentWrapper(_NoEnlistmentReport):
+    """Hides enlistment and the write gateway's client; the read gateway keeps its client."""
+
+    @property
+    def write_gw(self) -> Any:
+        inner = self._inner.write_gw
+
+        return None if inner is None else _ClientlessGateway(inner)
+
+
+class _ClientAttrTxManager:
+    """Exposes the inner manager's file through a client attribute, as Mongo/Postgres do."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    @property
+    def client(self) -> Any:
+        return self._inner.file
+
+    @property
+    def scope_key(self) -> Any:
+        return self._inner.scope_key
+
+    def capabilities(self) -> TxCapabilities:
+        return self._inner.capabilities()
+
+    def is_transactionally_enlisted(self) -> bool:
+        return self._inner.is_transactionally_enlisted()
+
+    @asynccontextmanager
+    async def transaction(
+        self, *, read_only: bool = False, isolation: Any = None
+    ) -> AsyncIterator[None]:
+        async with self._inner.transaction(read_only=read_only, isolation=isolation):
+            yield
+
+
 @pytest.fixture
 def state() -> MockState:
     return MockState()
@@ -1086,6 +1136,64 @@ class TestInitAndRaise:
                 f"a nested floor write without savepoints must be refused; got {caught!r}"
             )
             assert "savepoint" in caught.summary
+
+        finally:
+            await client.close()
+
+    async def test_a_non_reporting_store_without_a_write_gateway_client_uses_the_manager_client(
+        self, tmp_path: Path
+    ) -> None:
+        client = SqliteClient(directory=tmp_path)
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        documents = ConfigurableSqliteDocument(client=client, store="state")
+        tx_factory = ConfigurableSqliteTx(client=client, store="state")
+
+        def unreportable(ctx: ExecutionContext, spec: Any) -> Any:
+            return _ClientlessWriteEnlistmentWrapper(documents(ctx, spec))
+
+        def client_attr_manager(ctx: ExecutionContext) -> Any:
+            return _ClientAttrTxManager(tx_factory(ctx))
+
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            routed_constant(
+                frozenset({"security_floor", "audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, unreportable),
+                    (DocumentCommandDepKey, unreportable),
+                ],
+            ),
+            routed_constant(
+                frozenset({"main"}),
+                bindings=[(TransactionManagerDepKey, client_attr_manager)],
+            ),
+            AuditDepsModule(tx_route="main")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                try:
+                    await raise_security_floor(ctx, floor, to=3, reason="raise")
+                except BaseException as error:
+                    caught = error
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert caught is None, (
+                f"a non-reporting store with a client-bearing manager must proceed; "
+                f"got {caught!r}; floor epoch={record.epoch if record else None}, "
+                f"audit rows={len(rows)}"
+            )
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ]
 
         finally:
             await client.close()
