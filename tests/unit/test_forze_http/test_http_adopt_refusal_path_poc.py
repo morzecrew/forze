@@ -201,6 +201,8 @@ _SVC_VARIANTS = [
     "//svc",
 ]
 _SUFFIXES = ["", "resource", "resource;v=1", "%25resource", "resource%2Fchild", "resource//"]
+_LONG_PATH = "a" * 9000
+_LONG_QUERY = "q=" + "a" * 9000
 _STAGE_AMBIGUOUS_PATHS = [
     "/svc/%252e%252e/item",
     "/svc/%2e%2e/item",
@@ -619,6 +621,74 @@ async def test_origin_aliases_leave_other_services_serving(target: str) -> None:
 
         assert response.status_code == 200
         assert len(sent) == 1
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ("service_url", "target", "refused"),
+    [
+        ("http://example.com/svc", f"http://other.example/svc/resource?{_LONG_QUERY}", False),
+        ("http://example.com/svc", f"http://other.example/svc/{_LONG_PATH}", False),
+        ("http://example.com/svc", f"http://example.com/other?{_LONG_QUERY}", False),
+        (
+            "http://example.com/svc",
+            "http://example.com/other?q=" + "%" + "25" * 100 + "41",
+            False,
+        ),
+        ("http://example.com/svc", f"http://example.com/svc/resource?{_LONG_QUERY}", True),
+        ("http://example.com/svc", f"http://example.com/svc/{_LONG_PATH}", True),
+        ("http://[::1]/svc", f"http://[::1]/svc/{_LONG_PATH}", True),
+        ("http://[::1]/svc", f"http://[::2]/svc/{_LONG_PATH}", False),
+    ],
+    ids=[
+        "unrelated-host-long-query",
+        "unrelated-host-long-path",
+        "sibling-long-query",
+        "sibling-deep-query",
+        "refused-path-long-query",
+        "same-origin-long-path",
+        "ipv6-same-origin-long-path",
+        "ipv6-unrelated-long-path",
+    ],
+)
+async def test_long_inputs_and_queries_are_judged_after_origin_matching(
+    service_url: str, target: str, refused: bool
+) -> None:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+
+        return httpx.Response(200, request=request)
+
+    client = HttpClient()
+    await client.initialize()
+    client.admit_service(service_url, target="http_service:svc")
+    client._require_client()._transport = httpx.MockTransport(handler)
+
+    try:
+        with pytest.raises(CoreException):
+            client.admit_service(
+                "https://b.example",
+                target="http_service:b",
+                transport_guard=TransportGuard(
+                    policy=TransportPolicy(enforce=True), production=True
+                ),
+            )
+
+        if refused:
+            with pytest.raises(CoreException) as caught:
+                await client.request("GET", target)
+
+            assert caught.value.code == TRANSPORT_REFUSED
+            assert sent == []
+        else:
+            response = await client.request("GET", target)
+
+            assert response.status_code == 200
+            assert len(sent) == 1
 
     finally:
         await client.close()

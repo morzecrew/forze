@@ -251,7 +251,7 @@ def _origin(parts: SplitResult) -> tuple[str, str | None, int | None]:
 _DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 _HOST_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-_.")
 _MAX_REFUSAL_DECODE_PASSES: Final = 8
-_MAX_REFUSAL_LENGTH: Final = 8192
+_MAX_REFUSAL_PATH_LENGTH: Final = 8192
 
 
 def _refusal_stages(value: str) -> list[str] | None:
@@ -437,11 +437,10 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
     percent-encoded or trailing-dot host, an IDN, a legacy IPv4 literal and an IPv6 address
     written another way still name the refused service. Every percent-decoding stage of the
     path is checked, so a path that stays under the refused base before a later stage resolves
-    it away is refused, and an ambiguous decoded delimiter or overlong input fails closed.
+    it away is refused, and an ambiguous decoded delimiter or an overlong path fails closed.
+    Origins are compared before any path decoding, and the path bound excludes the query, so
+    long inputs elsewhere are not held by a refusal.
     """
-
-    if len(url) > _MAX_REFUSAL_LENGTH or len(base_url) > _MAX_REFUSAL_LENGTH:
-        return True
 
     try:
         target, base = urlsplit(url), urlsplit(base_url)
@@ -461,6 +460,9 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
 
     # Admission fails closed on userinfo; a refused service is never reached around it.
     if target.username is not None or target.password is not None:
+        return True
+
+    if max(len(target.path), len(base.path)) > _MAX_REFUSAL_PATH_LENGTH:
         return True
 
     prefix = _refusal_segments(base.path)
