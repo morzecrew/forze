@@ -913,6 +913,7 @@ keys = [
     "resilience_port_policies",
     "embeddings_provider",
     "crypto.evidence",
+    "crypto.security_floor",
     "transport.guard",
 ]
 reason = """

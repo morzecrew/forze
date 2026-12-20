@@ -111,6 +111,7 @@ class InngestClient(InngestClientPort):
         """
 
         self.__guard.forget(id(self))
+        self.__judged = False
 
     # ....................... #
 

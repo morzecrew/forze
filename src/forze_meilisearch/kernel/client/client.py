@@ -138,12 +138,15 @@ class MeilisearchClient(MeilisearchClientPort):
     @exc_interceptor.coroutine("meilisearch.aclose")  # type: ignore[untyped-decorator]
     async def aclose(self) -> None:
         if self.__client is not None:
-            await self.__client.aclose()
-            self.__client = None
-            self.__guard.forget(id(self))
-            self.__leg, self.__ca_file = None, None
-            self.__guard = DEFAULT_TRANSPORT_GUARD
-            logger.trace("Meilisearch client closed")
+            try:
+                await self.__client.aclose()
+
+            finally:
+                self.__client = None
+                self.__guard.forget(id(self))
+                self.__leg, self.__ca_file = None, None
+                self.__guard = DEFAULT_TRANSPORT_GUARD
+                logger.trace("Meilisearch client closed")
 
     # ....................... #
 

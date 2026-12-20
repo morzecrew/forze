@@ -6,6 +6,7 @@ from .guard import (
     DEFAULT_TRANSPORT_GUARD,
     FLOOR_BELOW,
     HOSTNAME_OFF,
+    KEX_UNMET,
     LOCAL_MISMATCH,
     LOCAL_UNDECLARED,
     NOT_JUDGED,
@@ -14,6 +15,7 @@ from .guard import (
     UNDETERMINED,
     TransportGuard,
     TransportGuardDepKey,
+    building_tenant_client,
     judging_guards,
     transport_guard_of,
 )
@@ -43,6 +45,7 @@ __all__ = [
     "FLOOR_BELOW",
     "HOSTNAME_OFF",
     "HYBRID_GROUPS",
+    "KEX_UNMET",
     "LOCAL_MISMATCH",
     "LOCAL_UNDECLARED",
     "NOT_JUDGED",
@@ -66,4 +69,5 @@ __all__ = [
     "transport_guard_of",
     "judging_guards",
     "url_leg",
+    "building_tenant_client",
 ]

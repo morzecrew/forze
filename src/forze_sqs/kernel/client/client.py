@@ -455,11 +455,11 @@ class SQSClient(SQSClientPort):
                 self.__opts = None
                 self.__poison_queue_url = None
                 self.__queue_url_cache.clear()
+                self.__guard.forget(id(self))
 
                 async with self.__pending_lock:
                     self.__pending.clear()
 
-                self.__guard.forget(id(self))
                 logger.trace("SQS client closed")
 
     # ....................... #

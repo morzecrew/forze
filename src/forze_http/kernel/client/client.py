@@ -1,9 +1,13 @@
 """Async HTTP client wrapper using httpx."""
 
+import asyncio
+import ipaddress
+import ssl
 import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
+from functools import partial
 from typing import Any, Final, cast, final
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 from weakref import WeakKeyDictionary
@@ -19,12 +23,14 @@ import httpx
 
 from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
+    TRANSPORT_REFUSED,
     TransportGuard,
     TransportLeg,
+    TransportPolicy,
     env_proxied_schemes,
     group_readable,
 )
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import GuardedLifecycle, JsonDict, utcnow
 
@@ -32,8 +38,7 @@ from .._logger import logger
 from .cleartext import is_absolute_url
 from .errors import RETRY_AFTER_HEADERS_EXTENSION, exc_interceptor
 from .port import HttpClientPort
-from .transport import leg as transport_leg
-from .transport import policy_verify
+from .transport import leg_for_policy, policy_verify
 from .value_objects import HttpConfig, RetryAfterHeader
 
 # ----------------------- #
@@ -243,6 +248,145 @@ def _origin(parts: SplitResult) -> tuple[str, str | None, int | None]:
 # ....................... #
 
 
+_DEFAULT_PORTS: Final = {"http": 80, "https": 443}
+_HOST_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyz0123456789-_.")
+_MAX_REFUSAL_DECODE_PASSES: Final = 8
+_MAX_REFUSAL_PATH_LENGTH: Final = 8192
+
+
+def _refusal_stages(value: str) -> list[str] | None:
+    """*value* at every percent-decoding stage, or ``None`` when it does not decode or takes
+    more than a bounded number of stages."""
+
+    stages = [value]
+    passes = 0
+
+    try:
+        while (decoded := unquote(value, errors="strict")) != value:
+            passes += 1
+
+            if passes > _MAX_REFUSAL_DECODE_PASSES:
+                return None
+
+            stages.append(decoded)
+            value = decoded
+
+    except UnicodeDecodeError:
+        return None
+
+    return stages
+
+
+def _decode_percent(value: str) -> str | None:
+    """*value* percent-decoded to a fixed point, as a lenient peer could read it, or ``None``
+    when its percent escapes are not UTF-8 or do not settle in bounded stages."""
+
+    stages = _refusal_stages(value)
+
+    return None if stages is None else stages[-1]
+
+
+def _ipv4_literal(host: str) -> str | None:
+    """*host* as a dotted-quad IPv4 address if a resolver reads it as one, else ``None``."""
+
+    parts = host.split(".")
+
+    if not 1 <= len(parts) <= 4:
+        return None
+
+    numbers: list[int] = []
+
+    for part in parts:
+        if not part or any(char not in "0123456789abcdefABCDEFxX" for char in part):
+            return None
+
+        try:
+            if part.lower().startswith("0x"):
+                number = int(part[2:] or "0", 16)
+            elif len(part) > 1 and part.startswith("0"):
+                number = int(part, 8)
+            else:
+                number = int(part, 10)
+
+        except ValueError:
+            return None
+
+        numbers.append(number)
+
+    if any(number > 255 for number in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+
+    address = 0
+
+    for number in numbers[:-1]:
+        address = (address << 8) | number
+
+    address = (address << (8 * (5 - len(numbers)))) | numbers[-1]
+
+    return ".".join(str((address >> shift) & 0xFF) for shift in (24, 16, 8, 0))
+
+
+def _refusal_host(raw_host: bytes) -> str | None:
+    """*raw_host* canonicalized for refusal matching, or ``None`` where it reads two ways."""
+
+    decoded = _decode_percent(raw_host.decode("ascii"))
+
+    if decoded is None:
+        return None
+
+    host = decoded.lower().rstrip(".")
+
+    if not host:
+        return None
+
+    if ":" in host:
+        try:
+            # A zone id picks a local interface, not another host: an IPv6 address with one is
+            # still the same address a refused service could listen on.
+            address = ipaddress.ip_address(host.split("%", 1)[0])
+
+        except ValueError:
+            return None
+
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+
+        return address.compressed
+
+    literal = _ipv4_literal(host)
+
+    if literal is not None:
+        return literal
+
+    if host.startswith(".") or ".." in host or any(char not in _HOST_CHARS for char in host):
+        return None
+
+    return host
+
+
+def _refusal_origin(url: str, parts: SplitResult) -> tuple[str, str, int | None] | None:
+    """Scheme, canonical host and port of *url* for refusal matching, or ``None`` if unreliable."""
+
+    try:
+        port = parts.port
+        raw_host = httpx.URL(url).raw_host
+
+    except (ValueError, httpx.InvalidURL):
+        return None
+
+    host = _refusal_host(raw_host)
+
+    if host is None:
+        return None
+
+    scheme = parts.scheme.lower()
+
+    return scheme, host, _DEFAULT_PORTS.get(scheme) if port is None else port
+
+
+# ....................... #
+
+
 def _is_under(url: str, base_url: str) -> bool:
     """Whether *url* is *base_url* or a path below it, on the same scheme, host and port.
 
@@ -279,6 +423,133 @@ def _is_under(url: str, base_url: str) -> bool:
     prefix = base.path.rstrip("/").split("/")
 
     return target.path.split("/")[: len(prefix)] == prefix
+
+
+# ....................... #
+
+
+def _is_under_refusal(url: str, base_url: str) -> bool:
+    """Whether *url* falls under *base_url* for enforcing a refusal.
+
+    Unlike :func:`_is_under`, this keeps every path an admission check skips as unsafe: a
+    refused service cannot be reached by a path parameter, encoded or double-encoded, on any
+    segment of either side, or by an escaped ``%``. Origins are canonicalized too: a
+    percent-encoded or trailing-dot host, an IDN, a legacy IPv4 literal and an IPv6 address
+    written another way still name the refused service. Every percent-decoding stage of the
+    path is checked, so a path that stays under the refused base before a later stage resolves
+    it away is refused, and an ambiguous decoded delimiter or an overlong path fails closed.
+    Origins are compared before any path decoding, and the path bound excludes the query, so
+    long inputs elsewhere are not held by a refusal.
+    """
+
+    try:
+        target, base = urlsplit(url), urlsplit(base_url)
+
+    except ValueError:
+        # Fail closed: an unparseable target may still reach the refused service.
+        return True
+
+    target_origin = _refusal_origin(url, target)
+    base_origin = _refusal_origin(base_url, base)
+
+    if target_origin is None or base_origin is None:
+        return True
+
+    if target_origin != base_origin:
+        return False
+
+    # Admission fails closed on userinfo; a refused service is never reached around it.
+    if target.username is not None or target.password is not None:
+        return True
+
+    if max(len(target.path), len(base.path)) > _MAX_REFUSAL_PATH_LENGTH:
+        return True
+
+    prefix = _refusal_segments(base.path)
+
+    if prefix is None:
+        return True
+
+    return _refusal_path_hits(target.path, prefix)
+
+
+def _refusal_path_hits(path: str, prefix: list[str]) -> bool:
+    """Whether any decoding stage of *path* is *prefix* or below it."""
+
+    stages = _refusal_stages(path)
+
+    if stages is None:
+        return True
+
+    for stage in stages:
+        view = _refusal_stage(stage)
+
+        if view is None:
+            return True
+
+        raw, resolved = view
+
+        if raw[: len(prefix)] == prefix or resolved[: len(prefix)] == prefix:
+            return True
+
+    return False
+
+
+def _refusal_segments(path: str) -> list[str] | None:
+    """Resolved segments of the fully decoded *path*, or ``None`` where a decoding stage is
+    unreadable."""
+
+    stages = _refusal_stages(path)
+
+    if stages is None:
+        return None
+
+    resolved: list[str] = []
+
+    for stage in stages:
+        view = _refusal_stage(stage)
+
+        if view is None:
+            return None
+
+        resolved = view[1]
+
+    return resolved
+
+
+def _refusal_stage(path: str) -> tuple[list[str], list[str]] | None:
+    """Segments of one decoding stage of *path*, before and after dot resolution: split on
+    encoded slashes and backslashes, ``;`` parameters stripped, empty segments dropped, and
+    ``None`` where a control character or decoded ``?`` or ``#`` leaves it unreadable."""
+
+    raw: list[str] = []
+    resolved: list[str] = []
+
+    for part in path.split("/"):
+        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in part):
+            return None
+
+        for piece in part.replace("\\", "/").split("/"):
+            if "?" in piece or "#" in piece:
+                return None
+
+            cleaned = piece.split(";", 1)[0]
+
+            if cleaned in ("", "."):
+                continue
+
+            if cleaned == "..":
+                raw.append(cleaned)
+
+                if resolved:
+                    resolved.pop()
+
+                continue
+
+            raw.append(cleaned)
+            resolved.append(cleaned)
+
+    return raw, resolved
 
 
 # ....................... #
@@ -335,10 +606,16 @@ class HttpClient(HttpClientPort):
     """The guard whose policy the open client was built on, which a leg's facts follow."""
     __target: str = attrs.field(default="forze_http:HttpClient", init=False)
     __injected: bool = attrs.field(default=False, init=False)
-    __admitted: list[str] = attrs.field(factory=list, init=False)
-    """Base URLs whose leg was admitted; a destination under one is not judged again."""
+    __admitted: list[tuple[str, str]] = attrs.field(factory=list, init=False)
+    """Base URLs and targets whose leg was admitted; a destination under one is not judged
+    again."""
     __services: list[tuple[str, str]] = attrs.field(factory=list, init=False)
     """Each declared service's base URL and target, judged when the client opens."""
+    __refused: list[tuple[str, str, TransportGuard, bool]] = attrs.field(factory=list, init=False)
+    """Each open leg whose admission under a stronger guard was refused: its base URL, target,
+    the guard that refused it and whether it is the client's own (base URL) leg. A destination
+    under one is judged under that guard, on the connection it actually runs on, until admitted
+    again."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
     __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
@@ -346,6 +623,27 @@ class HttpClient(HttpClientPort):
     )
     """Each connection's first response and the targets it was reported to: a pooled one is
     reported once to each, as of then."""
+    __verify: ssl.SSLContext | None = attrs.field(default=None, init=False)
+    """The context the open client's handshakes run on, where forze built one."""
+    __verify_policy: TransportPolicy | None = attrs.field(default=None, init=False)
+    """The policy that built :attr:`__verify`, or the one the shared client would use."""
+    __settings: dict[str, Any] = attrs.field(factory=dict, init=False)
+    """What the open client was built with, apart from its context, its hooks and its base."""
+    __lanes: list[tuple[str, ssl.SSLContext, httpx.AsyncClient]] = attrs.field(
+        factory=list, init=False
+    )
+    """Each service held to another key-exchange group list than the client's, or to none: its
+    base URL, and the context and client its requests go through, since one context holds one
+    list."""
+    __held: dict[str, tuple[tuple[str, ...] | None, ssl.SSLContext, TransportPolicy]] = attrs.field(
+        factory=dict, init=False
+    )
+    """Each service target the guard holds to another group list than the client's, or to none
+    while the client is held to one, with that list and the context it is admitted and run on,
+    which every target on the list shares, and the policy that built that context."""
+    __overlapping: bool = attrs.field(default=False, init=False)
+    """Whether a declared service's base URL is another's or holds it, so that a request may fall
+    under several services."""
 
     # ....................... #
 
@@ -434,13 +732,25 @@ class HttpClient(HttpClientPort):
             # httpx reads the proxy environment once, here, and ignores it given a transport.
             self.__proxied = frozenset() if transport is not None else env_proxied_schemes()
             self.__admitted = []
+            self.__refused = []
+            # Given to the client, not to a transport of forze's own: httpx then carries it to
+            # the proxy routes it builds from the environment, so no route changes.
+            verify_policy = guard.policy_for(transport_target)
+            verify = None if transport is not None else policy_verify(verify_policy)
+            self.__verify = verify
+            self.__verify_policy = verify_policy
+            self.__held = {}
+            lanes: list[tuple[str, ssl.SSLContext]] = []
 
             try:
                 if base_url is not None:
                     self.__admit(base_url, transport_target)
 
                 for service_url, service_target in self.__services:
-                    self.__admit(service_url, service_target)
+                    if (held := self.__lane_context(service_target)) is not None:
+                        lanes.append((service_url, held))
+
+                    self.__admit(service_url, service_target, held)
 
                 cfg = config or HttpConfig()
                 self.__base_url = base_url
@@ -455,17 +765,18 @@ class HttpClient(HttpClientPort):
                     self.__default_headers["Accept-Encoding"] = _ACCEPT_ENCODING_UNDER_CAP
 
                 timeout = httpx.Timeout(cfg.timeout.total_seconds())
-                client_kwargs: dict[str, Any] = {
+                self.__settings = {
                     "timeout": timeout,
                     "follow_redirects": cfg.follow_redirects,
                     "headers": self.__default_headers,
+                }
+                client_kwargs: dict[str, Any] = {
+                    **self.__settings,
                     # httpx runs it before every hop, a followed redirect included.
                     "event_hooks": {"request": [self.__judge_destination]},
                 }
 
-                # Given to the client, not to a transport of forze's own: httpx then carries it to
-                # the proxy routes it builds from the environment, so no route changes.
-                if transport is None and (verify := policy_verify(guard)) is not None:
+                if verify is not None:
                     client_kwargs["verify"] = verify
 
                 if base_url is not None:
@@ -481,6 +792,10 @@ class HttpClient(HttpClientPort):
                 raise
 
             self.__transport = transport
+
+            for service_url, held in lanes:
+                self.__open_lane(service_url, held)
+
             self.__observe_connections()
             owned = True
             logger.trace("HTTP client connected", base_url=_redact_url(base_url))
@@ -503,36 +818,79 @@ class HttpClient(HttpClientPort):
 
     # ....................... #
 
-    def __leg(self, url: str, target: str) -> TransportLeg:
-        """The leg to *url* from the open client, with the facts it was built with."""
+    def __leg(self, url: str, target: str, context: ssl.SSLContext | None) -> TransportLeg:
+        """The leg to *url* from the open client, with the facts of the policy that built the
+        context carrying it; the open client's own policy for its shared context."""
 
-        return transport_leg(
+        policy = self.__shared_policy()
+
+        if context is not None and context is not self.__verify:
+            policy = next(
+                (
+                    held_policy
+                    for _, held_context, held_policy in self.__held.values()
+                    if held_context is context
+                ),
+                policy,
+            )
+
+        return leg_for_policy(
             url,
             target=target,
-            guard=self.__built_with,
+            policy=policy,
             injected=self.__injected,
             proxied_schemes=self.__proxied,
         )
 
+    def __shared_policy(self) -> TransportPolicy:
+        """The policy that built the open client's shared context."""
+
+        if self.__verify_policy is not None:
+            return self.__verify_policy
+
+        return self.__built_with.policy_for(self.__target)
+
     def __adopt(self, guard: TransportGuard, target: str) -> None:
         """Judge the open legs with *guard*, the client's own under *target*, then admit every
-        destination with it from then on. Nothing changes where it refuses one."""
+        destination with it from then on. Where it refuses one, the guard stays as it was and
+        every open leg is held to *guard* for later requests until it is admitted again."""
 
         legs = list(self.__services)
+        base_own = self.__base_url is not None
 
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
 
+        prepared: list[tuple[str, str, ssl.SSLContext | None, TransportLeg]] = []
+
+        for url, leg_target in legs:
+            context = self.__service_context(leg_target)
+            prepared.append((url, leg_target, context, self.__leg(url, leg_target, context)))
+
         previous = self.__guard
 
-        for url, leg_target in legs:
-            guard.check(self.__leg(url, leg_target))
+        try:
+            for _, _, _, leg in prepared:
+                guard.check(leg)
 
-        if guard is not previous:
-            previous.forget(id(self))
+            if guard is not previous:
+                previous.forget(id(self))
 
-        for url, leg_target in legs:
-            guard.admit(self.__leg(url, leg_target), owner=id(self))
+            for _, _, context, leg in prepared:
+                guard.admit(leg, owner=id(self), context=context)
+
+        except BaseException as error:
+            if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
+                for index, (url, leg_target, _, _) in enumerate(prepared):
+                    if any(
+                        each[:2] == (url, leg_target) and each[2] is guard
+                        for each in self.__refused
+                    ):
+                        continue
+
+                    self.__refused.append((url, leg_target, guard, base_own and index == 0))
+
+            raise
 
         # What the open connections showed the old guard is reported to this one instead.
         if guard is not previous:
@@ -540,6 +898,14 @@ class HttpClient(HttpClientPort):
             for _, reported in self.__seen.values():
                 reported.clear()
 
+        # The legs admitted here, and the client's own base under its replacement target,
+        # supersede their refusals; a rolled-back service keeps its refusal until re-admitted.
+        admitted_legs = {(url, leg_target) for url, leg_target in legs}
+        self.__refused = [
+            each
+            for each in self.__refused
+            if each[:2] not in admitted_legs and not (each[3] and each[0] == self.__base_url)
+        ]
         self.__guard = guard
         self.__target = target
         self.__observe_connections()
@@ -556,9 +922,118 @@ class HttpClient(HttpClientPort):
         if not group_readable():
             return
 
-        hooks = client.event_hooks
-        client.event_hooks = {**hooks, "response": [*hooks["response"], self.__connection]}
+        for each in (client, *dict.fromkeys(lane for _, _, lane in self.__lanes)):
+            hooks = each.event_hooks
+            each.event_hooks = {**hooks, "response": [*hooks["response"], self.__connection]}
+
         self.__observing = True
+
+    def __lane_context(
+        self, target: str, guard: TransportGuard | None = None
+    ) -> ssl.SSLContext | None:
+        """The context of the services the guard holds to another group list than the client's,
+        one per list, built under the policy their targets are given. Those it holds to none,
+        while the client is held to one, share one on the policy's own floor. ``None`` for any
+        other."""
+
+        if self.__injected:
+            return None
+
+        if target in self.__held:
+            return self.__held[target][1]
+
+        guard = self.__guard if guard is None else guard
+        policy = guard.policy_for(target)
+        groups = policy.kex_groups
+
+        if groups == self.__shared_policy().kex_groups:
+            return None
+
+        shared = next(
+            (held for held in self.__held.values() if held[0] == groups and held[2] == policy),
+            None,
+        )
+
+        if shared is None:
+            context = policy.client_context(driver_default=httpx.create_ssl_context)
+            held_policy = policy
+
+        else:
+            context, held_policy = shared[1], shared[2]
+
+        self.__held[target] = (groups, context, held_policy)
+
+        return context
+
+    def __open_lane(self, base_url: str, context: ssl.SSLContext) -> None:
+        """Route the service through the client on *context*, opening it if none is: hooked as
+        the open client is, but judging a destination on *context*."""
+
+        # A runtime entered again finds the service routed already.
+        if any(base == base_url and held is context for base, held, _ in self.__lanes):
+            return
+
+        lane = next((each for _, held, each in self.__lanes if held is context), None)
+
+        if lane is None:
+            hooks = self._require_client().event_hooks
+            lane = httpx.AsyncClient(
+                **self.__settings,
+                verify=context,
+                event_hooks={
+                    "request": [partial(self.__judge_destination, lane=context)],
+                    "response": list(hooks["response"]),
+                },
+            )
+
+        self.__lanes.append((base_url, context, lane))
+
+    def __service_context(self, target: str) -> ssl.SSLContext | None:
+        """The context a service under *target* is admitted on, where forze built it: its group
+        list's own, else the open client's."""
+
+        held = self.__held.get(target)
+
+        return self.__verify if held is None else held[1]
+
+    def __client_for(self, url: str, client: httpx.AsyncClient) -> httpx.AsyncClient:
+        """The client a request to *url* goes through: its service's own, else *client*. Under
+        several services, the first client every one of them permits."""
+
+        for base, _, lane in self.__lanes:
+            if _is_under(url, base):
+                return (self.__overlapping and self.__permitted_by_each(url, client)) or lane
+
+        return client
+
+    def __permitted_by_each(self, url: str, client: httpx.AsyncClient) -> httpx.AsyncClient | None:
+        """The first of the clients the services holding *url* run on, then *client*, whose
+        group list every one of those services permits, whatever order they were declared in;
+        ``None`` where none is, and the first service's client carries the request to be
+        refused."""
+
+        shared = self.__shared_policy().kex_groups
+        listed = {id(context): groups for groups, context, _ in self.__held.values()}
+        permits = [
+            self.__held[name][0] if name in self.__held else shared
+            for base, name in self.__services
+            if _is_under(url, base)
+        ]
+        clients = [
+            (listed.get(id(context)), lane)
+            for base, context, lane in self.__lanes
+            if _is_under(url, base)
+        ]
+
+        for offered, each in (*clients, (shared, client)):
+            # A service held to no list permits any.
+            if all(
+                permitted is None or (offered is not None and set(offered) <= set(permitted))
+                for permitted in permits
+            ):
+                return each
+
+        return None
 
     async def __connection(self, response: httpx.Response) -> None:
         stream = response.extensions.get("network_stream")
@@ -600,25 +1075,57 @@ class HttpClient(HttpClientPort):
         for target in targets:
             evidence.observe(target, id(self), (url.host, url.port or 443), tls, at=handshake)
 
-    def __admit(self, url: str, target: str) -> None:
-        self.__guard.admit(self.__leg(url, target), owner=id(self))
-        self.__admitted.append(url)
+    def __admit(self, url: str, target: str, context: ssl.SSLContext | None = None) -> None:
+        context = self.__verify if context is None else context
+        self.__admitted = [each for each in self.__admitted if each != (url, target)]
+        self.__guard.admit(self.__leg(url, target, context), owner=id(self), context=context)
+        self.__admitted.append((url, target))
 
-    async def __judge_destination(self, request: httpx.Request) -> None:
+    async def __judge_destination(
+        self, request: httpx.Request, *, lane: ssl.SSLContext | None = None
+    ) -> None:
         url = str(request.url)
+        # The context this request's connection runs on: its service's own client's, else the one.
+        context = self.__verify if lane is None else lane
 
-        if any(_is_under(url, admitted) for admitted in self.__admitted):
+        # A service whose admission under a stronger guard was refused is judged under that
+        # guard, on the context this request actually runs on, until it is admitted again.
+        for base, target, guard, _ in self.__refused:
+            if _is_under_refusal(url, base):
+                guard.admit(self.__leg(url, target, context), context=context)
+
+        # The contexts the services it falls under are admitted on, admitted or refused: with
+        # none held to a list of its own, every one is the open client's.
+        owners = (
+            [self.__service_context(name) for base, name in self.__services if _is_under(url, base)]
+            if self.__held
+            else []
+        )
+        matching = [(base, name) for base, name in self.__services if _is_under(url, base)]
+        admitted = set(self.__admitted)
+
+        if (
+            all(owner is context for owner in owners or [self.__verify])
+            and any(_is_under(url, base) for base, _ in self.__admitted)
+            and all(each in admitted for each in matching)
+        ):
             return
 
-        # A destination of its own, judged under the client's target; not admitted for later.
-        self.__guard.admit(self.__leg(url, self.__target), owner=id(self))
+        # A destination of its own, a redirect onto another client's service, or one under
+        # services held to other lists: judged on the context it runs on, under the targets its
+        # connection is reported to; not admitted for later.
+        held = [name for base, name in self.__services if _is_under(url, base)]
+
+        for target in dict.fromkeys(held or [self.__target]):
+            self.__guard.admit(self.__leg(url, target, context), owner=id(self), context=context)
 
     def admit_service(
         self, base_url: str, *, target: str, transport_guard: TransportGuard | None = None
     ) -> None:
         """Judge a declared service's leg, now if the client is open, else when it opens.
 
-        A request under *base_url* is then not judged again.
+        A request under *base_url* is then not judged again. Until its leg is admitted, each
+        one is judged under *target*, whatever admitted base URL holds it too.
 
         :param base_url: The service's base URL.
         :param target: Its target, ``http_service:<name>``.
@@ -630,8 +1137,16 @@ class HttpClient(HttpClientPort):
             client is open and the guard refuses a leg.
         """
 
+        service = (base_url, target)
+
         # A runtime entered again runs its startup step again.
-        if (base_url, target) not in self.__services:
+        added = service not in self.__services
+
+        if added:
+            self.__overlapping = self.__overlapping or any(
+                _is_under(base_url, base) or _is_under(base, base_url)
+                for base, _ in self.__services
+            )
             self.__services.append((base_url, target))
 
         if self.__client is None:
@@ -640,13 +1155,66 @@ class HttpClient(HttpClientPort):
 
             return
 
+        had_held = target in self.__held
+        held_old = self.__held.get(target)
+
+        try:
+            held = self.__lane_context(target, transport_guard)
+
+            # httpx reads the proxy environment as it builds a client: one built now must route
+            # as the open client does, which the leg's facts are read from.
+            if (
+                held is not None
+                and all(each is not held for _, each, _ in self.__lanes)
+                and env_proxied_schemes() != self.__proxied
+            ):
+                raise exc.configuration(
+                    "The proxy environment changed since the HTTP client opened, so a client "
+                    "built now for a service held to another key-exchange group list than the "
+                    "client's would route differently. Close and open the HTTP client again."
+                )
+
+        except BaseException:
+            if had_held and held_old is not None:
+                self.__held[target] = held_old
+            else:
+                self.__held.pop(target, None)
+
+            if added:
+                self.__services.remove(service)
+
+            raise
+
         if transport_guard is not None and transport_guard is not self.__guard:
-            # The service is among the open legs it judges.
-            self.__adopt(transport_guard, self.__target)
-            self.__admitted.append(base_url)
+            # The service is among the open legs it judges, on the context it runs on.
+            self.__admitted = [each for each in self.__admitted if each != (base_url, target)]
+
+            try:
+                self.__adopt(transport_guard, self.__target)
+
+            except BaseException:
+                # Adoption is all-or-nothing: nothing this call added stays behind, and a
+                # destination under a service the guard refused is never admitted under the
+                # weaker guard that remained in force.
+                if had_held and held_old is not None:
+                    self.__held[target] = held_old
+                else:
+                    self.__held.pop(target, None)
+
+                if added:
+                    self.__services.remove(service)
+
+                raise
+
+            self.__admitted.append((base_url, target))
 
         else:
-            self.__admit(base_url, target)
+            self.__admit(base_url, target, held)
+
+        if held is not None:
+            self.__open_lane(base_url, held)
+
+        self.__refused = [each for each in self.__refused if each[:2] != service]
 
     # ....................... #
 
@@ -671,19 +1239,35 @@ class HttpClient(HttpClientPort):
     @exc_interceptor.coroutine("httpx.aclose")  # type: ignore[untyped-decorator]
     async def aclose(self) -> None:
         if self.__client is not None:
-            await self.__client.aclose()
-            self.__client = None
-            self.__transport = None
-            self.__base_url = None
-            self.__proxied = frozenset()
-            self.__admitted = []
-            # What its connections showed goes with them.
-            self.__guard.forget(id(self))
-            self.__observing = False
-            self.__seen = WeakKeyDictionary()
-            # Opened again, it holds no guard but one a call then brings.
-            self.__guard = DEFAULT_TRANSPORT_GUARD
-            logger.trace("HTTP client closed")
+            # Every client closes, whichever fails; the first failure is raised after.
+            clients = (*dict.fromkeys(lane for _, _, lane in self.__lanes), self.__client)
+            try:
+                closed = await asyncio.gather(
+                    *(each.aclose() for each in clients), return_exceptions=True
+                )
+
+            finally:
+                self.__lanes = []
+                self.__held = {}
+                self.__verify = None
+                self.__verify_policy = None
+                self.__client = None
+                self.__transport = None
+                self.__base_url = None
+                self.__proxied = frozenset()
+                self.__admitted = []
+                self.__refused = []
+                # What its connections showed goes with them.
+                self.__guard.forget(id(self))
+                self.__observing = False
+                self.__seen = WeakKeyDictionary()
+                # Opened again, it holds no guard but one a call then brings.
+                self.__guard = DEFAULT_TRANSPORT_GUARD
+                logger.trace("HTTP client closed")
+
+            for outcome in closed:
+                if isinstance(outcome, BaseException):
+                    raise outcome
 
     # ....................... #
 
@@ -720,6 +1304,8 @@ class HttpClient(HttpClientPort):
             request_url = _merge_url(self.__base_url, url)
         else:
             raise exc.configuration("Relative HTTP URL requires a configured base_url")
+
+        client = self.__client_for(request_url, client)
 
         request_timeout = timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT
         max_bytes = self.__max_response_bytes
@@ -766,12 +1352,14 @@ class HttpClient(HttpClientPort):
         follow_redirects: bool | None = None,
     ) -> AsyncGenerator[httpx.Response]:
         client = self._require_client()
+        request_url = _merge_url(self.__base_url, url)
+        client = self.__client_for(request_url, client)
         request_timeout = timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT
 
         with self.__counted():
             async with client.stream(
                 method,
-                _merge_url(self.__base_url, url),
+                request_url,
                 params=params,
                 json=json,
                 data=data,
@@ -811,7 +1399,7 @@ class HttpClient(HttpClientPort):
         base_url: str | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> AsyncGenerator[httpx.Response]:
-        client = self._require_client()
+        client = self.__client_for(str(request.url), self._require_client())
         pinned = base_url if base_url is not None else self.__base_url
 
         if pinned is None:

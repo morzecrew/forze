@@ -1,0 +1,410 @@
+# telltale: the log of phase 2 of spec 0108: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 108
+phase: 2
+entries:
+- n: 1
+  at: "2026-12-13T23:01:25Z"
+  note: |-
+    Carried over from unit 93 of the execution log, kept in rfcs/EXECUTION-LOG.md on this branch before the RFCs moved to telltale specs. Each entry's claim starts with its old D-number; timestamps are the day it was carried over.
+- n: 2
+  at: "2026-12-13T23:01:25Z"
+  note: |-
+    Branch `feature/rfc0108-p2`, from `main` at `8a4ba0b2c`. This is §12's P2, one PR:
+
+    - `security_floor_spec()` and `security_floor_contributions()` (`contracts/crypto/floor.py`), the
+      startup step `crypto.security_floor` and its `startup_expectations` (`execution/crypto/floor.py`),
+      turned on by `CryptoDepsModule(floor_record=True)`;
+    - `forze crypto epoch show|init|raise|grant` (`src/forze_cli/crypto_epoch.py`);
+    - withdrawals and grants, with `CryptoDepsModule(max_grant=...)`, enforced by `SecurityFloorState`,
+      which the keyring and the deterministic cipher ask before each operation;
+    - opt-in refresh (`floor_refresh=`) with §5.5's steps 1, 2, 5 and 6; step 3 is left to RFC 0109
+      P3 (D-1701) and step 4 is not built (D-1702);
+    - the `keyset:` and `migration:` record kinds, with `raise_named_floor` and `read_named_floor`;
+    - the rollback drill, the propagation tests, and the record's battery on the mock store, Postgres
+      and Mongo.
+
+    P1's names are kept (Unit 87): `CryptoDepsModule.security_floor` stays the declared witness W1,
+    checked at construction (D-1400). Nothing from P3 is built: no signed record or grant, no floor
+    root, no floor file, no `--signature-file`. Row 14 (`OPEN`) is RFC 0100's and is not touched.
+
+    `Keyring.revoke()` exists on `main` (`keyring.py`, RFC 0102), so step 2 calls it and the §12
+    `purge()` window never opens (D-1700).
+
+    The gate sits on the keyring's and the deterministic cipher's hot paths, so both were measured
+    against `main` (`8a4ba0b2c`), with no floor wired, median of seven runs of 100 000 calls
+    (50 000 for the async paths), on one machine:
+
+    | Path | `main` | branch |
+    |---|---|---|
+    | `Keyring.encrypt_sync` (64 B) | 4143 ns | 3855 ns, 3930 ns |
+    | `Keyring.decrypt_envelope_sync` | 1018 ns | 1060 ns; 990 ns with the per-field call guarded |
+    | `Keyring.encrypt` | 5474 ns | 6537 ns, 5327 ns |
+    | `Keyring.decrypt` | 3257 ns | 3615 ns, 3272 ns |
+    | `DeterministicFieldCipher.encrypt` | 3521 ns | 3418 ns, 3398 ns |
+    | `DeterministicFieldCipher.decrypt` | 3450 ns | 3394 ns, 3394 ns |
+
+    The first branch run of `decrypt_envelope_sync` cost one method call (about 45 ns); the per-field
+    paths (`decrypt_envelope_sync`, the frozen snapshot's) now test `self._floor is not None` before
+    calling, and the difference is inside run-to-run noise. The async rows vary more between two
+    branch runs than between branch and `main`.
+
+    Deliberate breaks, each applied and reverted, each failing at least one test: the keyring's
+    `issue` gate removed from `encrypt`; the startup step's `after` removed (the waves test fails; the
+    Postgres boot test with concurrent waves passes without it, the pool winning the race); the
+    WebSocket revision check made `False`; the Socket.IO sweep's revision test removed.
+
+    **Drift count: 3.** Sixteen entries, D-1700 to D-1715: three `drift` (D-1702, D-1705, D-1706),
+    two `discovery` (D-1700, D-1714), the rest `spec-gap`.
+- n: 3
+  at: "2026-12-13T23:01:25Z"
+  note: |-
+    D-1700 — Step 2 calls `Keyring.revoke()`; the `purge()` window never opens
+
+    - **Touches:** §12 P2 ("until it lands, it calls `purge()` ... The docs state that window");
+      §5.5 step 2; row 11 (`ASSUMED`).
+    - **Built:** `SecurityFloorState` holds the keyrings that wire it (`attach`, a `WeakSet`), and
+      each observed raise or new withdrawal calls `revoke()` on each: it purges, bumps the fence and
+      counts a revocation, so in-flight streams and decrypt snapshots stop at their next frame. The
+      docs page describes that and states no window, because there is none.
+    - **Evidence:** `test_security_floor.py::TestRefresh::
+      test_a_raise_reaches_a_running_process_and_revokes_its_keyring` (`ring.stats().revocations ==
+      1`); `test_security_floor_state.py::TestTheRatchet::
+      test_a_raise_moves_the_revision_and_revokes_every_keyring`.
+    - **Class:** `discovery`: the RFC expected `revoke()` to be missing.
+    - **Proposed row:** none; row 11 stands as written for step 2.
+- n: 4
+  decision: 11
+  grade: ASSUMED
+  class: spec-gap
+  kind: blocked
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1701: under row 11 (ASSUMED), step 3 (token-cache entries miss by key) calls nothing: the per-process floor revision is `SecurityFloorState.revision`, registered under `SecurityFloorDepKey`, but no token verify cache reads it until RFC 0109 P3 lands, so a raise leaves cached verifications valid until each token expires and a `verify` withdrawal is stored and shown but asked by no verifier. Revision semantics: tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:233 (`TestTheRatchet`).
+  evidence: pages/docs/running-in-prod/security-floor.md:202
+  action: halted
+  proposal: |-
+    ASSUMED: On an observed raise, in order: ratchet; `Keyring.revoke()` on every keyring, RFC 0102's fencing hook, for every raise and every new withdrawal; token-cache entries miss by key; routed tenants are evicted and rebuild under the policy digest this RFC adds to the fingerprint; realtime connections admitted under an earlier floor revision close with 1012 at their next check. The floor revision is a per-process counter that rises on every observed raise and every new withdrawal, so a withdrawal at an unchanged epoch reaches caches, pools and connections too. A process below the floor refuses crypto operations and reports not ready, but does not exit. Until RFC 0109 P3 keys its verify cache on `SecurityFloorState.revision`, the token-cache step (§5.5 step 3) does nothing, and a `verify` withdrawal is recorded but enforced by no verifier.
+- n: 5
+  decision: 11
+  grade: ASSUMED
+  class: drift
+  kind: blocked
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1702: row 11's step 4 (evict routed tenants, rebuild under a policy digest in the fingerprint; drop or turn readiness off for static clients) is not built: no transport client reads `CryptoPolicy` suites, TLS legs are judged by `TransportPolicy`, whose groups are not catalogue suites, and there is no routed registry to evict from nor a policy digest in the routed fingerprint (`git grep -n "policy\|digest" -- src/forze/application/contracts/tenancy/fingerprint.py` prints nothing). A withdrawal reaches the keyring and the deterministic cipher only; the docs page says it does not rebuild an outbound client.
+  evidence: |-
+    `git grep -l CryptoPolicy -- 'src/forze_*'` prints src/forze_cli/crypto.py alone
+  action: halted
+  proposal: |-
+    ASSUMED: On an observed raise, in order: ratchet; `Keyring.revoke()` on every keyring, RFC 0102's fencing hook, for every raise and every new withdrawal; token-cache entries miss by key; routed tenants are evicted and rebuild under the policy digest this RFC adds to the fingerprint; realtime connections admitted under an earlier floor revision close with 1012 at their next check. The floor revision is a per-process counter that rises on every observed raise and every new withdrawal, so a withdrawal at an unchanged epoch reaches caches, pools and connections too. A process below the floor refuses crypto operations and reports not ready, but does not exit. The routed-tenant step (§5.5 step 4) waits for a transport policy that names catalogue suites and a routed registry that can evict by fingerprint; until both exist, a withdrawal reaches the keyring and the deterministic cipher only.
+- n: 6
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1703: under rows 8 and 11 (ASSUMED), "every crypto operation" is built as the keyring's seal paths (`issue` at the start of `encrypt`, `encrypt_stream`, `encrypt_sync`) and open paths (`read` once the label resolves, the frozen snapshot judging the floor as held off the loop with `expire=False`), and the deterministic cipher's `encrypt`, `decrypt`, `freeze_decryptor` and `search_variants`; a withdrawal overrides `SuiteDispatch`'s rule that the AEAD's own suites always read, and signers, verifiers, the KMS and transport are not gated. Also tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:195 (`TestWithdrawals`) and tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:370.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:457
+  action: decided
+  proposal: |-
+    ASSUMED: The floor gates the keyring's seal and open paths and the deterministic cipher. A withdrawal of `(issue|read, suite)` fails closed with `policy_denied` even for the AEAD's own suite; a policy below the floor refuses every gated operation.
+- n: 7
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1704: under row 10 (ASSUMED), the startup step reads through `ctx.doc`, whose backend the core cannot name, so it sets `after` to every capability any step of the plan provides; it provides nothing, so no cycle, and under `lifecycle_concurrent=True` it still waits for the pool (the waves test fails with `after` removed; also tests/integration/test_forze_postgres/test_pg_security_floor.py:112).
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:207
+  action: decided
+  proposal: |-
+    ASSUMED: The floor's startup step runs after every capability the lifecycle plan provides.
+- n: 8
+  decision: unlisted
+  grade: UNLISTED
+  class: drift
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1705: under row 5 (ASSUMED), §6 refuses a tenant-aware floor route at wiring, but wiring cannot see the route's configuration (the core resolves the port only through `ctx.doc`, inside a scope), so the startup step, every command and every named-floor write call `require_tenant_global` and raise `configuration` `tenant_global_required` when the scope starts, before any request: as strict, one step later. The proposal is row 5 as amended.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:257
+  action: decided
+  proposal: |-
+    ASSUMED: The persisted witness is a record in a framework-owned document spec, on a route that is not tenant-aware, written with the document port's `rev` compare-and-set and printed by `forze schema sql --specs`; a tenant-aware binding of that route is refused at the startup step with `tenant_global_required`. Forze never runs its DDL. A dedicated port and store table are the escape hatch.
+- n: 9
+  decision: unlisted
+  grade: UNLISTED
+  class: drift
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1706: under row 6 (ASSUMED, "`uninitialized` evidence") and §5.6, the floor is not reported as RFC 0100 `CryptoEvidence`, which needs a crypto `purpose` the floor does not serve; `SecurityFloorState.status` (`unread`, `uninitialized`, `persisted`), `epoch`, `declared`, `withdrawn`, `grants` and `refresh` are printed by `forze crypto epoch show`, and the startup step logs a warning while the record is `uninitialized`.
+  evidence: tests/unit/test_forze_cli/test_crypto_epoch.py:57
+  action: decided
+  proposal: |-
+    ASSUMED: Until RFC 0100 adds a place for it, the floor's state is reported by `forze crypto epoch show` and the startup log, not as `CryptoEvidence`.
+- n: 10
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1707: under row 10 (ASSUMED), "covers `security_floor`" is built as "catalogued": `lifecycle_steps` adds the step only when the frozen spec registry catalogues `security_floor` on the document plane; otherwise `startup_expectations` returns one exemptable `WiringFinding(target="security_floor")`, and that `Exempt` lifts only the missing step, not `policy_below_floor` or `floor_record_missing`, which the step raises (row 1).
+  evidence: |-
+    tests/unit/test_forze/application/execution/test_security_floor.py:214-256
+  action: decided
+  proposal: |-
+    ASSUMED: The floor step is added when the spec registry catalogues the floor spec; without it, `startup_expectations` reports `security_floor`, exemptable.
+- n: 11
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1708: under row 11 (ASSUMED, "reports not ready"), `SecurityFloorState.health()` answers `("crypto policy below the security floor", False)` while the policy is below the floor with no grant, dropping an expired grant first; the application lists `SecurityFloorDepKey` in its readiness probes and the runtime adds no probe of its own.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:540
+  action: decided
+  proposal: |-
+    ASSUMED: A process reports itself below the floor through `SecurityFloorDepKey`'s `health()`, which the application lists as a readiness probe.
+- n: 12
+  decision: 15
+  grade: OPEN
+  class: spec-gap
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1709: the grant ceiling ships at the proposed 72 hours (`DEFAULT_MAX_GRANT`), set by `CryptoDepsModule(max_grant=...)` (positive, else `policy_declaration`); a longer grant is refused with `floor_grant_refused` and a stored one with a longer span or a future `granted_at` is ignored on read (row 7). No drill has run against a real deployment, so the row stays `OPEN`; over-the-ceiling refusal: tests/unit/test_forze_cli/test_crypto_epoch.py:161.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:106
+  action: decided
+- n: 13
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1710: under row 5 (ASSUMED, `rev` compare-and-set), every update passes the read `rev` with `merge=False`, so a stale write raises `precondition` `revision_mismatch` and is not retried; the record id is UUIDv5 of its name (`floor_record_id`), so two first writes are one row, and `init` reads first and refuses with `conflict` `core.crypto.floor_record_exists`. The battery's `of_two_writers_one_wins` and `a_second_first_write_conflicts` (tests/support/security_floor_conformance.py:97, :87) run on mock, Postgres and Mongo.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:342
+  action: decided
+  proposal: |-
+    ASSUMED: A floor write that loses the `rev` race fails with `revision_mismatch`; the command is not retried.
+- n: 14
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1711: under rows 7 and 9 (ASSUMED), `raise` audits `crypto.security_floor.raise` before the write when an `AuditPort` is bound (a failing sink fails it) and warns otherwise; `grant` needs a verified identity (`ApiKeyIdentity`) and a bound sink and audits `crypto.security_floor.grant` first, a failed entry refusing it with `floor_grant_refused`; `init` is not audited, and `init` and `raise` run under any identity, `raised_by` being `null` without one. Also tests/unit/test_forze_cli/test_crypto_epoch.py:134.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:367
+  action: decided
+  proposal: |-
+    ASSUMED: `init` is not audited; `raise` and `init` accept an unverified identity; only `grant` requires a verified one.
+- n: 15
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1712: §5's codes table has no code for `init` over an existing record or for malformed input, so the build adds `core.crypto.floor_record_exists` (`conflict`) and `core.crypto.floor_input_invalid` (`validation`); neither echoes the input, and both are in pages/docs/reference/errors.md. Also tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:71 (`TestRecordNames`) and tests/unit/test_forze_cli/test_crypto_epoch.py:112.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:88
+  action: decided
+  proposal: |-
+    ASSUMED: §5's error codes include `core.crypto.floor_record_exists` (`conflict`: `init` over an existing record) and `core.crypto.floor_input_invalid` (`validation`: a malformed `OPERATION:SUITE`, reason, epoch or record name, a raise naming nothing, a grant naming both or neither, or re-admitting a pair not withdrawn); neither echoes the input.
+- n: 16
+  at: "2026-12-13T23:01:26Z"
+  note: |-
+    D-1713 — Refresh needs a long-running runtime and checks only that its interval is positive
+
+    - **Touches:** row 10's "refreshed only when configured"; §5.5.
+    - **Built:** `floor_refresh` needs `floor_record=True` and a positive interval
+      (`policy_declaration` otherwise). The refresh step depends on the startup step, sets
+      `requires_long_running`, so a `SERVERLESS` runtime refuses it, and runs a
+      `BackgroundLoopControl` registered as drainable. A failed read is logged and the held floor
+      kept. No minimum interval is enforced: `BackgroundLoopControl` has none to reuse.
+    - **Evidence:** `test_security_floor.py::TestModuleOptions`, `::TestTheStartupStep::
+      test_the_refresh_loop_needs_a_long_running_runtime`, `::TestRefresh` (a raise and a withdrawal
+      reach a running process; a store cleared under it leaves its floor; a failed read is logged and
+      the loop goes on).
+    - **Class:** `spec-gap`.
+    - **Proposed row:** none.
+- n: 17
+  at: "2026-12-13T23:01:26Z"
+  note: |-
+    D-1714 — A new framework spec shifts the SQLite format fixtures; the format is not rewritten
+
+    - **Touches:** `tests/support/sqlite_formats` (format files "written once ... never rewritten");
+      `framework_contributions()`.
+    - **Found:** adding `security_floor_contributions()` to the framework fixture fails
+      `test_every_framework_spec_is_pinned`, and, the registry being sorted by name, shifts the
+      fixture ids of the specs after it.
+    - **Built:** `ADDED_AFTER = {"security_floor": 1}` in the support module: a format pins and holds
+      no row of a spec added after it, and `sample_id` numbers such specs after those a format holds.
+      `format-1.*` is untouched. A store written by format 1 opens and reads no floor record, which the
+      step reads as absent.
+    - **Evidence:** `test_sqlite_formats.py` (all pass, format-1 files unchanged).
+    - **Class:** `discovery`.
+    - **Proposed row:** none; a test-side mechanism.
+- n: 18
+  at: "2026-12-13T23:01:26Z"
+  note: |-
+    D-1715 — `keyset:` and `migration:` records: the kinds and an API, no reader
+
+    - **Touches:** row 12 (`ASSUMED`); §5.5's last paragraph; row 4 (`LOCKED`).
+    - **Built:** `keyset_floor_name(trust_domain)`, `migration_floor_name(scope)`,
+      `raise_named_floor(ctx, name, epoch, reason=)` and `read_named_floor(ctx, name)`. A named write
+      refuses `security_epoch`, a lower or equal epoch (`floor_regression`) and a malformed name; it
+      never touches `SecurityFloorState`, so it revokes no keyring and closes no connection. The
+      refresh loop reads `security_epoch` alone. Nothing in this unit reads a `keyset:` record (RFC
+      0107 P2's verifiers will) or writes a `migration:` one (RFC 0105 P3's `crypto.reader_floor`
+      will).
+    - **Evidence:** `test_security_floor.py::TestNamedFloors`; the battery's
+      `named_floors_stand_apart` on three stores.
+    - **Class:** `spec-gap`.
+    - **Proposed row:** none; row 12 as written.
+- n: 19
+  decision: 1
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    A policy below the higher of W1 and W2 is refused by the startup step's raise (`policy_below_floor`), and by every gated operation of a process left below it, in every environment; no posture reads it, so no `Exempt` lifts it. W1 stays at construction (D-1400).
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:244
+  action: decided
+- n: 20
+  decision: 2
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    No path writes a lower epoch or fewer withdrawals: `raise` writes `to` above the current floor or the record's own epoch, and the union of withdrawals; `grant` writes the record's epoch and withdrawals unchanged; a named write refuses at or below its record. A process ignores a lower read and keeps every withdrawal it has seen (also tests/unit/test_forze/application/execution/test_security_floor.py:618).
+  evidence: |-
+    tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:233
+  action: decided
+- n: 21
+  decision: 4
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    Only `forze crypto epoch init` and `raise`, run by an operator, write `security_epoch`. No startup step or refresh writes it, and `raise_named_floor` refuses it (the `the-security-epoch` case).
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:711
+  action: decided
+- n: 22
+  at: "2026-12-13T23:01:26Z"
+  note: |-
+    Close-out of unit 93, after the LOCKED rows: **Rows followed as written:** rows 3, 6, 7, 8, 9, 10, 12 and 16 (`ASSUMED`); row 11 except step 3
+    (D-1701) and step 4 (D-1702); row 5 except where the tenant-aware refusal comes (D-1705). Row 15
+    (`OPEN`) keeps its proposed default (D-1709); row 14 (`OPEN`) is not touched.
+- n: 23
+  at: "2026-12-13T23:01:26Z"
+  note: |-
+    D-1716 — The deterministic cipher's snapshot asks the floor per value, as the keyring's does
+
+    - **Touches:** D-1703 ("`read` in `decrypt`, `freeze_decryptor` and `search_variants`"); row 11
+      (`ASSUMED`): "A process below the floor refuses crypto operations"; row 8 (`ASSUMED`); the docs
+      page: "The keyring and the deterministic cipher ask the floor before each operation".
+    - **Found:** in review of #1166. `freeze_decryptor` asked the floor once, when it built the
+      snapshot, and `_FrozenDeterministicFieldCipher.decrypt` never again. A `read` withdrawal of
+      `fzsiv1/aes-256-siv`, or a raise above the policy, observed while a batch decoded left that
+      batch opening values. The keyring's snapshot already asks per value, and its keyrings are
+      revoked, so its batch stops at the next value.
+    - **Built:** the snapshot carries the cipher's floor and asks `admit("read", ..., expire=False)`
+      before each value while the floor is `restricting`, as the keyring's snapshot does: it may run
+      in a worker thread, so it judges the floor as held and drops no grant from there.
+    - **Evidence:** `test_security_floor.py::TestTheGate::test_a_deterministic_snapshot_asks_it_per_value`
+      fails on 9f79da785.
+    - **Class:** `drift`: the docs page says each operation asks the floor, and the build asked
+      once per batch for this one snapshot.
+    - **Action:** decided (corrects D-1703's build; D-1703's proposed row stands).
+    - **Proposed row:** none; D-1703's covers it.
+
+    **Drift count: 4.** Seventeen entries, D-1700 to D-1716: D-1702, D-1705, D-1706 and D-1716
+    `drift`; D-1700 and D-1714 `discovery`; the rest `spec-gap`.
+- n: 24
+  decision: unlisted
+  grade: UNLISTED
+  class: drift
+  at: "2026-12-13T23:01:26Z"
+  attempt: 1
+  claim: |-
+    D-1717: under rows 7 and 11 (ASSUMED), found in review of #1166: `_expire` revoked only when the denied pairs grew, so an ended epoch grant left the process below the floor with its keyrings unrevoked, and a refresh read that found a grant ended revoked nothing; now `_recompute` reports whether a grant's end left the floor stricter, below it again or a pair denied again, and `_expire` and `observe` raise the revision and revoke every keyring as a raise does (off the loop a grant is still judged as held, D-1703). Also tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:356; both fail on 9f79da785. The proposal is row 11 as amended.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/crypto/test_security_floor_state.py:336
+  action: decided
+  proposal: |-
+    ASSUMED: On an observed raise, in order: ratchet; `Keyring.revoke()` on every keyring, RFC 0102's fencing hook, for every raise, every new withdrawal, and every grant whose end leaves the floor stricter, whether an operation or a refresh read finds it ended; token-cache entries miss by key; routed tenants are evicted and rebuild under the policy digest this RFC adds to the fingerprint; realtime connections admitted under an earlier floor revision close with 1012 at their next check. The floor revision is a per-process counter that rises on every observed raise, every new withdrawal and every such grant end, so a withdrawal at an unchanged epoch reaches caches, pools and connections too. A process below the floor refuses crypto operations and reports not ready, but does not exit.
+- n: 25
+  at: "2026-12-13T23:01:27Z"
+  note: |-
+    Close-out: drift total. The old log's last count, after D-1717: **Drift count: 5.** Eighteen entries, D-1700 to D-1717: D-1702, D-1705, D-1706, D-1716 and
+    D-1717 `drift`; D-1700 and D-1714 `discovery`; the rest `spec-gap`. telltale counts 4 drift entries here: D-1716 (`drift`, decided, no proposed row) is carried as a note, as are D-1700, D-1713, D-1714 and D-1715.
+- n: 26
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-14T01:50:34Z"
+  attempt: 1
+  claim: |-
+    Under rows 5 and 7 (ASSUMED), found in review of #1166 (finding on src/forze/application/execution/crypto/floor.py:78): row 5 puts the security_epoch record on any document backend and row 7 makes a grant the way back from a withdrawal, but neither says what happens when the record's own store seals it with the keyring. On SQLite every row and the store's token key are sealed through the keyring's gated encrypt/decrypt, so withdrawing read of that suite made the record (and the whole store at its next probe) unreadable, and withdrawing issue of it made the record unwritable: no grant or further raise could ever be written. Owner chose to refuse at the command (option B): raise refuses withdrawing a pair the record's store needs with precondition core.crypto.floor_store_dependency; startup is untouched (row 8). Depended on: issue under the keyring's current sealing suite (every write of the record seals under it; a cipher with no aead falls back to the read suites); read under the suites the record's row and the store's token key are actually sealed under, read from their envelope headers without opening them, since after the keyring moves suites the row is re-sealed at the next raise but nothing re-seals the token key, so read of the store's original suite stays refused there. A store tells the floor through KeyringSealedStore.keyring_dependencies on its query port (SQLite's document adapter implements it); Postgres, Mongo and the mock hold the record unsealed, do not implement it, and refuse nothing. Also tests/unit/test_forze/application/execution/test_security_floor.py:407 (the token key's suite) and :442 (a store that does not seal accepts it); :378 failed before the change with DID NOT RAISE.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:378
+  action: decided
+  proposal: |-
+    ASSUMED: A withdrawal of a pair the security_epoch record's own store reads or writes it through is refused by `raise` with `precondition` (`core.crypto.floor_store_dependency`), never at startup. A store that seals the record with the keyring (SQLite) needs `issue` under the keyring's sealing suite, and `read` under the suites the record's row and the store's own key are sealed under, read from their envelope headers. A store that does not seal the record refuses nothing. The operator rotates the keyring onto another suite first.
+- n: 27
+  decision: 9
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-14T11:46:35Z"
+  attempt: 1
+  claim: |-
+    Under row 9 (ASSUMED), with row 2 (LOCKED) governing and the owner choosing B, found in review of #1166: `raise` judged `--to` against max(declared, record epoch), and `raise` and `grant` wrote the record's own epoch and withdrawals (as n=20 recorded). A process that had seen epoch 5 over a store restored to 3 accepted `--to 4`, and a withdrawal-only raise or a grant re-wrote 3 and dropped the withdrawals it held. Now `_held` gives the floor a write persists: max(held epoch, record epoch) and held withdrawals ∪ record withdrawals. The `--to` check uses that epoch, a grant may re-admit a pair withdrawn in either set, and every `raise` and `grant` writes it, so the next write from a process that saw the higher floor repairs a rolled-back store. A fresh process, the CLI included, holds max(declared, record), so it writes the record unchanged unless the declared floor is above the record, in which case the declared floor is persisted. Row 9's "leaves the epoch as it is" is read as the floor's epoch. The store-dependency refusal still checks only the new pairs: a held withdrawal already gates this process's keyring. Also tests/unit/test_forze/application/execution/test_security_floor.py:354 and :566; all three fail on 49193f31f.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:341
+  action: departed
+  proposal: |-
+    ASSUMED: `raise` refuses a target at or below the floor the process holds (the higher of the epoch it has seen and the record's) and one above the loaded composition's policy epoch. Without `--to` it only adds withdrawals and leaves the floor's epoch as it is. Every `raise` and `grant` writes the floor the process holds, the higher epoch and every withdrawal of both, so a store restored behind a process is brought back by its next write. A raise records an audit entry when an `AuditPort` is bound and logs a warning otherwise, because a raise only tightens.
+  options:
+  - |-
+    A: judge --to against the held floor only; writes keep the record epoch, so a store behind stays behind until a fresh process or a higher raise
+  - |-
+    C: keep the stored floor as row 9's current floor; the ratchet governs enforcement only
+  lean: "B: every raise and grant writes the floor held (owner's choice)"
+- n: 28
+  decision: 9
+  grade: ASSUMED
+  class: spec-gap
+  kind: departed
+  at: "2026-12-14T12:17:07Z"
+  attempt: 1
+  claim: |-
+    Under row 9 (ASSUMED) as p2#27 built it, and the store-dependency rule of p2#26, found in review of #1166 (finding on src/forze/application/execution/crypto/floor.py:229); the owner chose B. p2#27 claimed a held withdrawal needs no store-dependency check because it already gates this process's keyring. That is wrong when the process also holds a grant re-admitting the pair: the write seals, and it persisted the withdrawal without the grant. On SQLite, a process holding read of the store's own suite withdrawn under such a grant, over a store rolled back to before both, wrote `read` of that suite with `grants=[]`, so every process denies it after its startup read and no refresh or grant can read the record again: the state p2#26 refuses. Now `_held` leaves out a held withdrawal the record lacks and its store needs (`keyring_dependencies` through `implements`, issue and read pairs both); the process keeps enforcing it in memory, and only that pair goes unrepaired. Pairs already in the record are written as read, so row 2 holds. A pair the operator names is refused as p2#26 says, unchanged. A grant may still re-admit any pair withdrawn in the record or held. tests/unit/test_forze/application/execution/test_security_floor.py:465 fails on 2cc28b52f.
+  evidence: tests/unit/test_forze/application/execution/test_security_floor.py:465
+  action: departed
+  proposal: |-
+    ASSUMED: `raise` refuses a target at or below the floor the process holds (the higher of the epoch it has seen and the record's) and one above the loaded composition's policy epoch. Without `--to` it only adds withdrawals and leaves the floor's epoch as it is. Every `raise` and `grant` writes the floor the process holds, the higher epoch and every withdrawal of both, so a store restored behind a process is brought back by its next write; a held withdrawal the record lacks and its own store needs is left out and stays enforced by that process alone. A raise records an audit entry when an `AuditPort` is bound and logs a warning otherwise, because a raise only tightens.
+  options:
+  - |-
+    A: refuse with floor_store_dependency any write that would add a store-needed pair, held ones included; a process in that state could write no raise or grant, recovery grants included, until it restarts or the keyring rotates
+  - |-
+    C: allow it while a written live grant re-admits the pair, carrying held live grants into the write; the record is unreadable once that grant expires
+  lean: |-
+    B: leave a held store-needed pair out of the write and enforce it in memory (owner's choice)
+- n: 29
+  at: "2026-12-19T22:39:19Z"
+  note: |-
+    Found in review of #1166 (discussion_r4914424318): both chunked read paths (`decrypt_stream` and `open_chunked_stream`) captured `fence = self._fence` before `_admit` processed an expired grant. With an issue-only readmit grant already expired, `_admit` admitted the read but the expiry revoke bumped the fence, so the first read failed with `core.crypto.key_revoked` after a successful KMS unwrap; a retry succeeded. Both paths now drop already-ended grants (shared `_drop_expired`) before capturing the initial fence; the later `_check_fence`/`_check_chunk` checks stay, and the fc4d57d batch-warm and frozen-snapshot behavior is unchanged. Row 7's expiry-at-next-operation and row 11's grant-end revoke hold as decided. tests/unit/test_forze/application/execution/test_security_floor.py:943 fails on fc4d57d70 with `core.crypto.key_revoked` on both cases and passes here.

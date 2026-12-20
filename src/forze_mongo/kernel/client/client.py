@@ -427,11 +427,14 @@ class MongoClient(MongoClientPort):
             if self.__client is None:
                 return
 
-            await self.__client.close()
+            try:
+                await self.__client.close()
 
-            self.__client = None
-            self.__pool_events = None
-            self.__guard.forget(id(self))
+            finally:
+                self.__client = None
+                self.__pool_events = None
+                self.__guard.forget(id(self))
+
             logger.trace("Mongo client closed")
 
     # ....................... #

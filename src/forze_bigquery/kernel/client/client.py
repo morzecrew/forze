@@ -280,31 +280,34 @@ class BigQueryClient(BigQueryClientPort):
             cred_error: Exception | None = None
 
             try:
-                session = self.__session
+                try:
+                    session = self.__session
 
-                if session is not None:
-                    await session.close()
+                    if session is not None:
+                        await session.close()
 
-            except Exception as exc:
-                session_error = exc
+                except Exception as exc:
+                    session_error = exc
+
+                finally:
+                    self.__session = None
+
+                try:
+                    self.__credential_path.release()
+
+                except Exception as exc:
+                    cred_error = exc
+
+                finally:
+                    self.__credential_path = OwnedTempPath.empty()
+                    self.__project_id = None
+                    self.__config = None
+                    self.__api_root = None
+                    self.__api_is_dev = False
 
             finally:
-                self.__session = None
+                self.__guard.forget(id(self))
 
-            try:
-                self.__credential_path.release()
-
-            except Exception as exc:
-                cred_error = exc
-
-            finally:
-                self.__credential_path = OwnedTempPath.empty()
-                self.__project_id = None
-                self.__config = None
-                self.__api_root = None
-                self.__api_is_dev = False
-
-            self.__guard.forget(id(self))
             errors = [e for e in (session_error, cred_error) if e is not None]
 
             if len(errors) == 1:

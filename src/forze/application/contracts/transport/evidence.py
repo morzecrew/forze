@@ -4,6 +4,10 @@ Report mode: a leg's own handshakes are left as they are. A leg whose driver tak
 forze builds is probed on a separate context held to hybrid groups, with no application bytes
 written; any other leg is recorded as unobservable. Each target keeps one record in the crypto
 evidence ledger, folded from every source that observed it, the least favourable fact winning.
+
+Strict: a leg the crypto policy enforces a transport requirement on, where the guard refuses,
+runs on a context held to the permitted hybrid groups, and is probed on that same context before
+its client connects. Only that handshake passing admits it.
 """
 
 import contextvars
@@ -27,16 +31,19 @@ from forze.base.primitives import monotonic, utcnow
 from ..crypto.assurance import (
     CryptoEvidence,
     CryptoPolicy,
+    CryptoRequirement,
     CryptoScope,
     EvidenceLevel,
     Limitation,
     assess,
 )
+from .guard import BUILDING
 from .kex import (
     DEFAULT_PROBE_GROUPS,
     HYBRID_GROUPS,
     KexObservation,
     handshake_observation,
+    held_groups,
     kex_capable,
     opportunistic,
     runtime_version,
@@ -49,7 +56,8 @@ if TYPE_CHECKING:
 # ----------------------- #
 
 PROBE_TIMEOUT: Final[float] = 5.0
-"""Seconds a probe's TCP connect and handshake share, apart from the driver's own timeouts."""
+"""Seconds a probe's TCP connect and handshake share, apart from the driver's own timeouts. A
+strict admission waits no longer than this for its probe, name lookup included."""
 
 MAX_ORIGINS: Final[int] = 256
 """Origins tracked per target; past it none is added, and the record says ``not_verified``."""
@@ -73,16 +81,18 @@ _SourceKey = tuple[Hashable, ...]
 
 
 def probe_handshake(
-    host: str, port: int, context: ssl.SSLContext, timeout: float
+    host: str, port: int, context: ssl.SSLContext, timeout: float, *, enforced: bool = False
 ) -> KexObservation:
     """Open TCP to *host*:*port*, complete a TLS 1.3 handshake on *context*, and close. Nothing
     is written but the handshake: no request, no credential.
 
-    :param context: The probe's own context. Its minimum version is set to TLS 1.3, which a
+    :param context: The probe's context. Its minimum version is set to TLS 1.3, which a
         context from ``client_context(groups=...)`` already holds.
-    :returns: What the handshake showed; ``failed`` where the peer refused it, and
-        ``not_run`` with ``not_verified`` where it timed out, could not connect, or did not
-        verify.
+    :param enforced: Whether *context* is the one the leg's driver runs on, held to permitted
+        hybrid groups: only then can the handshake back a pass.
+    :returns: What the handshake showed; ``failed`` where the peer refused it, or where its
+        certificate did not verify on an *enforced* context; ``not_run`` with ``not_verified``
+        where it timed out, could not connect, or did not verify on any other.
     """
 
     # Key exchange is only measured on TLS 1.3; stated here, where the socket is wrapped.
@@ -94,10 +104,17 @@ def probe_handshake(
             raw.settimeout(max(deadline - monotonic(), 0.001))
 
             with context.wrap_socket(raw, server_hostname=host) as tls:
-                return handshake_observation(tls, at=utcnow())
+                return handshake_observation(tls, at=utcnow(), enforced=enforced)
 
     except ssl.SSLCertVerificationError:
-        pass
+        # A peer whose certificate does not verify, or names another host, fell short of what
+        # a strict leg's own context requires; a report-mode probe settles nothing from it.
+        if enforced:
+            return KexObservation(
+                verification="failed",
+                limitations=frozenset({"not_verified"}),
+                observed_at=utcnow(),
+            )
 
     except ssl.SSLError as error:
         if error.reason in _REFUSED:
@@ -109,6 +126,69 @@ def probe_handshake(
     return _unsettled()
 
 
+_IN_FLIGHT: Final[dict[Origin, threading.Thread]] = {}
+"""The strict probe running to each origin, which a later admission there waits on."""
+
+_IN_FLIGHT_LOCK: Final = threading.Lock()
+
+
+def _probe_within(
+    host: str, port: int, context: ssl.SSLContext, timeout: float, *, enforced: bool
+) -> KexObservation:
+    """:func:`probe_handshake` in a thread of its own, waited for no longer than *timeout*, so a
+    slow name lookup is held to it too. A probe past it is left to its daemon thread.
+
+    One runs to an origin at a time: while one is in flight, a later call waits on it within its
+    own *timeout*, and then probes, or is left unsettled as a timeout is.
+    """
+
+    origin: Origin = (host, port)
+    deadline = monotonic() + timeout
+    result: list[KexObservation] = []
+
+    def run() -> None:
+        try:
+            result.append(probe_handshake(host, port, context, timeout, enforced=enforced))
+
+        finally:
+            with _IN_FLIGHT_LOCK:
+                if _IN_FLIGHT.get(origin) is threading.current_thread():
+                    del _IN_FLIGHT[origin]
+
+    thread = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(run,),
+        name=f"transport-probe:{host}",
+        daemon=True,
+    )
+
+    while True:
+        if monotonic() >= deadline:
+            return _unsettled()
+
+        with _IN_FLIGHT_LOCK:
+            running = _IN_FLIGHT.get(origin)
+
+            if running is None:
+                try:
+                    thread.start()
+
+                except RuntimeError:
+                    return _unsettled()
+
+                _IN_FLIGHT[origin] = thread
+                break
+
+        running.join(max(deadline - monotonic(), 0))
+
+        if running.is_alive():
+            return _unsettled()
+
+    thread.join(max(deadline - monotonic(), 0))
+
+    return result[0] if result else _unsettled()
+
+
 # ....................... #
 
 
@@ -118,10 +198,15 @@ class _Source:
     build: Callable[[], ssl.SSLContext] | None = None
     """Builds the probe's context, for a source a probe renews."""
     context: ssl.SSLContext | None = None
-    """The context it built, which each probe of the source reuses."""
+    """The context it built, which each probe of the source reuses; for a strict admission
+    refused before any probe, the context it brought."""
     host: str = ""
     port: int = 0
     probing: bool = False
+    enforced: bool = False
+    """Whether :attr:`context` is the one the leg's driver runs on, held to its groups."""
+    passed_at: datetime | None = None
+    """When a handshake on the driver's own context last met the leg's requirement."""
 
 
 @attrs.define(slots=True, kw_only=True, eq=False)
@@ -175,25 +260,43 @@ class TransportEvidence:
         *,
         tenant: Hashable | None = None,
         owner: Hashable | None = None,
-    ) -> None:
-        """Record *leg*, admitted under *transport*: probe it in the background where its
-        driver takes a context forze builds, else record it as unobservable. Once per source.
+        context: ssl.SSLContext | None = None,
+        refusing: bool = False,
+        alternative: bool = False,
+    ) -> bool:
+        """Record *leg*, admitted under *transport*.
+
+        In report mode, probe it in the background on a context of its own held to hybrid
+        groups where its driver takes a context forze builds, else record it as unobservable;
+        once per source. A strict leg (see :meth:`strict_groups`) is probed now on *context*,
+        within :attr:`probe_timeout`, and judged on that handshake alone, unless the same
+        context passed within the evidence TTL; a tenant pool's admission with no context
+        leaves its source for the tenant's client to settle.
 
         :param tenant: For a tenant-routed pool, an opaque key for the tenant's client, kept in
             memory only; ``None`` for a deployment's own client.
         :param owner: For a direct client, an opaque key for the client that admitted the leg,
             kept in memory only and handed to :meth:`forget` when it closes or fails to
             construct; ``None`` keeps the source ownerless. Ignored when *tenant* is given.
+        :param context: The context the driver's handshakes run on, where forze built it.
+        :param refusing: Whether the guard refuses a finding on the leg's target, which a
+            strict requirement needs.
+        :param alternative: Whether the leg is one of several origins the client may run on,
+            tried in turn, such as a bootstrap server: a strict probe of it that completes no
+            handshake then leaves no fact on the target.
+        :returns: ``False`` only for a strict leg whose own handshake does not meet its
+            requirement, which the guard then refuses.
         """
 
         declared = leg.channel != "tcp" and transport.local_leg(leg.target) is not None
 
         # A plaintext leg has no key exchange: the transport floor's findings cover it.
         if leg.encrypted is False and not declared:
-            return
+            return True
 
         origin: Origin = (leg.host or "", leg.port)
-        key: _SourceKey = (tenant if tenant is not None else owner, "leg", origin)
+        route = "local_gateway" if declared else "proxied" if leg.proxied else None
+        building = BUILDING.get()
 
         with self._lock:
             target = self._targets.get(leg.target)
@@ -205,17 +308,53 @@ class TransportEvidence:
                     routed=tenant is not None,
                 )
 
-            # A tenant's own client admits its leg again: the pool already recorded it.
-            if key in target.sources or (tenant is None and target.routed):
-                return
+            groups = self.strict_groups(leg.target) if refusing else None
 
-            if not self._room(target, origin):
+            # A tenant's own client admits its leg again: the pool already recorded it, and
+            # only the client being built for that source can settle it.
+            if tenant is None and target.routed:
+                if building is not None and (
+                    (building, "leg", origin) in target.sources
+                    # Another origin the client tries while it is built, such as a later
+                    # bootstrap server: the build's own, and forgotten with it.
+                    or (groups is not None and any(key[0] == building for key in target.sources))
+                ):
+                    tenant = building
+
+                # Any other admission under the pool's target is a strict leg's own, judged on
+                # the context it brings: a built tenant client's own, to whatever origin, is that
+                # tenant's source, and goes when the pool drops the client.
+                elif groups is None:
+                    return True
+
+                else:
+                    tenant = next(
+                        (
+                            key[0]
+                            for key, source in target.sources.items()
+                            if context is not None and source.context is context
+                        ),
+                        None,
+                    )
+
+            key: _SourceKey = (tenant if tenant is not None else owner, "leg", origin)
+
+            if groups is not None:
+                settled = self._strict(leg, target, key, route, context, groups, pool=tenant)
+
+                if isinstance(settled, bool):
+                    return settled
+
+                probe, driver_context = settled
+
+            elif key in target.sources:
+                return True
+
+            elif not self._room(target, origin):
                 self._refold(leg.target, target)
-                return
+                return True
 
-            route = "local_gateway" if declared else "proxied" if leg.proxied else None
-
-            if (
+            elif (
                 route is not None
                 or not leg.accepts_context
                 or leg.encrypted is not True
@@ -226,15 +365,208 @@ class TransportEvidence:
             ):
                 target.sources[key] = _Source(observation=_unobservable(route))
                 self._refold(leg.target, target)
-                return
+                return True
 
-            build = functools.partial(
-                transport.client_context,
-                driver_default=leg.driver_default,
-                groups=self._groups(leg.target, target.scope),
-            )
-            source = target.sources[key] = _Source(build=build, host=leg.host, port=leg.port)
-            self._probe(leg.target, key, source)
+            else:
+                build = functools.partial(
+                    transport.client_context,
+                    driver_default=leg.driver_default,
+                    groups=self._groups(leg.target, target.scope),
+                )
+                source = target.sources[key] = _Source(build=build, host=leg.host, port=leg.port)
+                self._probe(leg.target, key, source)
+                return True
+
+        # Outside the lock: the caller waits for the handshake, which nothing else does.
+        observation = _probe_within(
+            probe.host, probe.port, driver_context, self.probe_timeout, enforced=True
+        )
+
+        with self._lock:
+            probe.probing = False
+            entry = self._targets.get(leg.target)
+            passed = self._passes(leg.target, target, observation)
+
+            if entry is not None and entry.sources.get(key) is probe:
+                # One of several origins the client may run on, that completed no handshake,
+                # observed nothing the client will run on: it holds no fact, and is kept only
+                # as the admission's place, which a build and its pool read.
+                if alternative and not observation.handshake:
+                    probe.observation = probe.passed_at = None
+
+                    if all(each.observation is None for each in entry.sources.values()):
+                        entry.lapses_at = None
+                        self.ledger.invalidate(leg.target)
+
+                    else:
+                        self._refold(leg.target, entry)
+
+                else:
+                    probe.observation = observation
+                    probe.passed_at = observation.observed_at if passed else None
+                    self._refold(leg.target, entry)
+
+        return passed
+
+    def holds(self, owner: Hashable, leg: TransportLeg) -> bool:
+        """Whether *owner*, a tenant pool's source, admitted *leg*: only such a leg can be
+        confirmed, since an admission it never made would read as the pool's first.
+        """
+
+        with self._lock:
+            entry = self._targets.get(leg.target)
+
+            return entry is not None and (owner, "leg", (leg.host or "", leg.port)) in entry.sources
+
+    def shortfall(self, target: str, origin: Origin, context: ssl.SSLContext) -> str | None:
+        """What the latest admission to *origin* under *target* on *context* showed short of a
+        pass: ``failed`` where the peer refused the handshake or its certificate, else its
+        limitation, such as ``not_verified`` for a handshake that did not complete in time.
+
+        :param context: The context the admission brought, which only its own client holds, so
+            another client's admission to the same origin is never read.
+        :returns: The shortfall, or ``None`` where no such admission is held, or it showed none
+            or no fact.
+        """
+
+        with self._lock:
+            entry = self._targets.get(target)
+            observations = [
+                source.observation
+                for key, source in (entry.sources.items() if entry is not None else ())
+                if key[1:3] == ("leg", origin)
+                and source.context is context
+                and source.observation is not None
+            ]
+
+        latest = max(observations, key=lambda each: each.observed_at, default=None)
+
+        if latest is None:
+            return None
+
+        if latest.verification == "failed":
+            return "failed"
+
+        return min(latest.limitations, default=None)
+
+    # ....................... #
+
+    @property
+    def enforces_transport(self) -> bool:
+        """Whether the policy enforces any transport requirement, which makes the legs it
+        selects strict wherever the guard refuses."""
+
+        return self.policy.mode == "enforce" and any(
+            requirement.purpose is CryptoPurpose.TRANSPORT
+            for requirement in self.policy.requirements
+        )
+
+    def strict_groups(self, target: str, *, routed: bool | None = None) -> tuple[str, ...] | None:
+        """The hybrid groups a leg under *target* is held to, where the policy enforces a
+        transport requirement that selects it; ``None`` for any other leg.
+
+        The guard asks only where it refuses the target's findings: in production, with the
+        transport policy enforcing, for a target not exempt.
+
+        :param routed: Whether the leg is a tenant pool's; ``None`` reads it from what was
+            admitted under *target* so far.
+        """
+
+        if self.policy.mode != "enforce":
+            return None
+
+        with self._lock:
+            known = self._targets.get(target)
+
+        if routed is None:
+            routed = known is not None and known.routed
+
+        scope = CryptoScope.TENANT_STORAGE if routed else CryptoScope.DEPLOYMENT
+
+        if not any(_selects(req, target, scope) for req in self.policy.requirements):
+            return None
+
+        return self._groups(target, scope)
+
+    def _strict(
+        self,
+        leg: TransportLeg,
+        target: _Target,
+        key: _SourceKey,
+        route: str | None,
+        context: ssl.SSLContext | None,
+        groups: tuple[str, ...],
+        *,
+        pool: Hashable | None,
+    ) -> "bool | tuple[_Source, ssl.SSLContext]":
+        """Under the lock: settle a strict leg without a handshake, or hand back the source to
+        probe and the driver's own context to probe it on."""
+
+        name = leg.target
+        held = target.sources.get(key)
+
+        # The pool confirms its tenant's source on the context the tenant's client brought,
+        # probed again where the client's start outlasted its pass.
+        if context is None and pool is not None and held is not None and held.enforced:
+            context = held.context
+
+        if held is None and not self._room(target, (leg.host or "", leg.port)):
+            self._refold(name, target)
+            return False
+
+        # A fresh pass on this very context: the driver's connections are held to it.
+        if (
+            held is not None
+            and held.enforced
+            and held.passed_at is not None
+            and held.passed_at + self.policy.evidence_ttl > utcnow()
+            and held.context is context
+        ):
+            return True
+
+        if (
+            route is not None
+            or leg.encrypted is not True
+            or leg.stack != "python-ssl"
+            or leg.host is None
+            or leg.port is None
+        ):
+            target.sources[key] = _Source(observation=_unobservable(route), context=context)
+            self._refold(name, target)
+            return False
+
+        if context is None:
+            # The pool admits before the tenant's client exists: that client's own admission
+            # brings the context and settles the source, and the pool confirms it after. What
+            # the leg says of the context it takes is the client's to show.
+            if pool is not None and held is None:
+                target.sources[key] = _Source(observation=_unsettled())
+                self._refold(name, target)
+                return True
+
+            target.sources[key] = _Source(observation=_not_enforced())
+            self._refold(name, target)
+            return False
+
+        offered = held_groups(context)
+
+        # Not held to the leg's own list: another requirement's, or none.
+        if offered is None or not set(offered) <= set(groups):
+            target.sources[key] = _Source(observation=_not_enforced(), context=context)
+            self._refold(name, target)
+            return False
+
+        source = target.sources[key] = _Source(
+            observation=None if held is None else held.observation,
+            build=lambda: context,
+            context=context,
+            host=leg.host,
+            port=leg.port,
+            probing=True,
+            enforced=True,
+        )
+
+        return source, context
 
     # ....................... #
 
@@ -261,13 +593,20 @@ class TransportEvidence:
             second target keeps the time it was first seen, so its evidence is not renewed.
         """
 
-        observation = handshake_observation(tls, at=utcnow() if at is None else at)
-
         with self._lock:
             entry = self._targets.get(target)
 
             if entry is None:
                 return
+
+            # Held to the target's own groups only: a connection on a strict leg's context.
+            offered = held_groups(getattr(tls, "context", None))
+            observation = handshake_observation(
+                tls,
+                at=utcnow() if at is None else at,
+                enforced=offered is not None
+                and set(offered) <= set(self._groups(target, entry.scope)),
+            )
 
             if not self._room(entry, origin):
                 self._refold(target, entry)
@@ -390,15 +729,7 @@ class TransportEvidence:
         allowed: set[str] | None = None
 
         for requirement in self.policy.requirements:
-            if (
-                requirement.purpose is not CryptoPurpose.TRANSPORT
-                or requirement.permitted_suites is None
-                or (
-                    requirement.scope is not None
-                    and scope not in (requirement.scope, CryptoScope.DEPLOYMENT)
-                )
-                or not target.startswith(requirement.component_prefix or "")
-            ):
+            if requirement.permitted_suites is None or not _selects(requirement, target, scope):
                 continue
 
             named = {str(suite) for suite in requirement.permitted_suites}
@@ -468,7 +799,9 @@ class TransportEvidence:
         idle: list[Callable[[], None]] = []
 
         try:
-            observation = probe_handshake(source.host, source.port, context, self.probe_timeout)
+            observation = probe_handshake(
+                source.host, source.port, context, self.probe_timeout, enforced=source.enforced
+            )
 
         finally:
             with self._lock:
@@ -483,6 +816,11 @@ class TransportEvidence:
                     and entry.sources.get(key) is source
                 ):
                     source.observation = observation
+
+                    if source.enforced:
+                        passed = self._passes(target, entry, observation)
+                        source.passed_at = observation.observed_at if passed else None
+
                     self._refold(target, entry)
 
                 if not self._threads:
@@ -492,6 +830,21 @@ class TransportEvidence:
                 callback()
 
     # ....................... #
+
+    def _passes(self, name: str, target: _Target, observation: KexObservation) -> bool:
+        """Whether *observation* alone meets every requirement that selects *name*."""
+
+        now = utcnow()
+        record = self._record(
+            name, target, [observation], now, observation.observed_at + self.policy.evidence_ttl
+        )
+        findings = [
+            finding
+            for finding in assess(self.policy, (record,), now=now).findings
+            if finding.component == name
+        ]
+
+        return bool(findings) and all(finding.status == "pass" for finding in findings)
 
     def _refold(self, name: str, target: _Target) -> None:
         """Fold every source's latest observation into *name*'s record, and record it."""
@@ -526,6 +879,22 @@ class TransportEvidence:
         if not views:
             views.append(_unsettled())
 
+        # The record holds until its first live source expires, and is folded again then.
+        target.lapses_at = min(expiries, default=now + ttl)
+        evidence = self._record(name, target, views, now, target.lapses_at)
+        self.ledger.record(evidence)
+        self._log(evidence, now)
+
+    def _record(
+        self,
+        name: str,
+        target: _Target,
+        views: list[KexObservation],
+        now: datetime,
+        expires_at: datetime,
+    ) -> CryptoEvidence:
+        """*name*'s record folded from *views*, the least favourable fact winning."""
+
         outcomes = {view.verification for view in views}
         limitations: set[Limitation] = set().union(*(view.limitations for view in views))
 
@@ -543,14 +912,12 @@ class TransportEvidence:
         if routes := sorted({view.route for view in views if view.route}):
             parameters["route"] = routes[0]
 
-        # The record holds until its first live source expires, and is folded again then.
-        target.lapses_at = min(expiries, default=now + ttl)
         python_ssl = target.implementation == "python-ssl"
 
         if python_ssl and opportunistic():
             parameters["runtime"] = "opportunistic"
 
-        evidence = CryptoEvidence(
+        return CryptoEvidence(
             component=name,
             purpose=CryptoPurpose.TRANSPORT,
             scope=target.scope,
@@ -577,12 +944,10 @@ class TransportEvidence:
                 else "passed"
             ),
             observed_at=now,
-            expires_at=target.lapses_at,
+            expires_at=expires_at,
             limitations=frozenset(limitations),
             parameters=parameters,
         )
-        self.ledger.record(evidence)
-        self._log(evidence, now)
 
     def _log(self, evidence: CryptoEvidence, now: datetime) -> None:
         """Log each finding on *evidence* that does not pass, once per target and outcome."""
@@ -628,4 +993,25 @@ def _unobservable(route: str | None) -> KexObservation:
         handshake=False,
         route=route,
         observed_at=utcnow(),
+    )
+
+
+def _not_enforced() -> KexObservation:
+    """A strict leg whose driver's handshakes do not run on a context held to its groups."""
+
+    return KexObservation(
+        verification="not_run",
+        limitations=frozenset({"not_enforced"}),
+        handshake=False,
+        observed_at=utcnow(),
+    )
+
+
+def _selects(requirement: CryptoRequirement, target: str, scope: CryptoScope) -> bool:
+    """Whether *requirement* is a transport requirement that judges *target*'s record."""
+
+    return (
+        requirement.purpose is CryptoPurpose.TRANSPORT
+        and (requirement.scope is None or scope in (requirement.scope, CryptoScope.DEPLOYMENT))
+        and target.startswith(requirement.component_prefix or "")
     )

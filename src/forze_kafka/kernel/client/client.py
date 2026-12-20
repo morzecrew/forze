@@ -76,6 +76,15 @@ class KafkaClient(KafkaClientPort):
     open leg."""
 
     # ....................... #
+
+    @property
+    def transport_leg(self) -> TransportLeg | None:
+        """The leg the open client was admitted on, by the bootstrap server that passed; ``None``
+        until it opens."""
+
+        return self.__opened
+
+    # ....................... #
     # Lifecycle
 
     async def initialize(
@@ -88,9 +97,10 @@ class KafkaClient(KafkaClientPort):
     ) -> None:
         """Start the producer and the admin client, once; later calls start nothing.
 
-        The leg is admitted before anything connects, and again, with the latest guard, before
-        each consumer this client creates connects. Where the policy asks for a CA file or a
-        TLS 1.3 floor, ``SSL`` and ``SASL_SSL`` run on the policy's context.
+        The leg is admitted before anything connects, on the first bootstrap server the guard
+        admits in the order listed, and again on that server, with the latest guard, before each
+        consumer this client creates connects. Where the policy asks for a CA file or a TLS 1.3
+        floor, ``SSL`` and ``SASL_SSL`` run on the policy's context.
 
         :param bootstrap_servers: Comma-separated ``host:port`` bootstrap servers.
         :param config: Client configuration.
@@ -107,10 +117,17 @@ class KafkaClient(KafkaClientPort):
         async def setup() -> None:
             nonlocal opened
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            leg = transport.leg(
-                bootstrap_servers, config, target=transport_target, policy=guard.policy
+            policy = guard.policy_for(transport_target)
+            context = transport.context(config, policy)
+            leg = transport.admit(
+                guard,
+                bootstrap_servers,
+                config,
+                target=transport_target,
+                policy=policy,
+                context=context,
+                owner=id(self),
             )
-            guard.admit(leg, owner=id(self))
             self.__opened = self.__leg = leg
             self.__guard = self.__consumer_guard = guard
             self.__ca_file = guard.policy.ca_file
@@ -119,7 +136,7 @@ class KafkaClient(KafkaClientPort):
             try:
                 self.__bootstrap = bootstrap_servers
                 self.__config = config
-                self.__ssl_context = transport.context(config, guard.policy)
+                self.__ssl_context = context
 
                 producer = AIOKafkaProducer(
                     bootstrap_servers=bootstrap_servers,
@@ -179,7 +196,7 @@ class KafkaClient(KafkaClientPort):
             if transport_guard is not previous:
                 previous.forget(id(self))
 
-            transport_guard.admit(leg, owner=id(self))
+            transport_guard.admit(leg, owner=id(self), context=self.__ssl_context)
             self.__guard = transport_guard
 
     # ....................... #
@@ -188,12 +205,19 @@ class KafkaClient(KafkaClientPort):
         """Judge the client's leg before a consumer connects on it, as its producer's was."""
 
         if self.__leg is not None:
-            self.__consumer_guard.admit(self.__leg, owner=id(self))
+            self.__consumer_guard.admit(self.__leg, owner=id(self), context=self.__ssl_context)
 
     # ....................... #
 
     async def close(self) -> None:
-        await self.__lifecycle.close(self.__teardown)
+        try:
+            await self.__lifecycle.close(self.__teardown)
+
+        finally:
+            self.__guard.forget(id(self))
+
+            if self.__consumer_guard is not self.__guard:
+                self.__consumer_guard.forget(id(self))
 
     # ....................... #
 

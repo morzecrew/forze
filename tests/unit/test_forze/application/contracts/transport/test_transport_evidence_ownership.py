@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ssl
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,9 +30,15 @@ from forze.application.contracts.transport import evidence as evidence_module
 from forze.application.contracts.transport.kex import KexObservation
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
-from forze.base.primitives import FrozenTimeSource, bind_time_source, utcnow
+from forze.base.primitives import FrozenTimeSource, GuardedLifecycle, bind_time_source, utcnow
+from forze_bigquery.kernel.client import BigQueryClient
+from forze_bigquery.kernel.client import client as bigquery_module
 from forze_duckdb.kernel.client import DuckDbClient
+from forze_duckdb.kernel.client import client as duckdb_module
+from forze_gcs.kernel.client import GCSClient
+from forze_gcs.kernel.client import client as gcs_module
 from forze_http.kernel.client.client import HttpClient
+from forze_inference.http.kernel.client import InferenceHttpClient
 from forze_inngest.kernel.client import InngestClient, InngestConfig
 from forze_kafka.kernel.client import KafkaClient, KafkaConfig
 from forze_kafka.kernel.client import client as kafka_module
@@ -39,6 +46,7 @@ from forze_meilisearch.kernel.client import MeilisearchClient
 from forze_meilisearch.kernel.client import client as meili_module
 from forze_neo4j.kernel.client import Neo4jClient
 from forze_neo4j.kernel.client import client as neo4j_module
+from forze_vault.kernel.client import VaultClient, VaultConfig
 from tests.support.tls_peer import make_pki, wait_for_probes
 
 # ----------------------- #
@@ -138,6 +146,253 @@ class TestTheAdmissionOwner:
         assert _admitted(evidence) == []
 
 
+class TestReworkFindings:
+    async def test_vault_failed_setup_clears_client_and_retries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        guard = _guard(evidence)
+        created = MagicMock()
+        attempts = {"n": 0}
+        monkeypatch.setattr(VaultClient, "_create_client", lambda self: created)
+
+        async def renew(self: VaultClient) -> None:
+            attempts["n"] += 1
+
+            if attempts["n"] == 1:
+                raise RuntimeError("token lookup failed")
+
+        monkeypatch.setattr(VaultClient, "_start_token_renewal", renew)
+        client = VaultClient(
+            config=VaultConfig(
+                url="https://vault.example",
+                token="token",
+                renew_token=True,
+            )
+        )
+
+        with pytest.raises(RuntimeError):
+            await client.initialize(transport_guard=guard, transport_target=TARGET)
+
+        assert client._client is None
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+        await client.initialize(transport_guard=guard, transport_target=TARGET)
+
+        assert client._client is created
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        await client.close()
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+    async def test_inference_http_closed_client_does_not_regain_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        guard = _guard(evidence)
+        client = InferenceHttpClient()
+        await client.initialize(
+            "https://api.example",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+            transport_guard=guard,
+            transport_target=TARGET,
+        )
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        triggered = False
+        original = GuardedLifecycle.initialize
+
+        async def hook(
+            self: GuardedLifecycle,
+            setup: Any,
+            *,
+            ready: Any,
+        ) -> None:
+            await original(self, setup, ready=ready)
+            nonlocal triggered
+
+            if not triggered:
+                triggered = True
+                await client.close()
+
+        monkeypatch.setattr(GuardedLifecycle, "initialize", hook)
+
+        await client.initialize(
+            "https://api.example",
+            transport_guard=guard,
+            transport_target=TARGET,
+        )
+
+        assert client._InferenceHttpClient__client is None
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        assert _admitted(evidence) == []
+
+    async def test_inference_http_guard_swap_transfers_admitted_origins(
+        self,
+    ) -> None:
+        evidence, ledger = _evidence()
+        guard_a, guard_b = _guard(evidence), _guard(evidence)
+        target_a, target_b = f"{TARGET}:a", f"{TARGET}:b"
+        client = InferenceHttpClient()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={})
+
+        await client.initialize(
+            "https://api.example",
+            transport=httpx.MockTransport(handler),
+            transport_guard=guard_a,
+            transport_target=target_a,
+        )
+        await client.post_json("https://other.example/v1", {})
+
+        assert any(key[2] == ("other.example", 443) for key in _admitted(evidence, target_a))
+
+        await client.initialize(
+            "https://api.example",
+            transport_guard=guard_b,
+            transport_target=target_b,
+        )
+
+        origins = {key[2] for key in _admitted(evidence, target_b) if key[0] == id(client)}
+        assert origins == {("api.example", 443), ("other.example", 443)}
+        assert ledger.current(target_a, CryptoPurpose.TRANSPORT) is None
+        assert ledger.current(target_b, CryptoPurpose.TRANSPORT) is not None
+        await client.close()
+
+    async def test_duckdb_close_cancellation_still_releases_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(duckdb_module.duckdb, "connect", MagicMock())
+        monkeypatch.setattr(duckdb_module, "ThreadPoolExecutor", MagicMock())
+        client = DuckDbClient()
+        await client.initialize(
+            extensions=(),
+            transport_legs=(_leg(TARGET),),
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        started = asyncio.Event()
+
+        async def block(*args: Any, **kwargs: Any) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(duckdb_module.asyncio, "to_thread", block)
+        task = asyncio.create_task(client.close())
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        assert _admitted(evidence) == []
+
+    async def test_bigquery_close_cancellation_still_releases_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        started = asyncio.Event()
+
+        class _Session:
+            async def close(self) -> None:
+                started.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(
+            bigquery_module.transport, "session", lambda *args, **kwargs: _Session()
+        )
+        client = BigQueryClient()
+        await client.initialize(
+            "p",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        task = asyncio.create_task(client.close())
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        assert _admitted(evidence) == []
+
+    async def test_gcs_close_cancellation_still_releases_evidence(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        started = asyncio.Event()
+
+        class _Storage:
+            async def close(self) -> None:
+                started.set()
+                await asyncio.Event().wait()
+
+        class _Session:
+            async def close(self) -> None:
+                return None
+
+        monkeypatch.setattr(gcs_module, "Storage", lambda **kwargs: _Storage())
+        monkeypatch.setattr(gcs_module.transport, "session", lambda *args, **kwargs: _Session())
+        client = GCSClient()
+        await client.initialize(
+            "p",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        task = asyncio.create_task(client.close())
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        assert _admitted(evidence) == []
+
+    async def test_inngest_close_resets_judged_so_send_initializes_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in (
+            "INNGEST_DEV",
+            "INNGEST_BASE_URL",
+            "INNGEST_API_BASE_URL",
+            "INNGEST_EVENT_API_BASE_URL",
+            "INNGEST_EVENT_KEY",
+            "INNGEST_SIGNING_KEY",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+        evidence, ledger = _evidence()
+        guard = _guard(evidence)
+        calls: list[dict[str, Any]] = []
+        original = InngestClient.initialize
+
+        async def spy(self: InngestClient, **kwargs: Any) -> None:
+            calls.append(kwargs)
+            await original(self, **kwargs)
+
+        monkeypatch.setattr(InngestClient, "initialize", spy)
+        client = InngestClient(
+            app_id="forze-evidence-ownership",
+            config=InngestConfig(is_production=True),
+        )
+        await client.initialize(transport_guard=guard, transport_target=TARGET)
+        assert len(calls) == 1
+
+        await client.close()
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        calls.clear()
+        send = AsyncMock(return_value=[])
+        monkeypatch.setattr(client.native, "send", send)
+
+        await client.send([])
+
+        assert len(calls) == 1
+        assert send.await_count == 1
+
+
 class _KafkaResource:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
@@ -198,9 +453,21 @@ class TestReinit:
             *,
             tenant: Any = None,
             owner: Any = None,
-        ) -> None:
+            context: Any = None,
+            refusing: bool = False,
+            alternative: bool = False,
+        ) -> bool:
             admitted_policies.append(transport)
-            original(self, leg, transport, tenant=tenant, owner=owner)
+            return original(
+                self,
+                leg,
+                transport,
+                tenant=tenant,
+                owner=owner,
+                context=context,
+                refusing=refusing,
+                alternative=alternative,
+            )
 
         monkeypatch.setattr(TransportEvidence, "admitted", spy)
         client = HttpClient()
@@ -483,7 +750,14 @@ class TestRenewal:
             context_owner[id(context)] = self.ca_file
             return context
 
-        def fake_probe(host: str, port: int, context: Any, timeout: float) -> KexObservation:
+        def fake_probe(
+            host: str,
+            port: int,
+            context: Any,
+            timeout: float,
+            *,
+            enforced: bool = False,
+        ) -> KexObservation:
             probed.append(context_owner.get(id(context)))
             return KexObservation(
                 verification="passed",

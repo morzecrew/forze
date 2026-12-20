@@ -311,10 +311,13 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
 
     async def aclose(self) -> None:
         if self.__client_cm is not None:
-            await self.__client_cm.__aexit__(None, None, None)
-            self.__client_cm = None
-            self.__client = None
-            self.__guard.forget(id(self))
+            try:
+                await self.__client_cm.__aexit__(None, None, None)
+
+            finally:
+                self.__client_cm = None
+                self.__client = None
+                self.__guard.forget(id(self))
 
     async def close(self) -> None:
         await self.__lifecycle.close(self.aclose)

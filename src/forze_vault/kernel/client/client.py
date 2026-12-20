@@ -173,6 +173,7 @@ class VaultClient(VaultClientPort):
                     await self._start_token_renewal()
 
             except BaseException:
+                self._client = None
                 guard.forget(id(self))
                 raise
 
@@ -225,15 +226,17 @@ class VaultClient(VaultClientPort):
             # client so renewal never races a torn-down client.
             task, self._renew_task = self._renew_task, None
 
-            if task is not None:
-                task.cancel()
+            try:
+                if task is not None:
+                    task.cancel()
 
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(task)
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.shield(task)
 
-            self._client = None
-            self._guard.forget(id(self))
-            logger.trace("Vault client closed")
+            finally:
+                self._client = None
+                self._guard.forget(id(self))
+                logger.trace("Vault client closed")
 
         await self._lifecycle.close(teardown)
 

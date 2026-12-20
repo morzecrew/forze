@@ -191,12 +191,15 @@ class Neo4jClient(Neo4jClientPort):
     async def close(self) -> None:
         async with self._init_lock:
             if self._driver is not None:
-                await self._driver.close()
-                self._driver = None
-                self._guard.forget(id(self))
-                self._leg, self._ca_file = None, None
-                self._guard = DEFAULT_TRANSPORT_GUARD
-                logger.trace("Neo4j driver closed")
+                try:
+                    await self._driver.close()
+
+                finally:
+                    self._driver = None
+                    self._guard.forget(id(self))
+                    self._leg, self._ca_file = None, None
+                    self._guard = DEFAULT_TRANSPORT_GUARD
+                    logger.trace("Neo4j driver closed")
 
     # ....................... #
 

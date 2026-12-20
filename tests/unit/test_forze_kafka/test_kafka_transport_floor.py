@@ -30,6 +30,16 @@ from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 # ----------------------- #
 
+
+def _mock_guard(policy: TransportPolicy) -> MagicMock:
+    """A guard double whose policy every target builds its context from."""
+
+    guard = MagicMock(policy=policy)
+    guard.policy_for.return_value = policy
+
+    return guard
+
+
 _ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
 _SSL = KafkaConfig(security_protocol="SSL")
 
@@ -154,11 +164,21 @@ class TestTheLeg:
         policy = TransportPolicy(ca_file="/etc/ca.pem")
         assert not transport.leg("b:9093", config, target="t", policy=policy).accepts_context
 
+    def test_each_bootstrap_server_is_a_leg_in_the_order_listed(self) -> None:
+        derived = transport._legs(  # pyright: ignore[reportPrivateUsage]
+            "kafka-2.example:9093,kafka-1.example:9094", _SSL, target="t", policy=TransportPolicy()
+        )
+
+        assert [(each.host, each.port) for each in derived] == [
+            ("kafka-2.example", 9093),
+            ("kafka-1.example", 9094),
+        ]
 
     def test_a_bootstrap_that_does_not_parse_names_no_host(self) -> None:
         derived = transport.leg("b:notaport", _SSL, target="t", policy=TransportPolicy())
 
         assert (derived.host, derived.port) == (None, None)
+
 
 class TestTheContext:
     def test_none_for_the_plaintext_protocols(self) -> None:
@@ -188,8 +208,29 @@ class TestWhereItIsAdmitted:
         assert caught.value.details == {"target": "forze_kafka:KafkaClient", "rules": [PLAINTEXT]}
         assert built == []
 
+    async def test_a_refusal_every_server_shares_is_raised_on_the_first(
+        self, built: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        judged: list[str | None] = []
+        admit = TransportGuard.admit
+
+        def spy(self: TransportGuard, leg: Any, **kwargs: Any) -> None:
+            judged.append(leg.host)
+            admit(self, leg, **kwargs)
+
+        monkeypatch.setattr(TransportGuard, "admit", spy)
+
+        with pytest.raises(CoreException) as caught:
+            await KafkaClient().initialize(
+                "a.example:9092,b.example:9092", transport_guard=_ENFORCING
+            )
+
+        assert caught.value.details == {"target": "forze_kafka:KafkaClient", "rules": [PLAINTEXT]}
+        assert judged == ["a.example"]
+        assert built == []
+
     async def test_each_new_consumer_is_admitted_first(self, built: list[str]) -> None:
-        guard = MagicMock(policy=TransportPolicy())
+        guard = _mock_guard(TransportPolicy())
         client = KafkaClient()
         await client.initialize("broker.example:9093", config=_SSL, transport_guard=guard)
         await client.get_consumer(group="g", member="m", topics=["t"])
@@ -205,7 +246,7 @@ class TestWhereItIsAdmitted:
 
     async def test_a_refused_consumer_is_never_built(self, built: list[str]) -> None:
         refusal = exc.configuration("refused", code=TRANSPORT_REFUSED)
-        guard = MagicMock(policy=TransportPolicy())
+        guard = _mock_guard(TransportPolicy())
         guard.admit.side_effect = [None, refusal, refusal]
         client = KafkaClient()
         await client.initialize("broker.example:9093", config=_SSL, transport_guard=guard)
@@ -272,7 +313,7 @@ async def test_a_later_guard_probes_only_on_the_open_client_s_anchors(
     built: list[str], ca_file: str | None, probed: bool
 ) -> None:
     # A probe under the later guard trusts its policy's CA file, not the open client's.
-    guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+    guard = _mock_guard(TransportPolicy(ca_file=ca_file))
     client = KafkaClient()
     await client.initialize("broker.example:9093", config=_SSL)
     await client.initialize("broker.example:9093", config=_SSL, transport_guard=guard)
@@ -285,8 +326,8 @@ async def test_a_later_guard_probes_again_once_it_names_the_opening_anchors(
     built: list[str],
 ) -> None:
     # The open client keeps the context it opened with, whatever CA file a guard in between named.
-    between = MagicMock(policy=TransportPolicy(ca_file="/etc/later-ca.pem"))
-    later = MagicMock(policy=TransportPolicy())
+    between = _mock_guard(TransportPolicy(ca_file="/etc/later-ca.pem"))
+    later = _mock_guard(TransportPolicy())
     client = KafkaClient()
     await client.initialize("broker.example:9093", config=_SSL)
     await client.initialize("broker.example:9093", config=_SSL, transport_guard=between)
@@ -314,7 +355,7 @@ async def test_a_later_guard_that_refuses_judges_the_consumers_from_then_on(
 
 
 async def test_a_later_guard_judges_the_consumers_from_then_on(built: list[str]) -> None:
-    guard = MagicMock(policy=TransportPolicy())
+    guard = _mock_guard(TransportPolicy())
     client = KafkaClient()
     await client.initialize("broker.example:9093", config=_SSL)
     await client.initialize(

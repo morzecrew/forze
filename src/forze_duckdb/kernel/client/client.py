@@ -622,16 +622,18 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
             self.__config = None
             self.__admission = None
 
-            if executor is not None:
-                await asyncio.to_thread(executor.shutdown, wait=True)
+            try:
+                if executor is not None:
+                    await asyncio.to_thread(executor.shutdown, wait=True)
 
-            if conn is not None:
-                await asyncio.to_thread(conn.close)
+                if conn is not None:
+                    await asyncio.to_thread(conn.close)
+
+            finally:
+                self.__guard.forget(id(self))
 
             if executor is not None or conn is not None:
                 logger.trace("DuckDB connection closed")
-
-            self.__guard.forget(id(self))
 
     # ....................... #
     # Helpers

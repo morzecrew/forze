@@ -83,3 +83,22 @@ decisions:
   grade: ASSUMED
   text: |-
     **`security_floor` is an `int` of at least 0.** A `bool`, another type or a negative raises `configuration` `core.crypto.policy_declaration`, without echoing the value. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1402 (Unit 87).
+- id: 21
+  grade: OPEN
+  text: |-
+    **The security floor's spec is a framework spec like the others.** `CryptoDepsModule(floor_record=True)` names `security_floor_spec()` as a framework spec (`FrameworkSpecSource`), so Postgres checks the floor table without the application's spec registry, and the floor's startup step runs when a `security_floor` document route is bound, whether or not the application's registry catalogues the spec. Until then the application catalogues `security_floor_contributions()` in the runtime's registry (`build_runtime(specs=...)`), which the floor step reads; with it there, a `PostgresLifecycleModule(documents=, specs=)` registry may omit it. Catalogued only in the lifecycle registry, the boot proceeds and the floor step does not run; left out of both, Postgres refuses with `postgres_schema_spec_uncatalogued`.
+  paths:
+  - "src/forze/application/execution/crypto/**"
+  options:
+  - |-
+    A: the module reports the spec only; the floor step still needs the application's catalogue, so the posture keeps its security_floor finding while the table checks clean (half-closes the gap)
+  - |-
+    B: A plus the floor step runs when the framework catalogue holds the spec and the route is bound; needs bound-route visibility from the frozen deps, and revises phase 2's rule that an uncatalogued floor spec is a finding
+  lean: B
+  history:
+  - at: "2026-12-14T05:50:14Z"
+    field: text
+    was: |-
+      **The security floor's spec is a framework spec like the others.** `CryptoDepsModule(floor_record=True)` names `security_floor_spec()` as a framework spec (`FrameworkSpecSource`), so Postgres checks the floor table without the application's spec registry, and the floor's startup step runs when a `security_floor` document route is bound, whether or not the application's registry catalogues the spec. Until then the application catalogues `security_floor_contributions()` in its registry, or a `PostgresLifecycleModule(documents=, specs=)` registry that omits it refuses with `postgres_schema_spec_uncatalogued` and the floor step does not run.
+    why: |-
+      Postgres accepts the floor spec from the runtime's registry alone; only leaving it out of both registries refuses the boot (pg_floor_catalogue scenarios E/F)

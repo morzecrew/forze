@@ -694,10 +694,14 @@ class PostgresClient(PostgresClientPort):
             if self.__pool is None:
                 return
 
-            await self.__pool.close()
-            self.__pool = None
-            self.__gather_sem = None
-            self.__guard.forget(id(self))
+            try:
+                await self.__pool.close()
+
+            finally:
+                self.__pool = None
+                self.__gather_sem = None
+                self.__guard.forget(id(self))
+
             logger.trace("Postgres pool closed")
 
     # ....................... #

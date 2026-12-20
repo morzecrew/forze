@@ -7,6 +7,7 @@ require_rabbitmq()
 # ....................... #
 
 import asyncio
+import ssl
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
@@ -150,6 +151,8 @@ class RabbitMQClient(RabbitMQClientPort):
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     __ca_file: str | None = attrs.field(default=None, init=False)
     """The policy CA file the open connection's context was built with, if any."""
+    __context: ssl.SSLContext | None = attrs.field(default=None, init=False)
+    """The context the open connection's handshakes run on, where forze built it."""
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
     """The guard holding the open client's admitted leg."""
@@ -187,9 +190,16 @@ class RabbitMQClient(RabbitMQClientPort):
             nonlocal opened
             resolved_dsn = dsn.get_secret_value() if isinstance(dsn, SecretStr) else dsn
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            leg = transport.leg(resolved_dsn, target=transport_target, policy=guard.policy)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
+            policy = guard.policy_for(transport_target)
+            leg = transport.leg(resolved_dsn, target=transport_target, policy=policy)
+            context = transport.context(resolved_dsn, policy)
+            guard.admit(leg, owner=id(self), context=context)
+            self.__leg, self.__ca_file, self.__context, self.__guard = (
+                leg,
+                guard.policy.ca_file,
+                context,
+                guard,
+            )
             opened = True
 
             try:
@@ -197,7 +207,7 @@ class RabbitMQClient(RabbitMQClientPort):
                 self.__connection = await connect_robust(
                     _with_heartbeat(resolved_dsn, config.heartbeat),
                     timeout=config.connect_timeout.total_seconds(),
-                    ssl_context=transport.context(resolved_dsn, guard.policy),
+                    ssl_context=context,
                 )
 
             except BaseException:
@@ -227,13 +237,17 @@ class RabbitMQClient(RabbitMQClientPort):
             if transport_guard is not previous:
                 previous.forget(id(self))
 
-            transport_guard.admit(leg, owner=id(self))
+            transport_guard.admit(leg, owner=id(self), context=self.__context)
             self.__guard = transport_guard
 
     # ....................... #
 
     async def close(self) -> None:
-        await self.__lifecycle.close(self.__teardown)
+        try:
+            await self.__lifecycle.close(self.__teardown)
+
+        finally:
+            self.__guard.forget(id(self))
 
     # ....................... #
 

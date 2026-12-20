@@ -156,13 +156,17 @@ class ClickHouseClient(ClickHouseClientPort):
         async with self.__init_lock:
             client = self.__client
 
-            if client is not None:
-                await client.close()
-                self.__client = None
-                logger.trace("ClickHouse client closed")
+            try:
+                if client is not None:
+                    await client.close()
 
-            self.__config = None
-            self.__guard.forget(id(self))
+            finally:
+                self.__client = None
+                self.__config = None
+                self.__guard.forget(id(self))
+
+            if client is not None:
+                logger.trace("ClickHouse client closed")
 
     # ....................... #
 

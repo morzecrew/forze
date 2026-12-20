@@ -7,6 +7,7 @@ require_gcs()
 
 import json
 import os
+import ssl
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -207,6 +208,8 @@ class GCSClient(GCSClientPort):
     """The policy CA file the open session's context was built with, if any."""
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
     """The guard holding the open client's admitted leg."""
+    __context: ssl.SSLContext | None = attrs.field(default=None, init=False)
+    """The context the open session's handshakes run on, where forze built it."""
     __project_id: str | None = attrs.field(default=None, init=False)
     __config: GCSConfig | None = attrs.field(default=None, init=False)
     __credential_path: OwnedTempPath = attrs.field(
@@ -272,11 +275,18 @@ class GCSClient(GCSClientPort):
             api_root, api_is_dev = emulator_root(allow_insecure=self.allow_insecure_emulator)
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            policy = guard.policy_for(transport_target)
             leg = transport.leg(
-                api_root, api_is_dev=api_is_dev, target=transport_target, policy=guard.policy
+                api_root, api_is_dev=api_is_dev, target=transport_target, policy=policy
             )
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
+            context = transport.context(leg, policy)
+            guard.admit(leg, owner=id(self), context=context)
+            self.__leg, self.__ca_file, self.__context, self.__guard = (
+                leg,
+                guard.policy.ca_file,
+                context,
+                guard,
+            )
             opened = True
 
             try:
@@ -285,7 +295,7 @@ class GCSClient(GCSClientPort):
                 if key_file is None and config is not None:
                     key_file = config.service_file
 
-                self.__session = transport.session(leg, guard.policy)
+                self.__session = transport.session(context)
 
                 try:
                     # `api_is_dev` is always explicit: left out, the library treats any api_root
@@ -336,7 +346,7 @@ class GCSClient(GCSClientPort):
             if transport_guard is not previous:
                 previous.forget(id(self))
 
-            transport_guard.admit(leg, owner=id(self))
+            transport_guard.admit(leg, owner=id(self), context=self.__context)
             self.__guard = transport_guard
 
     # ....................... #
@@ -365,39 +375,41 @@ class GCSClient(GCSClientPort):
         cred_error: Exception | None = None
 
         try:
-            if storage is not None:
-                try:
-                    await storage.close()
+            try:
+                if storage is not None:
+                    try:
+                        await storage.close()
 
-                except Exception as e:
-                    close_error = e
+                    except Exception as e:
+                        close_error = e
 
-                finally:
-                    self.__storage = None
+                    finally:
+                        self.__storage = None
+
+            finally:
+                # The storage client leaves a session it was handed open, even when its close is
+                # cancelled.
+                if session is not None:
+                    try:
+                        await session.close()
+
+                    except Exception as e:
+                        close_error = close_error or e
+
+                    finally:
+                        self.__session = None
+
+            try:
+                self.__credential_path.release()
+                self.__credential_path = OwnedTempPath.empty()
+                self.__project_id = None
+                self.__config = None
+
+            except Exception as e:
+                cred_error = e
 
         finally:
-            # The storage client leaves a session it was handed open, even when its close is
-            # cancelled.
-            if session is not None:
-                try:
-                    await session.close()
-
-                except Exception as e:
-                    close_error = close_error or e
-
-                finally:
-                    self.__session = None
-
-        try:
-            self.__credential_path.release()
-            self.__credential_path = OwnedTempPath.empty()
-            self.__project_id = None
-            self.__config = None
-
-        except Exception as e:
-            cred_error = e
-
-        self.__guard.forget(id(self))
+            self.__guard.forget(id(self))
         errors = [e for e in (close_error, cred_error) if e is not None]
 
         if len(errors) == 1:

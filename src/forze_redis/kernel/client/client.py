@@ -276,21 +276,24 @@ class RedisClient(RedisClientPort):
         async with self.__init_lock:
             self.__script_registry.clear()
 
-            if self.__invalidation_hub is not None:
-                await self.__invalidation_hub.stop()
-                self.__invalidation_hub = None
+            try:
+                if self.__invalidation_hub is not None:
+                    await self.__invalidation_hub.stop()
+                    self.__invalidation_hub = None
 
-            if self.__client is not None:
-                logger.trace("Client found, closing")
-                await self.__client.aclose()
-                self.__client = None
+                if self.__client is not None:
+                    logger.trace("Client found, closing")
+                    await self.__client.aclose()
+                    self.__client = None
 
-            if self.__pool is not None:
-                logger.trace("Pool found, disconnecting")
-                await self.__pool.disconnect(inuse_connections=True)
-                self.__pool = None
+                if self.__pool is not None:
+                    logger.trace("Pool found, disconnecting")
+                    await self.__pool.disconnect(inuse_connections=True)
+                    self.__pool = None
 
-            self.__guard.forget(id(self))
+            finally:
+                self.__guard.forget(id(self))
+
             logger.trace("Client closed successfully")
 
     # ....................... #
