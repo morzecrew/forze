@@ -33,6 +33,16 @@ from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 # ----------------------- #
 
+
+def _mock_guard(policy: TransportPolicy) -> MagicMock:
+    """A guard double whose policy every target builds its context from."""
+
+    guard = MagicMock(policy=policy)
+    guard.policy_for.return_value = policy
+
+    return guard
+
+
 _ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
 
 
@@ -138,9 +148,8 @@ class TestTheLeg:
 class TestTheSession:
     async def test_it_runs_on_the_policy_s_context(self) -> None:
         policy = TransportPolicy(min_tls=TlsFloor.TLS1_3)
-        session = transport.session(
-            transport.leg(None, api_is_dev=False, target="t", policy=policy), policy
-        )
+        leg = transport.leg(None, api_is_dev=False, target="t", policy=policy)
+        session = transport.session(transport.context(leg, policy))
 
         assert isinstance(session, aiohttp.ClientSession)
         context = session.connector._ssl  # type: ignore[union-attr]
@@ -152,7 +161,8 @@ class TestTheSession:
     def test_without_a_request_the_library_opens_its_own(self) -> None:
         derived = transport.leg(None, api_is_dev=False, target="t", policy=TransportPolicy())
 
-        assert transport.session(derived, TransportPolicy()) is None
+        assert transport.context(derived, TransportPolicy()) is None
+        assert transport.session(None) is None
 
 
 class TestWhereItIsAdmitted:
@@ -183,6 +193,18 @@ class TestWhereItIsAdmitted:
         assert isinstance(session, aiohttp.ClientSession)
         await client.close()
         assert session.closed
+
+    async def test_the_session_runs_on_the_context_the_guard_admitted(
+        self, storage: MagicMock
+    ) -> None:
+        guard = _mock_guard(TransportPolicy(min_tls=TlsFloor.TLS1_3))
+        client = GCSClient()
+        await client.initialize("p", transport_guard=guard)
+        admitted = guard.admit.call_args.kwargs["context"]
+
+        assert isinstance(admitted, ssl.SSLContext)
+        assert storage.call_args.kwargs["session"].connector._ssl is admitted
+        await client.close()
 
     async def test_a_cancelled_storage_close_still_closes_the_session(
         self, storage: MagicMock
@@ -309,7 +331,7 @@ async def test_a_later_guard_probes_only_on_the_open_client_s_anchors(
     storage: MagicMock, ca_file: str | None, probed: bool
 ) -> None:
     # A probe under the later guard trusts its policy's CA file, not the open client's.
-    guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+    guard = _mock_guard(TransportPolicy(ca_file=ca_file))
     client = GCSClient()
     await client.initialize("p")
     await client.initialize("p", transport_guard=guard)
@@ -351,8 +373,9 @@ class TestRealPeers:
         leg = transport.leg(
             api_root, api_is_dev=False, target="forze_gcs:peer", policy=guard.policy
         )
-        guard.admit(leg)
-        session = transport.session(leg, guard.policy)
+        context = transport.context(leg, guard.policy)
+        guard.admit(leg, context=context)
+        session = transport.session(context)
         storage = Storage(
             token=_Token(),  # type: ignore[arg-type]
             session=session,  # type: ignore[arg-type]

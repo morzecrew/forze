@@ -144,3 +144,16 @@ decisions:
   grade: ASSUMED
   text: |-
     **A leg says `accepts_context=False` where a probe's context would not be the client's: verification off, an anchor of the client's own beside the policy's `ca_file`, or an emulator.** Extends row 25. Accepted by the maintainer on 2026-12-10; see EXECUTION-LOG.md D-1508 (Unit 89).
+- id: 36
+  grade: ASSUMED
+  text: |-
+    A strict admission waits on the calling thread, the event loop for an async client, for at most `probe_timeout`, name lookup included; a probe past the bound is left to its daemon thread and its result dropped. Amends rows 21 and 26 for strict legs.
+  paths:
+  - src/forze/application/contracts/transport/evidence.py
+  from: p2#5
+- id: 37
+  grade: ASSUMED
+  text: |-
+    A later phase moves strict admission off the event loop. Each driver that admits a strict leg (httpx, aiohttp, aio-pika, aiokafka, the identity provider client) gains an async admission that runs the probe in a worker thread and awaits it within the same `probe_timeout`, so the loop keeps serving while a probe runs; the synchronous admission stays for synchronous callers. Until that phase ships, row 36's bounded wait on the calling thread holds.
+  paths:
+  - src/forze/application/contracts/transport/evidence.py

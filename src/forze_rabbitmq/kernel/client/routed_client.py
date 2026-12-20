@@ -69,9 +69,11 @@ class RoutedRabbitMQClient(DsnRoutedTenantClientBase[RabbitMQClient], RabbitMQCl
     # ....................... #
 
     def transport_leg(self, creds: str) -> TransportLeg:
-        policy = (self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy
+        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
 
-        return transport.leg(creds, target=self.leg_target, policy=policy)
+        return transport.leg(
+            creds, target=self.leg_target, policy=guard.policy_for(self.leg_target)
+        )
 
     async def initialize_client(self, tenant_id: UUID, creds: str) -> RabbitMQClient:
         client = RabbitMQClient()

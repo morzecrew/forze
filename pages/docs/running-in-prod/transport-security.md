@@ -185,7 +185,8 @@ runs in. Either one refusing halts the run.
 ## Kafka
 
 - **Read from:** `KafkaConfig.security_protocol`. `SSL` and `SASL_SSL` are TLS, `PLAINTEXT` and
-  `SASL_PLAINTEXT` are plaintext. The first bootstrap server names the leg's host.
+  `SASL_PLAINTEXT` are plaintext. The first bootstrap server names the leg's host; under
+  strict key exchange, the first that passes does.
 - **Always a network leg:** the client goes on to every broker the cluster advertises, so a
   loopback bootstrap is not a local leg and a `LocalLeg` does not cover it.
 - **Passes with:** `SSL` or `SASL_SSL`, which always verify the chain and the hostname.
@@ -195,6 +196,16 @@ runs in. Either one refusing halts the run.
 - **Consumers:** each consumer a client creates is judged before it connects, under the client's
   target, by the latest guard the client was given. A consumer the client already holds connects
   nothing new and is not judged again.
+- **Strict key exchange:** the client probes each bootstrap server in the order listed and is
+  admitted on the first that passes, so a server that is down does not refuse the client while
+  a later one passes. Client creation then waits for up to one probe bound per listed server. A
+  client none of whose servers passes is refused, with what each server's handshake showed, by
+  the order listed, in the refusal's `servers` detail: `failed` where the peer refused the
+  permitted groups or presented a certificate that does not verify, `not_verified` where no
+  handshake completed in time. A server that completed no handshake, down or silent, leaves
+  nothing in the target's record, so a client running on a later server reads as that server
+  does. A server that handshook short of the requirement, a certificate that does not verify
+  included, stays in the record, which then fails.
 
 ## S3, SQS and SageMaker
 
@@ -400,8 +411,9 @@ runs in. Either one refusing halts the run.
 
 ## Post-quantum key exchange
 
-Each leg can also report which key-exchange group protected it. This release reports and
-refuses nothing.
+Each leg can also report which key-exchange group protected it. By default this reports and
+refuses nothing; [strict key exchange](#strict-key-exchange) holds a leg to hybrid groups and
+refuses one that does not negotiate them.
 
 - **Two statuses, never combined.** `transport.kex` asks whether the leg's key exchange was a
   permitted hybrid group. `transport.auth` asks whether the peer authenticated with post-quantum
@@ -409,7 +421,8 @@ refuses nothing.
   a classical chain is `kex: pass` and `auth: fail`.
 - **The evidence rule.** Only an enforced, verified handshake can make a leg `pass`: TLS 1.3,
   chain and hostname verified, not resumed, on a context forze held to permitted hybrid groups.
-  A leg's own handshakes are not held to a group list yet, so in this release no leg passes.
+  Outside strict key exchange a leg's own handshakes are not held to a group list, so no leg
+  passes.
 - **What it means.** Hybrid key exchange protects this leg's confidentiality against a recording,
   as long as one of its components holds. It says nothing about who the peer is.
 - **When it is recorded.** With a production posture and a crypto policy
@@ -448,6 +461,91 @@ upstream group list is enforced. The upstream leg stays outside forze's view, so
 
 `forze crypto inventory` exports these records from a ledger it can read, judged under the policy.
 A registry frozen by the command itself has observed nothing.
+
+### Strict key exchange
+
+A leg is strict where the transport guard refuses and the crypto policy enforces a `transport`
+requirement on it: in production, with `TransportPolicy(enforce=True)`, for a target not exempt,
+under a crypto policy in `enforce` mode, such as `PQ_STANDARD`, whose `transport` requirement
+selects the target by its `component_prefix` and scope. Anywhere else the leg is handled as
+above, and nothing changes in its handshake.
+
+```python
+from forze.application.contracts.crypto import PQ_STANDARD
+from forze.application.contracts.transport import TransportPolicy
+from forze.application.execution import CryptoDepsModule, Exempt, ProductionPosture
+
+crypto = CryptoDepsModule(kms=kms, directory=directory, required_crypto=PQ_STANDARD)
+posture = ProductionPosture(
+    settings=settings,
+    transport=TransportPolicy(enforce=True),
+    exempt=(
+        # Read at boot, before any leg connected; each leg is judged when its client is built.
+        Exempt(target="crypto:transport.kex", reason="judged per leg by strict key exchange"),
+    ),
+)
+```
+
+- **The runtime.** Strict key exchange needs Python 3.15 or later linked against OpenSSL 3.5 or
+  later. On any other runtime the runtime refuses to start, with code `core.transport.refused`
+  and the runtime named. Run the crypto policy in `report` mode there.
+- **The context.** A strict leg's client runs on a context forze builds and holds to the
+  requirement's permitted hybrid groups, the ones every requirement selecting the target
+  permits, with TLS 1.3 only and no session ticket asked for. A peer that offers none of those
+  groups fails the handshake: the leg never falls back to a classical one.
+- **The admission.** Before the client's first connection, forze completes one handshake on that
+  same context, writes no application byte, and closes. Client creation waits for it for up to 5
+  seconds, the name lookup included, on the calling thread; a Kafka client, which probes its
+  bootstrap servers in turn, waits up to that per listed server. Only a handshake that is `pass`
+  admits the leg. Anything else, a classical or TLS 1.2 peer, a certificate that does not verify,
+  a timeout, is refused with code `core.transport.refused` and the rule
+  `key exchange requirement unmet`, naming the target and never a host. A certificate that does
+  not verify reads `fail` in the record, as a refused handshake does; a timeout reads `unknown`
+  (`not_verified`). A later client on the
+  same context is admitted on that handshake while its record is fresh. A probe past the bound
+  runs on in the background until its handshake ends, and only one runs to a host and port at a
+  time: a later admission there waits on it within its own bound, and is refused as a timeout is
+  if it is still running.
+- **Renewal.** A deployment's strict leg is probed again, on its own context, once its
+  observation is half the TTL old, so its record does not lapse while the process runs. A
+  frozen serverless host can wake to a lapsed record: the next client it builds on that leg
+  probes again before it connects.
+- **Tenants.** A tenant-routed pool probes each tenant's client on that client's own context when
+  it builds it, whatever the tenant's settings say of the context its driver will take. A client
+  that brings no context forze built is refused and closed before its first call. A client whose
+  start outlasts the evidence TTL is probed again on its context before its first call. A refused
+  tenant is not cached: its next call builds the client, and probes, again.
+- **HTTP services.** An `HttpClient` runs on one context, and one client, per group list and
+  policy: services sharing a list share a client while the policy building its context is the
+  same. Static services whose requirement permits other groups than the client's share a client
+  held to their list, and the requests under their base URLs go through it. While the client is
+  held to a list,
+  static services held to none, whether no requirement selects them or an `Exempt` names them,
+  share one client on the transport policy's own context, so a peer the policy's floor admits
+  is reached. A request under a service's base
+  URL that reaches it on another context, as a redirect another client follows, or a request
+  under two services held to different lists, is judged under each service's target on the
+  context that carries it, and refused where a service does not permit that context's list. A
+  service whose own admission was refused under an admitted base stays judged on its own target.
+  A service's leg reports the facts of the policy that built the context it runs on. A
+  request under several services goes through the first of their clients, then the shared one,
+  whose list every one of them permits, whatever order they were declared in; where none is, it
+  goes through the first one's and is refused.
+  A service declared after the client opened that needs a client no other service holds is
+  refused while the environment's proxy settings differ from those the client opened with, since
+  a client built then would route differently; close and open the client again.
+
+| Leg | Under strict key exchange |
+|-----|---------------------------|
+| `forze_http`, `forze_inference`, `forze_identity` | Held and probed. An identity component reuses one context per target, so a client built per call does not probe again. An injected transport is refused. |
+| RabbitMQ, Kafka, Google Cloud Storage | Held and probed. Refused where the driver builds its own context: a RabbitMQ URL with TLS query options, or a GCS emulator. |
+| Postgres, MongoDB, Redis, the Socket.IO backplane | Refused: their drivers run handshakes on contexts forze does not build. |
+| AWS KMS, S3, SQS, SageMaker, Vault | Refused: aiobotocore and hvac take no context from forze. |
+| Google Cloud and Yandex Cloud KMS | Refused: gRPC runs its own TLS stack. |
+| A proxied leg, a declared local leg | Refused: a probe cannot follow the proxy, nor see past the gateway. |
+
+A refused leg is admitted by an `Exempt` that names its target, with the reason you accept it:
+its record then stays `unknown`, and its key exchange is whatever its driver negotiates.
 
 ## What the guard does not see
 

@@ -40,9 +40,15 @@ from forze.application.contracts.transport import (
 )
 from forze.application.contracts.transport import evidence as evidence_module
 from forze.application.contracts.transport import kex as kex_module
-from forze.application.contracts.transport.evidence import MAX_ORIGINS, probe_handshake
+from forze.application.contracts.transport.evidence import (
+    MAX_ORIGINS,
+    _probe_within,
+    probe_handshake,
+)
 from forze.application.contracts.transport.kex import (
     handshake_observation,
+    held_groups,
+    hold,
     openssl_groups,
     runtime_version,
 )
@@ -181,6 +187,17 @@ class TestTheGroupTable:
             TransportPolicy().client_context(groups=("x25519mlkem768",))
 
         assert caught.value.kind is ExceptionKind.CONFIGURATION
+
+    def test_a_runtime_that_cannot_restrict_groups_holds_no_context(self) -> None:
+        if kex_capable():
+            pytest.skip("this runtime restricts groups")
+
+        context = ssl.create_default_context()
+
+        with pytest.raises(CoreException):
+            hold(context, ("x25519mlkem768",))
+
+        assert held_groups(context) is None
 
     def test_a_runtime_that_reads_the_group_but_cannot_set_it_is_not_capable(
         self, monkeypatch: pytest.MonkeyPatch
@@ -829,9 +846,9 @@ class TestTheProbe:
         release = threading.Event()
         original = evidence_module.probe_handshake
 
-        def held(*args: Any) -> Any:
+        def held(*args: Any, **kwargs: Any) -> Any:
             release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             leg = _leg(host="localhost", port=peer.port)
@@ -852,9 +869,9 @@ class TestTheProbe:
         release = threading.Event()
         original = evidence_module.probe_handshake
 
-        def held(*args: Any) -> Any:
+        def held(*args: Any, **kwargs: Any) -> Any:
             release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             leg = _leg(host="localhost", port=peer.port)
@@ -877,9 +894,9 @@ class TestTheProbe:
         release = threading.Event()
         original = evidence_module.probe_handshake
 
-        def held(*args: Any) -> Any:
+        def held(*args: Any, **kwargs: Any) -> Any:
             release.wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             leg = _leg(host="localhost", port=peer.port)
@@ -901,19 +918,32 @@ class TestTheProbe:
         # Renewal wakes as that record lapses, a TTL on, and does not spin.
         assert lapse is not None and lapse > TTL / 2
 
+    def test_a_source_admitted_again_is_not_probed_again(self, pki: Pki) -> None:
+        evidence, _ = _evidence()
+
+        with TlsPeer(mode="good", pki=pki) as peer:
+            leg = _leg(host="localhost", port=peer.port)
+
+            for _ in range(2):
+                evidence.admitted(leg, _probe_policy(pki))
+
+            wait_for_probes(evidence)
+
+        assert peer.accepts == 1
+
     def test_a_leg_still_being_probed_is_not_probed_again(self, pki: Pki) -> None:
         evidence, _ = _evidence()
         release = threading.Event()
         calls: list[object] = []
         original = evidence_module.probe_handshake
 
-        def counted(*args: Any) -> Any:
+        def counted(*args: Any, **kwargs: Any) -> Any:
             calls.append(args)
 
             if len(calls) > 1:
                 release.wait(5)
 
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             leg = _leg(host="localhost", port=peer.port)
@@ -936,9 +966,9 @@ class TestTheProbe:
         gates: dict[str, threading.Event] = {}
         original = evidence_module.probe_handshake
 
-        def gated(*args: Any) -> Any:
+        def gated(*args: Any, **kwargs: Any) -> Any:
             gates[threading.current_thread().name].wait(5)
-            return original(*args)
+            return original(*args, **kwargs)
 
         with TlsPeer(mode="good", pki=pki) as peer:
             legs = [_leg(host="localhost", port=peer.port) for _ in range(2)]
@@ -1077,3 +1107,95 @@ class TestTheProbeBound:
         seen = probe_handshake("127.0.0.1", port, ssl.create_default_context(), 1)
 
         assert seen.verification == "not_run"
+
+    def test_an_admission_waits_for_its_probe_no_longer_than_the_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lookup = socket.getaddrinfo
+
+        def slow(*args: Any, **kwargs: Any) -> Any:
+            time.sleep(3)
+            return lookup(*args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", slow)
+        started = time.monotonic()
+
+        seen = _probe_within("localhost", 1, ssl.create_default_context(), 0.3, enforced=True)
+
+        # The name lookup is held to the timeout too: the probe is left to its daemon thread.
+        assert time.monotonic() - started < 2
+        assert (seen.verification, seen.limitations) == ("not_run", {"not_verified"})
+
+    def test_an_admission_whose_probe_cannot_start_settles_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refused(self: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(threading.Thread, "start", refused)
+
+        seen = _probe_within("localhost", 1, ssl.create_default_context(), 1, enforced=True)
+
+        assert (seen.verification, seen.limitations) == ("not_run", {"not_verified"})
+
+    def test_an_in_flight_probe_that_ends_at_the_deadline_starts_no_new_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        host = f"deadline-{uuid4().hex}.invalid"
+        first_started = threading.Event()
+        second_started = threading.Event()
+        release_first = threading.Event()
+        release_second = threading.Event()
+        calls: list[int] = []
+
+        def probing(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+
+            if len(calls) == 1:
+                first_started.set()
+                release_first.wait(5)
+
+            else:
+                second_started.set()
+                release_second.wait(5)
+
+            return evidence_module._unsettled()
+
+        monkeypatch.setattr(evidence_module, "probe_handshake", probing)
+        context = ssl.create_default_context()
+
+        try:
+            # A first admission leaves its probe in flight past its own bound.
+            seen = _probe_within(host, 1, context, 0.05, enforced=True)
+            assert seen.verification == "not_run"
+            assert first_started.wait(1)
+
+            clock = [0.0]
+            monkeypatch.setattr(evidence_module, "monotonic", lambda: clock[0])
+
+            # Waiting on the probe consumes the caller's whole bound, and the probe finishes
+            # at that instant: no time is left to start another.
+            def end_first_at_deadline() -> None:
+                clock[0] = 5.0
+                release_first.set()
+
+            timer = threading.Timer(0.02, end_first_at_deadline)
+            timer.start()
+
+            try:
+                seen = _probe_within(host, 1, context, 5.0, enforced=True)
+
+            finally:
+                timer.cancel()
+
+            assert seen.verification == "not_run"
+            assert not second_started.wait(0.2)
+
+        finally:
+            release_first.set()
+            release_second.set()
+            limit = time.monotonic() + 2
+            origin = (host, 1)
+
+            while origin in evidence_module._IN_FLIGHT and time.monotonic() < limit:
+                time.sleep(0.01)

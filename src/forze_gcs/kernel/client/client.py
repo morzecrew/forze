@@ -7,6 +7,7 @@ require_gcs()
 
 import json
 import os
+import ssl
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -205,6 +206,8 @@ class GCSClient(GCSClientPort):
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
     __ca_file: str | None = attrs.field(default=None, init=False)
     """The policy CA file the open session's context was built with, if any."""
+    __context: ssl.SSLContext | None = attrs.field(default=None, init=False)
+    """The context the open session's handshakes run on, where forze built it."""
     __project_id: str | None = attrs.field(default=None, init=False)
     __config: GCSConfig | None = attrs.field(default=None, init=False)
     __credential_path: OwnedTempPath = attrs.field(
@@ -270,11 +273,13 @@ class GCSClient(GCSClientPort):
             api_root, api_is_dev = emulator_root(allow_insecure=self.allow_insecure_emulator)
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
+            policy = guard.policy_for(transport_target)
             leg = transport.leg(
-                api_root, api_is_dev=api_is_dev, target=transport_target, policy=guard.policy
+                api_root, api_is_dev=api_is_dev, target=transport_target, policy=policy
             )
-            guard.admit(leg)
-            self.__leg, self.__ca_file = leg, guard.policy.ca_file
+            context = transport.context(leg, policy)
+            guard.admit(leg, context=context)
+            self.__leg, self.__ca_file, self.__context = leg, guard.policy.ca_file, context
             opened = True
 
             key_file = service_file
@@ -282,7 +287,7 @@ class GCSClient(GCSClientPort):
             if key_file is None and config is not None:
                 key_file = config.service_file
 
-            self.__session = transport.session(leg, guard.policy)
+            self.__session = transport.session(context)
 
             try:
                 # `api_is_dev` is always explicit: left out, the library treats any api_root
@@ -322,7 +327,8 @@ class GCSClient(GCSClientPort):
                     self.__leg,
                     target=transport_target,
                     accepts_context=self.__leg.accepts_context and anchored,
-                )
+                ),
+                context=self.__context,
             )
 
     # ....................... #
