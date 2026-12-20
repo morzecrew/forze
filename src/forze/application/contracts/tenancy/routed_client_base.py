@@ -302,6 +302,7 @@ class RoutedTenantClientBase(Generic[C]):
             guard.forget(source)
 
             try:
+                self._refuse_changed_ca_file(guard, in_force, now_target)
                 self._re_admit_legs(
                     saved,
                     in_force,
@@ -410,6 +411,27 @@ class RoutedTenantClientBase(Generic[C]):
             raise
 
         return client, guard, target, (None if legs is None else admitted)
+
+    def _refuse_changed_ca_file(
+        self,
+        previous: TransportGuard,
+        successor: TransportGuard,
+        target: str,
+    ) -> None:
+        """Refuse re-admission when *successor* asks for a different CA file than the one
+        the already-built client was built under, so a replacement CA never silently leaves
+        that client on the old anchors."""
+
+        if previous.policy.ca_file == successor.policy.ca_file:
+            return
+
+        raise exc.configuration(
+            f"Transport to {target!r} refused: replacement policy changes ca_file, so a "
+            "client built under the previous policy cannot be re-admitted under it. The "
+            "next access builds and admits a new client under the replacement policy.",
+            code=TRANSPORT_REFUSED,
+            details={"target": target, "rules": ["CA file changed"]},
+        )
 
     def _recorded_contexts(
         self,
