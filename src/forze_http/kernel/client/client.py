@@ -303,23 +303,46 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
             return False
 
     except ValueError:
-        return False
+        # Fail closed: an unparseable target may still reach the refused service.
+        return True
 
-    prefix = [_refusal_segment(part) for part in base.path.rstrip("/").split("/")]
-    path = [_refusal_segment(part) for part in target.path.split("/")[: len(prefix)]]
+    # Admission fails closed on userinfo; a refused service is never reached around it.
+    if target.username is not None or target.password is not None:
+        return True
 
-    return path == prefix
+    prefix = _refusal_segments(base.path)
+
+    return _refusal_segments(target.path)[: len(prefix)] == prefix
 
 
-def _refusal_segment(segment: str) -> str:
-    """The segment, percent-decoded to a fixed point, before its first ``;`` path parameter."""
+def _refusal_segments(path: str) -> list[str]:
+    """Path segments resolved the way a lenient peer could read them: percent-decoded to a
+    fixed point, split on encoded slashes and backslashes, stripped of ``;`` parameters, with
+    dot segments resolved, and empty segments dropped."""
 
-    decoded = segment
+    segments: list[str] = []
 
-    while (next_decoded := unquote(decoded)) != decoded:
-        decoded = next_decoded
+    for part in path.split("/"):
+        decoded = part
 
-    return decoded.split(";", 1)[0]
+        while (next_decoded := unquote(decoded)) != decoded:
+            decoded = next_decoded
+
+        for piece in decoded.replace("\\", "/").split("/"):
+            cleaned = piece.split(";", 1)[0]
+
+            if cleaned in ("", "."):
+                continue
+
+            if cleaned == "..":
+                if segments:
+                    segments.pop()
+
+                continue
+
+            segments.append(cleaned)
+
+    return segments
 
 
 # ....................... #
