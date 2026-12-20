@@ -39,6 +39,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.crypto.floor import KeyringSealedStore, SecurityFloorUpdate
 from forze.application.contracts.deps import Deps, routed_constant
+from forze.application.contracts.deps.proxy import PortProxy
 from forze.application.contracts.document import (
     DocumentCommandDepKey,
     DocumentQueryDepKey,
@@ -901,6 +902,97 @@ class TestInitAndRaise:
         finally:
             await floor_client.close()
             await audit_client.close()
+
+    async def test_a_proxy_wrapped_enlisted_manager_proceeds_nested(
+        self, tmp_path: Path
+    ) -> None:
+        client = SqliteClient(directory=tmp_path)
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        documents = ConfigurableSqliteDocument(client=client, store="state")
+        tx_factory = ConfigurableSqliteTx(client=client, store="state")
+
+        def wrapped_manager(ctx: ExecutionContext) -> Any:
+            return PortProxy(inner=tx_factory(ctx))
+
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            routed_constant(
+                frozenset({"security_floor", "audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, documents),
+                    (DocumentCommandDepKey, documents),
+                ],
+            ),
+            routed_constant(
+                frozenset({"main"}),
+                bindings=[(TransactionManagerDepKey, wrapped_manager)],
+            ),
+            AuditDepsModule(tx_route="main")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                async with ctx.tx_ctx.scope("main"):
+                    try:
+                        await raise_security_floor(ctx, floor, to=3, reason="raise")
+                    except BaseException as error:
+                        caught = error
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert caught is None, (
+                f"a proxy-wrapped enlisted manager must proceed; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, audit rows={len(rows)}"
+            )
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ]
+
+        finally:
+            await client.close()
+
+    async def test_a_read_only_operation_refuses_a_nested_floor_update(
+        self, tmp_path: Path
+    ) -> None:
+        store = sqlite_store(
+            tmp_path,
+            documents=["security_floor", "audit_events"],
+            extra=AuditDepsModule(tx_route=TX)(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                with store.ctx.inv_ctx.bind_read_only():
+                    async with store.ctx.tx_ctx.scope(TX):
+                        try:
+                            await raise_security_floor(store.ctx, floor, to=3, reason="raise")
+                        except BaseException as error:
+                            caught = error
+
+                record = await read_floor_record(store.ctx, "security_epoch")
+                rows = list((await store.ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert isinstance(caught, CoreException), (
+                f"a read-only operation must refuse the floor write; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, audit rows={len(rows)}"
+            )
+            assert "read-only" in caught.summary
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await store.close()
 
 
 class TestAcrossCompositions:

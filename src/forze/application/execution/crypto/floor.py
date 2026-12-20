@@ -446,16 +446,19 @@ async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
 
     manager = ctx.transaction(route)
 
-    if ctx.tx_ctx.depth() > 0 and not (
-        isinstance(manager, TransactionallyEnlistable) and manager.is_transactionally_enlisted()
-    ):
-        raise exc.configuration(
-            f"Audit route {str(route)!r} is not enlisted in the active transaction: its "
-            "rows would commit on another connection than the transaction, so they could "
-            "outlive a rollback of the floor write. Wire the audit route to the active "
-            "transaction's client/route.",
-            code="core.tx.not_enlisted",
-        )
+    if ctx.tx_ctx.depth() > 0:
+        backend = backend_of(manager)
+
+        if not (
+            isinstance(backend, TransactionallyEnlistable) and backend.is_transactionally_enlisted()
+        ):
+            raise exc.configuration(
+                f"Audit route {str(route)!r} is not enlisted in the active transaction: its "
+                "rows would commit on another connection than the transaction, so they could "
+                "outlive a rollback of the floor write. Wire the audit route to the active "
+                "transaction's client/route.",
+                code="core.tx.not_enlisted",
+            )
 
     route_client = _client_of(manager)
     audit_port = ctx.deps.resolve_simple(ctx, AuditDepKey)
