@@ -7,7 +7,8 @@ Nothing here raises a floor on its own. :func:`init_security_floor`,
 """
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, cast, final
 
@@ -20,6 +21,7 @@ from forze.application.contracts.audit import (
     AuditObjectRef,
     AuditOutcome,
     AuditScalar,
+    TxScopedAuditPort,
 )
 from forze.application.contracts.crypto.floor import (
     SECURITY_EPOCH,
@@ -38,12 +40,12 @@ from forze.application.contracts.crypto.floor import (
     suite_mapping,
     suite_pairs,
 )
-from forze.application.contracts.deps import implements
+from forze.application.contracts.deps import backend_of, implements
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.tenancy import require_tenant_global
 from forze.base.exceptions import CoreException, ExceptionKind, exc
-from forze.base.primitives import utcnow
+from forze.base.primitives import StrKey, utcnow
 
 from ..background import BackgroundLoopControl
 from ..context import InvocationSurface
@@ -218,17 +220,18 @@ async def raise_security_floor(
         "epoch": epoch,
         "withdraw": ",".join(f"{op}:{suite}" for op, suite in sorted(pairs)),
     }
-    await _audit(ctx, "crypto.security_floor.raise", metadata, required=False)
+    async with _audit_scope(ctx):
+        await _audit(ctx, "crypto.security_floor.raise", metadata, required=False)
 
-    return await _write(
-        ctx,
-        SECURITY_EPOCH,
-        record,
-        epoch=epoch,
-        reason=reason,
-        withdrawn=withdrawn | pairs,
-        grants=_unexpired(record),
-    )
+        return await _write(
+            ctx,
+            SECURITY_EPOCH,
+            record,
+            epoch=epoch,
+            reason=reason,
+            withdrawn=withdrawn | pairs,
+            grants=_unexpired(record),
+        )
 
 
 async def grant_recovery(
@@ -308,23 +311,24 @@ async def grant_recovery(
         "expires_at": grant.expires_at.isoformat(),
     }
 
-    try:
-        await _audit(ctx, "crypto.security_floor.grant", metadata, required=True)
+    async with _audit_scope(ctx):
+        try:
+            await _audit(ctx, "crypto.security_floor.grant", metadata, required=True)
 
-    except Exception as error:  # whatever the sink raised, the grant is not written
-        raise _grant_refused("The grant's audit entry was not written") from error
+        except Exception as error:  # whatever the sink raised, the grant is not written
+            raise _grant_refused("The grant's audit entry was not written") from error
 
-    return await _write(
-        ctx,
-        SECURITY_EPOCH,
-        record,
-        epoch=epoch,
-        reason=record.reason,
-        raised_at=record.raised_at,
-        raised_by=record.raised_by,
-        withdrawn=withdrawn,
-        grants=(*_unexpired(record), grant),
-    )
+        return await _write(
+            ctx,
+            SECURITY_EPOCH,
+            record,
+            epoch=epoch,
+            reason=record.reason,
+            raised_at=record.raised_at,
+            raised_by=record.raised_by,
+            withdrawn=withdrawn,
+            grants=(*_unexpired(record), grant),
+        )
 
 
 # ....................... #
@@ -426,6 +430,32 @@ async def _audit(
     )
 
     await ctx.deps.resolve_simple(ctx, AuditDepKey).record(entry)
+
+
+@asynccontextmanager
+async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
+    """Open the audit port's transaction route when it names one, so the audit row and the floor
+    write commit or roll back together."""
+    route = _audit_tx_route(ctx)
+
+    if route is None:
+        yield
+        return
+
+    async with ctx.tx_ctx.scope(route):
+        yield
+
+
+def _audit_tx_route(ctx: "ExecutionContext") -> StrKey | None:
+    if not ctx.deps.exists(AuditDepKey) or ctx.tx_ctx.depth() > 0:
+        return None
+
+    port = ctx.deps.resolve_simple(ctx, AuditDepKey)
+
+    if not implements(port, TxScopedAuditPort):
+        return None
+
+    return cast(TxScopedAuditPort, backend_of(port)).tx_route
 
 
 async def _write(

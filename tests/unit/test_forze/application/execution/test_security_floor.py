@@ -18,7 +18,7 @@ from uuid import UUID
 import pytest
 from pydantic import BaseModel
 
-from forze.application.contracts.audit import AuditDepKey, AuditEntry
+from forze.application.contracts.audit import AuditDepKey, AuditEntry, AuditOutcome
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.crypto import (
     DEFAULT_MAX_GRANT,
@@ -37,8 +37,7 @@ from forze.application.contracts.crypto import (
     security_floor_contributions,
     security_floor_spec,
 )
-from forze.application.contracts.crypto.floor import KeyringSealedStore
-from forze.application.contracts.crypto.floor import SecurityFloorUpdate
+from forze.application.contracts.crypto.floor import KeyringSealedStore, SecurityFloorUpdate
 from forze.application.contracts.deps import Deps
 from forze.application.contracts.execution import LifecycleStep
 from forze.application.execution import (
@@ -69,10 +68,11 @@ from forze.base.crypto import parse_frame, unpack_envelope
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
 from forze.testing.context import context_from_deps
+from forze_kits.integrations.audit import AuditDepsModule, audit_record_spec
 from forze_mock import MockDepsModule, MockKeyManagement, MockRouteConfig, MockState
 from tests.support.security_floor import advance_floor_clock, epoch_grant, floor_record
 from tests.support.security_floor_conformance import SECURITY_FLOOR_BATTERY, Check, audit_deps
-from tests.support.sqlite_store import sqlite_store
+from tests.support.sqlite_store import TX, sqlite_store
 
 # ----------------------- #
 
@@ -405,6 +405,44 @@ class TestInitAndRaise:
         assert len(lost) == 1 and lost[0].code == "revision_mismatch"
         assert held is not None and held.epoch in (4, 5)
 
+    async def test_a_lost_revision_race_leaves_no_allowed_audit_row(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = sqlite_store(
+            tmp_path,
+            documents=["security_floor", "audit_events"],
+            extra=AuditDepsModule(tx_route=TX)(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+                stale = await read_floor_record(store.ctx, "security_epoch")
+                assert stale is not None
+                await raise_security_floor(store.ctx, floor, to=3, reason="winner")
+
+                async def _stale(ctx: ExecutionContext) -> Any:
+                    return stale
+
+                monkeypatch.setattr(floor_exec, "_require_record", _stale)
+
+                with pytest.raises(CoreException) as caught:
+                    await raise_security_floor(store.ctx, floor, to=4, reason="loser")
+
+                monkeypatch.undo()
+
+                assert _code(caught) == "revision_mismatch"
+                rows = list((await store.ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+        finally:
+            await store.close()
+
+        assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+            ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+        ]
+
+
 class TestAcrossCompositions:
     async def test_a_shorter_ceiling_raise_keeps_a_longer_ceiling_grant_across_cold_start(
         self, state: MockState
@@ -412,9 +450,10 @@ class TestAcrossCompositions:
         await _at(state, 3)
         long_ceiling = timedelta(hours=48)
 
-        async with _run(
-            _runtime(state, epoch=3, max_grant=long_ceiling, audit=_Audit())
-        ) as (ctx, floor):
+        async with _run(_runtime(state, epoch=3, max_grant=long_ceiling, audit=_Audit())) as (
+            ctx,
+            floor,
+        ):
             with _operator(ctx):
                 await grant_recovery(
                     ctx,
@@ -437,9 +476,10 @@ class TestAcrossCompositions:
                 ),
             )
 
-        async with _run(
-            _runtime(state, epoch=4, max_grant=timedelta(hours=1), audit=_Audit())
-        ) as (ctx, floor):
+        async with _run(_runtime(state, epoch=4, max_grant=timedelta(hours=1), audit=_Audit())) as (
+            ctx,
+            floor,
+        ):
             with _operator(ctx):
                 written = await raise_security_floor(ctx, floor, to=4, reason="raise")
 
@@ -455,9 +495,10 @@ class TestAcrossCompositions:
         await _at(state, 3)
         long_ceiling = timedelta(hours=48)
 
-        async with _run(
-            _runtime(state, epoch=3, max_grant=long_ceiling, audit=_Audit())
-        ) as (ctx, floor):
+        async with _run(_runtime(state, epoch=3, max_grant=long_ceiling, audit=_Audit())) as (
+            ctx,
+            floor,
+        ):
             with _operator(ctx):
                 await grant_recovery(
                     ctx,
@@ -489,6 +530,7 @@ class TestAcrossCompositions:
 
             assert not floor.below
             floor.admit("issue", _GCM)
+
 
 async def _seed_grant(ctx: ExecutionContext, grant: RecoveryGrant) -> None:
     record = await read_floor_record(ctx, "security_epoch")
