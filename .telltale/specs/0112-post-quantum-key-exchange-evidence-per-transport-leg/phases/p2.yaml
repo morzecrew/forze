@@ -599,3 +599,29 @@ entries:
   evidence: |-
     tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:1202
   action: decided
+- n: 40
+  decision: 22
+  grade: ASSUMED
+  kind: resolved
+  at: "2026-12-20T02:25:53Z"
+  attempt: 1
+  claim: |-
+    Row 22 held: facts for a request on the shared context come from the policy that built that context when the client opened, not from a later adopted guard's policy for the adopted target.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:1229
+  action: decided
+- n: 41
+  decision: 22
+  grade: ASSUMED
+  kind: resolved
+  at: "2026-12-20T02:25:53Z"
+  attempt: 1
+  claim: |-
+    Row 22 held: a failed re-admission drops the service's previous admission entry, so a subsequent request is judged again and refused rather than bypassing its guard.
+  evidence: |-
+    tests/unit/test_forze/application/contracts/transport/test_transport_kex_strict.py:1267
+  action: decided
+- n: 42
+  at: "2026-12-20T02:25:53Z"
+  note: |-
+    Round 5, CodeRabbit inline fixes: F8 stored the policy that built the shared context (__verify_policy) and used it for shared-context leg facts and shared group baseline, so adopting an open client under another target can no longer let the opening guard's strict policy for that target hide a TLS 1.2 shared context; F9 removed prior (url,target) admission entries before re-admission in __admit and admit_service's new-guard branch, recording again only on success. Architecture findings adjudicated read-only: Arch4 valid (RoutedTenantClientBase._create_client at routed_client_base.py:283-350 captures transport_guard, awaits initialize_client, confirms against it and returns while adopt_transport at 171-190 evicts cached entries only; SimpleLruRegistry.get_or_create at lru_registry.py:280-328 publishes the resumed value under the same fingerprint; minimal fix ~20-40 lines in routed_client_base.py plus registry/fence check and test, rows 11/16); Arch5 valid (client.py:458 snapshots only env_proxied_schemes, late-lane check at 824-827 compares schemes, new httpx client at 655 reads current proxy endpoints; p2#22 intended the open-time proxy environment; minimal fix ~10-20 lines in client.py to snapshot/compare proxy environment values plus test, p2#22).
