@@ -227,7 +227,7 @@ async def raise_security_floor(
         epoch=epoch,
         reason=reason,
         withdrawn=withdrawn | pairs,
-        grants=_live(record, state),
+        grants=_unexpired(record),
     )
 
 
@@ -323,7 +323,7 @@ async def grant_recovery(
         raised_at=record.raised_at,
         raised_by=record.raised_by,
         withdrawn=withdrawn,
-        grants=(*_live(record, state), grant),
+        grants=(*_unexpired(record), grant),
     )
 
 
@@ -359,10 +359,14 @@ async def _held(
     return max(state.epoch, record.epoch), stored | carried
 
 
-def _live(record: SecurityFloorRecord, state: SecurityFloorState) -> tuple[RecoveryGrant, ...]:
+def _unexpired(record: SecurityFloorRecord) -> tuple[RecoveryGrant, ...]:
+    """The stored grants not expired at write time: a writer prunes only those, keeping every
+    other grant (an over-span or future-``granted_at`` one included), since each reader filters
+    by its own ``max_grant`` ceiling."""
+
     now = utcnow()
 
-    return tuple(g for g in record.grants if g.live(now, state.max_grant))
+    return tuple(g for g in record.grants if g.expires_at > now)
 
 
 async def _store_needs(ctx: "ExecutionContext") -> frozenset[tuple[str, str]]:

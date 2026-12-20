@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from forze.application.contracts.audit import AuditDepKey, AuditEntry
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.crypto import (
+    DEFAULT_MAX_GRANT,
     AesGcmAead,
     ChaCha20Poly1305Aead,
     CryptoPolicy,
@@ -37,6 +38,7 @@ from forze.application.contracts.crypto import (
     security_floor_spec,
 )
 from forze.application.contracts.crypto.floor import KeyringSealedStore
+from forze.application.contracts.crypto.floor import SecurityFloorUpdate
 from forze.application.contracts.deps import Deps
 from forze.application.contracts.execution import LifecycleStep
 from forze.application.execution import (
@@ -107,6 +109,7 @@ def _runtime(
     *,
     epoch: int = 3,
     declared: int = 0,
+    max_grant: timedelta = DEFAULT_MAX_GRANT,
     specs: bool = True,
     refresh: timedelta | None = None,
     audit: _Audit | None = None,
@@ -126,6 +129,7 @@ def _runtime(
                 security_floor=declared,
                 floor_record=True,
                 floor_refresh=refresh,
+                max_grant=max_grant,
                 deterministic_root=b"r" * 32 if deterministic else None,
             ),
         ),
@@ -400,6 +404,101 @@ class TestInitAndRaise:
         lost = [r for r in results if isinstance(r, CoreException)]
         assert len(lost) == 1 and lost[0].code == "revision_mismatch"
         assert held is not None and held.epoch in (4, 5)
+
+class TestAcrossCompositions:
+    async def test_a_shorter_ceiling_raise_keeps_a_longer_ceiling_grant_across_cold_start(
+        self, state: MockState
+    ) -> None:
+        await _at(state, 3)
+        long_ceiling = timedelta(hours=48)
+
+        async with _run(
+            _runtime(state, epoch=3, max_grant=long_ceiling, audit=_Audit())
+        ) as (ctx, floor):
+            with _operator(ctx):
+                await grant_recovery(
+                    ctx,
+                    floor,
+                    admit_epoch=1,
+                    expires=timedelta(hours=24),
+                    verified=True,
+                    reason="restore",
+                )
+
+            now = utcnow()
+            await _seed_grant(
+                ctx,
+                RecoveryGrant(
+                    admit_epoch=2,
+                    expires_at=now + timedelta(hours=2),
+                    granted_at=now + timedelta(minutes=5),
+                    granted_by=_OPERATOR,
+                    reason="scheduled",
+                ),
+            )
+
+        async with _run(
+            _runtime(state, epoch=4, max_grant=timedelta(hours=1), audit=_Audit())
+        ) as (ctx, floor):
+            with _operator(ctx):
+                written = await raise_security_floor(ctx, floor, to=4, reason="raise")
+
+        assert sorted(g.reason for g in written.grants) == ["restore", "scheduled"]
+
+        async with _run(_runtime(state, epoch=1, max_grant=long_ceiling)) as (ctx, floor):
+            assert not floor.below
+            floor.admit("issue", _GCM)
+
+    async def test_a_shorter_ceiling_grant_keeps_a_longer_ceiling_grant_across_refresh(
+        self, state: MockState
+    ) -> None:
+        await _at(state, 3)
+        long_ceiling = timedelta(hours=48)
+
+        async with _run(
+            _runtime(state, epoch=3, max_grant=long_ceiling, audit=_Audit())
+        ) as (ctx, floor):
+            with _operator(ctx):
+                await grant_recovery(
+                    ctx,
+                    floor,
+                    admit_epoch=1,
+                    expires=timedelta(hours=24),
+                    verified=True,
+                    reason="restore",
+                )
+
+        async with _run(_runtime(state, epoch=1, max_grant=long_ceiling)) as (ctx, floor):
+            assert not floor.below
+
+            async with _run(
+                _runtime(state, epoch=3, max_grant=timedelta(hours=1), audit=_Audit())
+            ) as (short_ctx, short_floor):
+                with _operator(short_ctx):
+                    written = await grant_recovery(
+                        short_ctx,
+                        short_floor,
+                        admit_epoch=2,
+                        expires=timedelta(minutes=30),
+                        verified=True,
+                        reason="short",
+                    )
+
+            assert sorted(g.reason for g in written.grants) == ["restore", "short"]
+            floor.observe(await read_floor_record(ctx, "security_epoch"), now=utcnow())
+
+            assert not floor.below
+            floor.admit("issue", _GCM)
+
+async def _seed_grant(ctx: ExecutionContext, grant: RecoveryGrant) -> None:
+    record = await read_floor_record(ctx, "security_epoch")
+    assert record is not None
+    await ctx.doc.command(security_floor_spec()).update(
+        record.id,
+        record.rev,
+        SecurityFloorUpdate(grants=[*record.grants, grant]),
+        merge=False,
+    )
 
 
 class TestAStoreSealedByTheKeyring:
