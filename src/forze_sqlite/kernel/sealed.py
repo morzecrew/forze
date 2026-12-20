@@ -351,6 +351,13 @@ class SealedFile:
 
     # ....................... #
 
+    async def sealed_key(self) -> bytes | None:
+        """The token key as the file stores it, sealed; ``None`` in a file that holds none."""
+
+        return await self.fetch(self._read_format)
+
+    # ....................... #
+
     def _forget(self) -> None:
         self._key = None
         self._epoch += 1

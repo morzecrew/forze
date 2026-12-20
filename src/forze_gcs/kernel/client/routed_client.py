@@ -73,11 +73,13 @@ class RoutedGCSClient(RoutedObjectStorageClientBase[GCSClient], GCSClientPort):
             allow_insecure=self.allow_insecure_emulator, warn=False
         )
 
+        guard = self.transport_guard or DEFAULT_TRANSPORT_GUARD
+
         return transport.leg(
             api_root,
             api_is_dev=api_is_dev,
             target=self.leg_target,
-            policy=(self.transport_guard or DEFAULT_TRANSPORT_GUARD).policy,
+            policy=guard.policy_for(self.leg_target),
         )
 
     async def initialize_client(

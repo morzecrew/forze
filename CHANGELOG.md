@@ -79,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`TransportPolicy.client_context(groups=...)` holds a context to hybrid groups** from a closed table (`HYBRID_GROUPS`), with a TLS 1.3 floor; it raises `configuration` on a runtime that cannot (`kex_capable()`). `InMemoryCryptoEvidenceLedger.crypto_evidence()` returns its live records, which the inventory exports.
 
+- **Strict key exchange: a leg is admitted only on a passing handshake held to hybrid groups.** Where the guard refuses and an enforcing crypto policy's `transport` requirement selects a target, its client runs on a context held to those groups, TLS 1.3, probed first; else `KEX_UNMET`. Needs Python 3.15, OpenSSL 3.5.
+
 - **`forze crypto inventory --deps MODULE:ATTR [--specs ...] [--retention FILE] --json` prints a composition's crypto:** each reporting component and sealed surface with its purpose, suite, evidence level and policy findings. It reads the frozen registry only, and never prints a secret or key id.
 
 - **`CRYPTO_METRIC_LABELS` closes the label keys a crypto metric may carry:** `purpose`, `suite`, `provider_namespace`, `operation`, `outcome` and `plane`, each emitted as `forze.crypto.<key>`. The keyring counters keep `forze.keyring` and `forze.crypto.path`.
@@ -88,6 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`verify_documents` and `verify_objects` check that a surface is entirely under the named suites and key.** The `VerifyReport` fails on an item that does not open, a plaintext value, an envelope under another suite or key, or an item never read, and lists each item that does not open or holds plaintext by id and code. `observe_envelopes()` counts what reads open in an `EnvelopeCensus`.
 
 - **`CryptoDepsModule(security_floor=N)` refuses a rollback to an older crypto policy.** Building the module raises `configuration` (`core.crypto.policy_below_floor`) when `required_crypto`'s `epoch` is below the floor, no policy counting as `0`, in every environment; no `Exempt` lifts it. Set the floor from configuration a rollback does not revert. The default `0` refuses nothing.
+
+- **A persisted security floor a rollback cannot lower.** `CryptoDepsModule(floor_record=True)` refuses a policy below the `security_epoch` record at startup; catalogue `security_floor_contributions()` and create its table with `forze schema sql --specs`. `SecurityFloorDepKey` is a readiness probe.
+
+- **`forze crypto epoch show|init|raise|grant`.** Raise the floor, withdraw `OPERATION:SUITE` pairs (the keyring and deterministic cipher then fail closed with `core.crypto.policy_denied`), and write audited recovery grants that expire within `max_grant` (72 h).
+
+- **`CryptoDepsModule(floor_refresh=...)` re-reads the floor.** A raise or withdrawal revokes the keyring and closes WebSocket connections with `1012`; the Socket.IO expiry sweep disconnects them. `raise_named_floor` and `read_named_floor` keep `keyset:` and `migration:` records.
 
 - **`MlDsaSigner` signs machine clients' access tokens with ML-DSA** (implements FIPS 204) in RFC 9964's JOSE form, from an `MlDsaSigningKey` and a required `kid`. `jwks_document` publishes its `AKP` key beside classical ones, lists a key given twice once, and refuses two different keys under one `kid` (**behaviour change**). Browsers keep classical tokens: the cookie carrier refuses ML-DSA.
 
@@ -157,6 +165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Both `LifecycleContributor` methods take a third parameter, `framework`:** the framework specs the deps registry collected. **Breaking:** add it to every implementer.
 
 - **`PostgresDepsModule` passed as the `Deps` it builds runs the same startup checks as the module:** the framework-table check, the unchecked-route findings and the `postgres_schema_spec_uncatalogued` refusal. **Breaking:** under a production posture such a boot refuses each document route no step validates.
+
+- **An enforcing transport policy beside an enforcing `transport` crypto requirement now runs strict key exchange in production.** **Breaking:** such a runtime refuses to start without Python 3.15 and OpenSSL 3.5, and refuses unheld legs; run the crypto policy as `.reporting()` to keep report mode.
 
 - **A crypto policy's `suites` must permit the access token's.** Otherwise the freeze refuses with `core.crypto.policy_denied`, in either mode; see `CryptoSuiteUser`. **Breaking** for `suites` lacking `jws/hs256`, the default, under `issue` and `verify`, and for a custom signer on an uncatalogued algorithm.
 
@@ -234,9 +244,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A CLI command whose app target fails or exits while it is imported, built or frozen prints the error's type, never its message or exit status:** `forze schema`, `forze crypto`, `forze ops` and `forze dst` exit `78`, `forze mock serve` `1` and `forze load run` `2`; `forze dst replay` skips that target's seeds.
 
-- **A routed tenant client is cached only once the transport guard and target in force admit it,** however long its build takes. A client they refuse is closed, and the access raises `core.transport.refused`.
+- **A routed tenant client is cached only once the transport guard and target in force admit it,** however long its build takes. A client built while the guard or target changes is judged on the transport facts it actually opened, not on a fresh description under the new policy; one below the new floor is closed, and the access raises `core.transport.refused`.
 
-- **An `HttpClient` request under a service whose leg was not admitted is judged under that service's target,** even when an admitted base URL holds it too. An enforcing floor refuses it with `core.transport.refused` before it connects.
+- **An `HttpClient` request under a service whose leg was not admitted is judged under that service's target,** even when an admitted base URL holds it too. An enforcing floor refuses it with `core.transport.refused` before it connects. A guard adoption refused inside the client leaves no service admitted under the weaker guard that stayed in force.
 
 ## [0.28.0] - 2026-12-05
 

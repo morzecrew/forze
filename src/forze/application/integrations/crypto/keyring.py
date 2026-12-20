@@ -51,11 +51,13 @@ from forze.application.contracts.crypto import (
     KeyManagementPort,
     KeyRef,
     LockableKeyManagementPort,
+    SecurityFloorState,
     SyncKeyDirectoryPort,
     SyncKeyDirectoryWithPrevious,
     SyncKeyManagementPort,
     key_backend_evidence,
 )
+from forze.application.contracts.crypto.assurance import CryptoOperation
 from forze.application.contracts.crypto.cipher import SuiteDispatch, aead_storage_evidence
 from forze.application.contracts.crypto.value_objects import _expiring_at_once
 from forze.application.contracts.tenancy import TenantIdentity
@@ -306,6 +308,11 @@ class _FrozenFieldCipher:
         when ``None``); a key frozen under another scope is a miss (``cipher_not_warm``)."""
 
         self.ring._suites.aead_for(envelope.alg, chunked=False)
+
+        if self.ring._floor is not None:  # the per-field path: no call without a floor
+            # Maybe in a worker thread: judge the floor as held, revoking nothing from here.
+            self.ring._admit("read", envelope.alg, chunked=False, expire=False)
+
         self.ring._check_fence(self.fence)
         cipher = self.ciphers.get(_dec_key(_scope(tenant), envelope))
 
@@ -485,7 +492,8 @@ class _ChunkedStreamOpener:
     """Length of the header."""
 
     _ring: "Keyring" = attrs.field(repr=False, alias="ring")
-    """The keyring that opened the stream; only its revocation fence is read."""
+    """The keyring that opened the stream; its revocation fence and its floor's grant expiry
+    are read."""
 
     _fence: int = attrs.field(alias="fence")
     """The keyring's revocation fence when the stream was opened."""
@@ -493,7 +501,9 @@ class _ChunkedStreamOpener:
     # ....................... #
 
     def open_frame(self, index: int, frame: ChunkFrame) -> bytes:
-        self._ring._check_fence(self._fence)
+        """Open the frame at *index*; on the event loop, where a grant's end may revoke."""
+
+        self._ring._check_chunk(self._fence)
 
         return open_chunk(
             self.aead,
@@ -548,6 +558,12 @@ class Keyring:
 
     _policy: CryptoPolicy | None = attrs.field(default=None, alias="policy")
     """The deployment's crypto policy (see :attr:`policy`)."""
+
+    _floor: SecurityFloorState | None = attrs.field(default=None, alias="floor")
+    """The security floor the process holds, asked before each seal and open: a withdrawn
+    suite fails closed, a policy below the floor refuses everything, and each raise or new
+    withdrawal the floor observes revokes this keyring. ``CryptoDepsModule(floor_record=True)``
+    passes it."""
 
     # ....................... #
 
@@ -659,6 +675,9 @@ class Keyring:
             )
 
         self._suites = SuiteDispatch(self._aead, self._policy)
+
+        if self._floor is not None:
+            self._floor.attach(self)
 
         # A backend that can lock tells this keyring when it does, so no data key cached
         # here outlives the master keys it was unwrapped with.
@@ -798,6 +817,40 @@ class Keyring:
         self.purge()
         self._fence += 1
         self._n_revocations += 1
+
+    # ....................... #
+
+    def _admit(
+        self, operation: CryptoOperation, alg: str, *, chunked: bool, expire: bool = True
+    ) -> None:
+        """Ask the security floor, when one is wired and it can refuse anything; *expire*
+        as :meth:`SecurityFloorState.admit` takes it."""
+
+        floor = self._floor
+
+        if floor is not None and floor.restricting:
+            floor.admit_label(operation, alg, chunked=chunked, expire=expire)
+
+    # ....................... #
+
+    def _check_chunk(self, fence: int) -> None:
+        """:meth:`_check_fence` before a stream's next chunk, on the event loop: a recovery
+        grant that ended since the stream began is dropped first, revoking as a raise does."""
+
+        self._drop_expired()
+        self._check_fence(fence)
+
+    # ....................... #
+
+    def _drop_expired(self) -> None:
+        """:meth:`SecurityFloorState.drop_expired` when a floor is wired and can refuse, on
+        the event loop: a grant that already ended is dropped before a fence is captured or
+        checked, and its revoke, if any, is not mistaken for a revoke during the new work."""
+
+        floor = self._floor
+
+        if floor is not None and floor.restricting:
+            floor.drop_expired()
 
     # ....................... #
 
@@ -1067,8 +1120,11 @@ class Keyring:
             KMS call, when *plaintext* is longer than :attr:`DataKeyBudget.encrypt_max_bytes`.
         """
 
+        self._admit("issue", self._aead.algorithm, chunked=False)
         self._refuse_over_budget(len(plaintext))
         dek = await self._sealing_key(tenant, size=len(plaintext))
+        # Asked again: the floor may have tightened while the key was out.
+        self._admit("issue", self._aead.algorithm, chunked=False)
         nonce, ciphertext = dek.cipher.seal(plaintext=plaintext, aad=aad)
 
         envelope = EncryptedEnvelope(
@@ -1103,7 +1159,10 @@ class Keyring:
 
         envelope = unpack_envelope(blob)
         aead = self._suites.aead_for(envelope.alg, chunked=False)
+        self._admit("read", envelope.alg, chunked=False)
         cipher = await self._unwrap(envelope, aead, tenant=tenant)
+        # Asked again: the floor may have tightened while the key was out.
+        self._admit("read", envelope.alg, chunked=False)
 
         return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
 
@@ -1122,6 +1181,7 @@ class Keyring:
         self._n_unscoped += 1
         envelope = unpack_envelope(blob)
         aead = self._suites.aead_for(envelope.alg, chunked=False)
+        self._admit("read", envelope.alg, chunked=False)
         key = _dec_key(_UNSCOPED, envelope)
         cipher = await self._fill_dek(key, envelope, aead, fence=self._fence)
 
@@ -1130,6 +1190,9 @@ class Keyring:
 
         if cipher is None:
             raise _revoked()
+
+        # Asked again: the floor may have tightened while the key was out.
+        self._admit("read", envelope.alg, chunked=False)
 
         return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
 
@@ -1159,6 +1222,7 @@ class Keyring:
             that would pass :attr:`DataKeyBudget.stream_max_chunks`.
         """
 
+        self._admit("issue", self._aead.algorithm, chunked=True)
         fence = self._fence
         max_chunks = self._budget.stream_max_chunks
 
@@ -1193,7 +1257,7 @@ class Keyring:
         index = 0
 
         async for chunk, is_final in _rechunk(plaintext, chunk_size):
-            self._check_fence(fence)
+            self._check_chunk(fence)
 
             if max_chunks is not None and index >= max_chunks:
                 raise _stream_over_budget(max_chunks)
@@ -1226,6 +1290,7 @@ class Keyring:
         :meth:`revoke` runs raises ``core.crypto.key_revoked`` at its next chunk.
         """
 
+        self._drop_expired()
         fence = self._fence
         reader = ChunkedStreamReader(max_chunk_size=self.max_chunk_size)
         header: ChunkedHeader | None = None
@@ -1244,6 +1309,7 @@ class Keyring:
                     continue
 
                 aead = self._suites.aead_for(header.alg, chunked=True)
+                self._admit("read", header.alg, chunked=True)
                 await self._authorize_key_id_value(header.key_id, tenant)
 
                 try:
@@ -1266,7 +1332,7 @@ class Keyring:
                         code="core.crypto.chunked_trailing_data",
                     )
 
-                self._check_fence(fence)
+                self._check_chunk(fence)
 
                 yield open_chunk(
                     aead,  # type: ignore[arg-type]  # set once the header is parsed
@@ -1313,9 +1379,11 @@ class Keyring:
         it at its next frame once :meth:`revoke` runs.
         """
 
+        self._drop_expired()
         fence = self._fence
         header, header_len = unpack_chunked_header(header_bytes, max_chunk_size=self.max_chunk_size)
         aead = self._suites.aead_for(header.alg, chunked=True)
+        self._admit("read", header.alg, chunked=True)
         await self._authorize_key_id_value(header.key_id, tenant)
 
         try:
@@ -1393,10 +1461,16 @@ class Keyring:
         suite is checked against :attr:`policy` first, so a batch holding one the keyring may
         not read is refused before any key check or KMS call.
 
+        A recovery grant that has ended is dropped after each run's last await, on the loop,
+        so one that ends while a key check or a KMS call is out is dropped too: a revoke that
+        runs empties the cache and the batch runs once more, and a snapshot taken next judges
+        the floor as held.
+
         :raises CoreException: ``unavailable`` ``core.crypto.cache_purged`` when its second
             run leaves a key uncached too.
         """
 
+        floor = self._floor
         scope = _scope(tenant)
         batch = list(envelopes)
         aeads = [self._suites.aead_for(envelope.alg, chunked=False) for envelope in batch]
@@ -1408,6 +1482,9 @@ class Keyring:
 
                 if self._cached_dek(_dec_key(scope, envelope)) is None:
                     await self._unwrap(envelope, aead, tenant=tenant, authorized_under=fence)
+
+            if floor is not None and floor.restricting:
+                floor.drop_expired()
 
             if all(self._cached_dek(_dec_key(scope, e)) is not None for e in batch):
                 return
@@ -1443,6 +1520,7 @@ class Keyring:
             *plaintext* is longer than :attr:`DataKeyBudget.encrypt_max_bytes`.
         """
 
+        self._admit("issue", self._aead.algorithm, chunked=False)
         size = len(plaintext)
         self._refuse_over_budget(size)
         scope = _scope(tenant)
@@ -1523,6 +1601,9 @@ class Keyring:
 
         if envelope.alg not in self._suites.whole_labels:
             self._suites.aead_for(envelope.alg, chunked=False)  # raises for a label outside it
+
+        if self._floor is not None:  # the per-field path: no call without a floor
+            self._admit("read", envelope.alg, chunked=False)
 
         cipher = self._cached_dek(_dec_key(_scope(tenant), envelope))
 
@@ -1771,7 +1852,9 @@ class Keyring:
         missing (never warmed under this scope) is left out; decrypting its blob then
         raises ``cipher_not_warm``, exactly as the live path would. The snapshot answers
         only calls naming its own scope, and stops with ``core.crypto.key_revoked`` once
-        :meth:`revoke` runs; :meth:`purge` lets it finish."""
+        :meth:`revoke` runs; :meth:`purge` lets it finish. It judges the floor as
+        :meth:`ensure_unwrapped` left it: a recovery grant that ended before then was dropped
+        there."""
 
         # Read before the envelopes: a revoke while a lazy iterable runs stops the snapshot too.
         fence = self._fence

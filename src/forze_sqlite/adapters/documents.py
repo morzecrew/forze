@@ -14,7 +14,7 @@ import attrs
 from cryptography.exceptions import InvalidTag
 from pydantic import BaseModel
 
-from forze.application.contracts.crypto import BytesCipherPort, LockableKeyManagementPort
+from forze.application.contracts.crypto import Aead, BytesCipherPort, LockableKeyManagementPort
 from forze.application.contracts.document import DocumentIndex, domains_from_create_payloads
 from forze.application.contracts.document.value_objects import RowLockMode
 from forze.application.contracts.querying import (
@@ -36,7 +36,12 @@ from forze.application.contracts.querying.internal.ordering import (
     keyset_parse,
     sort_rows,
 )
-from forze.application.integrations.crypto.census import Observation, classify, current_census
+from forze.application.integrations.crypto.census import (
+    CensusEntry,
+    Observation,
+    classify,
+    current_census,
+)
 from forze.application.integrations.document import DocumentAdapter
 from forze.application.integrations.persistence import (
     DocumentWriteCodecMixin,
@@ -47,6 +52,7 @@ from forze.application.integrations.persistence import (
     document_cursor_binding,
 )
 from forze.application.integrations.series import unopenable
+from forze.base.crypto import v1_suite
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import JsonDict, build_projection
 from forze.base.primitives.projection import MISSING, path_get
@@ -1033,3 +1039,27 @@ class SqliteDocumentAdapter[R: BaseModel, D: Document, C: BaseDTO, U: BaseDTO](
         held by it until it commits."""
 
         return self.read_gw.client.in_transaction()
+
+    # ....................... #
+
+    async def keyring_dependencies(self, record_id: UUID) -> frozenset[tuple[str, str]]:
+        """The ``(operation, suite)`` pairs reading the row *record_id* and writing it again
+        need: ``read`` under the suites the file's token key and the row are sealed under, and
+        ``issue`` under the one the keyring seals under now. Read from the stored envelopes'
+        headers, so nothing is opened."""
+
+        gw = self.read_gw
+        key = await gw.client.ready(gw.cipher, gw.lockable)
+        rows = await gw.client.fetch(_select(gw.spec_name, [id_ref(key, gw.spec_name, record_id)]))
+        blobs = [await gw.client.sealed_key(), *(blob for _, blob in rows)]
+        read = {
+            seen.suite
+            for blob in blobs
+            if blob is not None
+            and isinstance(seen := classify(gw.spec_name, blob), CensusEntry)
+            and seen.suite is not None
+        }
+        aead = getattr(gw.cipher, "aead", None)  # the keyring's
+        issue = {v1_suite(aead.algorithm, chunked=False).id} if isinstance(aead, Aead) else read
+
+        return frozenset({("read", suite) for suite in read} | {("issue", s) for s in issue})
