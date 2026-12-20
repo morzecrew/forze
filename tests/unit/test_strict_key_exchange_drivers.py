@@ -286,6 +286,42 @@ class TestKafka:
         assert guard.evidence is not None
         assert guard.evidence.ledger.current("forze_kafka:tenants", CryptoPurpose.TRANSPORT) is None
 
+    @pytest.mark.usefixtures("quiet")
+    async def test_a_tenant_s_later_bootstrap_placeholders_do_not_cap_its_record(
+        self, pki: Pki, down: int
+    ) -> None:
+        tenant = UUID(int=1)
+        guard = _strict(pki.ca_file)
+        servers = ""
+
+        class _Secrets:
+            async def resolve_str(self, ref: SecretRef) -> str:
+                return servers
+
+            async def exists(self, ref: SecretRef) -> bool:
+                return True
+
+        with (
+            TlsPeer(mode="good", pki=pki, raw=True) as peer,
+            TlsPeer(mode="good", pki=pki, raw=True) as later,
+        ):
+            servers = f"localhost:{down},localhost:{peer.port},localhost:{later.port}"
+            routed = RoutedKafkaClient(
+                secrets=_Secrets(),
+                secret_ref_for_tenant={tenant: SecretRef(path="t")},
+                tenant_provider=lambda: None,
+                connection_config=KafkaConfig(security_protocol="SSL"),
+            )
+            await routed.startup(transport_guard=guard, transport_target="forze_kafka:tenants")
+
+            try:
+                async with routed.client_scope(tenant):
+                    # The later server was never tried: its place must leave no fact in the fold.
+                    assert self._verification(guard, "forze_kafka:tenants") == "passed"
+
+            finally:
+                await routed.close()
+
     @pytest.fixture
     def quiet(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The producer and admin client start without a byte, so a client the guard admits
