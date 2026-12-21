@@ -349,7 +349,17 @@ class RoutedTenantClientBase(Generic[C]):
                 if rebound is not client:
                     replaced = client
                     client = rebound
-                    await self._dispose_client(replaced)
+
+                    # A failed close of the predecessor must not discard the successor.
+                    try:
+                        await self._dispose_client(replaced)
+
+                    except Exception:
+                        logger.exception(
+                            "transport.tenant.dispose_failed",
+                            tenant_id=str(tenant_id),
+                            target=now_target,
+                        )
 
             except BaseException as error:
                 in_force.forget(source)
