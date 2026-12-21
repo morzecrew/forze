@@ -29,10 +29,12 @@ from forze.application.contracts.document import (
     KeyedUpdate,
     UpsertItem,
 )
+from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.document import _command as command_mod
 from forze.application.integrations.document._command import DocumentCommandMixin
 from forze.application.integrations.document._query import DocumentQueryMixin
 from forze.base.exceptions import CoreException, exc
+from tests.unit._gateway_codec_helpers import codec_for
 
 # ----------------------- #
 
@@ -82,6 +84,9 @@ class FakeCache:
 
     async def invalidate_keys_now(self, *pks: UUID) -> None:
         self.invalidated.extend(pks)
+
+    def track_invalidation(self, task: Any) -> None:
+        pass
 
     async def after_commit_or_now(self, fn: Any) -> None:
         await fn()
@@ -826,6 +831,22 @@ async def test_update_keeps_the_write_result_when_cache_invalidation_fails() -> 
 
 
 @pytest.mark.asyncio
+async def test_update_keeps_the_write_result_when_cache_invalidation_is_cancelled(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _CancellingCache(FakeCache):
+        async def invalidate_keys_now(self, *pks: UUID) -> None:
+            raise asyncio.CancelledError()
+
+    harness = CommandHarness(FakeWriteGateway(), _CancellingCache())
+
+    res = await harness.update(_UID_A, 1, _Dto())
+
+    assert res.id == str(_UID_A)
+    assert "Cache invalidation was cancelled" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_update_awaits_invalidation_when_the_write_fails() -> None:
     finished = asyncio.Event()
 
@@ -878,6 +899,38 @@ async def test_update_awaits_invalidation_when_cancelled() -> None:
 
 
 @pytest.mark.asyncio
+async def test_update_detaches_invalidation_cancelled_while_waiting() -> None:
+    invalidate_started = asyncio.Event()
+    release = asyncio.Event()
+    seen: dict[str, Any] = {}
+
+    class _SlowCache(FakeCache):
+        async def invalidate_keys_now(self, *pks: UUID) -> None:
+            seen["task"] = asyncio.current_task()
+            invalidate_started.set()
+            await release.wait()
+
+    harness = CommandHarness(FakeWriteGateway(), _SlowCache())
+    task = asyncio.create_task(harness.update(_UID_A, 1, _Dto()))
+    await invalidate_started.wait()
+    task.cancel()
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=0.5)
+
+        invalidate_task = seen["task"]
+        assert not invalidate_task.cancelled()
+        assert not invalidate_task.done()
+    finally:
+        release.set()
+        invalidate_task = seen.get("task")
+        if invalidate_task is not None:
+            await asyncio.gather(invalidate_task, return_exceptions=True)
+            await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
 async def test_update_bounds_the_invalidation_wait_after_cancellation(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -919,6 +972,57 @@ async def test_update_bounds_the_invalidation_wait_after_cancellation(
     finally:
         release.set()
         await asyncio.gather(invalidate_task, return_exceptions=True)
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_update_does_not_serve_a_stale_entry_while_invalidation_runs() -> None:
+    release = asyncio.Event()
+    invalidate_started = asyncio.Event()
+    old_payload = codec_for(_Row).encode_mapping(_Row(id=str(_UID_A), rev=1))
+    seen: dict[str, Any] = {}
+
+    class _SlowDeleteCache:
+        async def get(self, key: str) -> Any:
+            seen["get_calls"] = seen.get("get_calls", 0) + 1
+            return old_payload
+
+        async def delete_many(self, keys: list[str], *, hard: bool) -> None:
+            seen["task"] = asyncio.current_task()
+            invalidate_started.set()
+            await release.wait()
+
+    coord = DocumentCache[_Row](
+        read_model_type=_Row,
+        read_codec=codec_for(_Row),
+        document_name="thing",
+        cache=_SlowDeleteCache(),  # type: ignore[arg-type]
+        after_commit=None,
+    )
+    harness = CommandHarness(FakeWriteGateway(), coord)
+    fresh = _Row(id=str(_UID_A), rev=2)
+
+    async def _fetch_fault() -> _Row:
+        return fresh
+
+    try:
+        assert await harness.update(_UID_A, 1, _Dto(), return_new=False) is None
+        assert invalidate_started.is_set()
+
+        out = await coord.get_read_through(
+            _UID_A,
+            fetch_on_cache_fault=_fetch_fault,
+            fetch_on_miss_without_lock=_fetch_fault,
+        )
+
+        assert out == fresh, "a stale entry was served while invalidation was in flight"
+        assert "get_calls" not in seen
+    finally:
+        release.set()
+        invalidate_task = seen.get("task")
+        if invalidate_task is not None:
+            await asyncio.gather(invalidate_task, return_exceptions=True)
+            await asyncio.sleep(0)
 
 
 # ....................... #

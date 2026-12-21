@@ -30,9 +30,6 @@ from ._types import C, D, R, U
 _INVALIDATE_WAIT_SECONDS: Final[float] = 1.0
 """How long ``update`` waits for cache invalidation before leaving it running."""
 
-_INFLIGHT_INVALIDATIONS: set[asyncio.Task[None]] = set()
-"""Strong references to invalidations still running after ``update`` stopped waiting."""
-
 
 def _log_invalidation(finished: asyncio.Task[None], document_name: str) -> None:
     if finished.cancelled():
@@ -46,10 +43,7 @@ def _log_invalidation(finished: asyncio.Task[None], document_name: str) -> None:
 
 
 def _detach_invalidation(task: asyncio.Task[None], document_name: str) -> None:
-    _INFLIGHT_INVALIDATIONS.add(task)
-
     def _done(finished: asyncio.Task[None]) -> None:
-        _INFLIGHT_INVALIDATIONS.discard(finished)
         _log_invalidation(finished, document_name)
 
     task.add_done_callback(_done)
@@ -411,6 +405,7 @@ class DocumentCommandMixin(
         write = w.update(pk, dto, rev=rev) if merge else w.update(pk, dto, rev=rev, merge=False)
 
         invalidate = asyncio.create_task(self.document_cache.invalidate_keys_now(pk))
+        self.document_cache.track_invalidation(invalidate)
 
         try:
             domain, diff = await write
@@ -422,10 +417,7 @@ class DocumentCommandMixin(
             try:
                 await asyncio.wait({invalidate}, timeout=_INVALIDATE_WAIT_SECONDS)
             except asyncio.CancelledError:
-                if invalidate.done():
-                    _log_invalidation(invalidate, self.spec.name)
-                else:
-                    _detach_invalidation(invalidate, self.spec.name)
+                _detach_invalidation(invalidate, self.spec.name)
                 raise
 
             if invalidate.done():
