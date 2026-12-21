@@ -1358,6 +1358,33 @@ class TestRetainedConnectionEvidence:
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
         assert _sources(evidence, TARGET) == {}
 
+    def test_reprobe_due_prunes_expired_retained_sources_without_mutation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: True)
+
+        def fail_context(self: Any, *args: Any, **kwargs: Any) -> None:
+            raise OSError("cannot read ca")
+
+        monkeypatch.setattr(TransportPolicy, "client_context", fail_context)
+        leg = attrs.evolve(_leg(TARGET), accepts_context=True)
+        tls = _hybrid_tls()
+
+        with bind_time_source(FrozenTimeSource(NOW)):
+            evidence.admitted(leg, TransportPolicy(), owner="leg-client")
+            evidence.observe(TARGET, "closed-client", ("db.internal.example", 5432), tls)
+            evidence.forget_admitted("closed-client")
+
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+        with bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))):
+            evidence.reprobe_due()
+
+        assert ("closed-client", "connection") not in {
+            key[:2] for key in _sources(evidence, TARGET)
+        }
+
 
 class _FakeClientCM:
     def __init__(

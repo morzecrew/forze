@@ -949,7 +949,7 @@ class TransportEvidence:
             for name, target in list(self._targets.items()):
                 renewed = False
 
-                for key, source in target.sources.items():
+                for key, source in list(target.sources.items()):
                     observation = source.observation
 
                     if (
