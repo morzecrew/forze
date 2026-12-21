@@ -29,6 +29,7 @@ from .policy import (
     channel_of,
     env_proxied_schemes,
     env_proxy_set,
+    env_proxy_snapshot,
     is_loopback_host,
     url_leg,
 )
@@ -63,6 +64,7 @@ __all__ = [
     "channel_of",
     "env_proxied_schemes",
     "env_proxy_set",
+    "env_proxy_snapshot",
     "is_loopback_host",
     "group_readable",
     "kex_capable",

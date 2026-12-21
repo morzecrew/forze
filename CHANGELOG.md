@@ -182,6 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A Kafka consumer re-admitted under a later guard falls back across its bootstrap servers.** When the server the client opened on no longer passes a strict key-exchange check, consumer admission retries every configured server in the order listed under that guard, preserving the TLS floor and CA; a fallback refusal names each server's shortfall by position, never its host.
 
+- **An `HttpClient` refuses a late service lane when an environment proxy endpoint changed since it opened,** not only when the proxy schemes changed. The refusal is `configuration` before admitting the service, and the client's repr omits proxy credentials.
+
 - **A transport target's origin cap returns capacity after its sources retire below `MAX_ORIGINS`.** The overflow latch clears once room is available, while records still report `not_verified` while the cap is exceeded.
 
 - **HTTP admission judges a service's origin the same way refusal does,** so trailing-dot, percent-encoded, IDN, alternate-IPv6, zone-id and legacy-IPv4 URL aliases now match the declared service instead of falling through. An explicit port `0` matches only a service declaring `0`, not a default-port one.

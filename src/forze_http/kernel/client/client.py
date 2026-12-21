@@ -28,6 +28,7 @@ from forze.application.contracts.transport import (
     TransportLeg,
     TransportPolicy,
     env_proxied_schemes,
+    env_proxy_snapshot,
     group_readable,
 )
 from forze.base.exceptions import CoreException, exc
@@ -600,6 +601,8 @@ class HttpClient(HttpClientPort):
     __base_url: str | None = attrs.field(default=None, init=False)
     __proxied: frozenset[str] = attrs.field(factory=frozenset, init=False)
     """The schemes an environment proxy carried when the client was built, which httpx keeps."""
+    __proxy_snapshot: tuple[tuple[str, str], ...] = attrs.field(default=(), init=False, repr=False)
+    """The proxy endpoints an environment carried when the client was built."""
     __max_response_bytes: int | None = attrs.field(default=None, init=False)
     __retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), init=False)
     __default_headers: dict[str, str] = attrs.field(factory=dict, init=False)
@@ -741,6 +744,7 @@ class HttpClient(HttpClientPort):
             self.__injected = transport is not None
             # httpx reads the proxy environment once, here, and ignores it given a transport.
             self.__proxied = frozenset() if transport is not None else env_proxied_schemes()
+            self.__proxy_snapshot = () if transport is not None else env_proxy_snapshot()
             self.__admitted = []
             self.__refused = []
             # Given to the client, not to a transport of forze's own: httpx then carries it to
@@ -1198,7 +1202,7 @@ class HttpClient(HttpClientPort):
             if (
                 held is not None
                 and all(each is not held for _, each, _ in self.__lanes)
-                and env_proxied_schemes() != self.__proxied
+                and env_proxy_snapshot() != self.__proxy_snapshot
             ):
                 raise exc.configuration(
                     "The proxy environment changed since the HTTP client opened, so a client "
@@ -1287,6 +1291,7 @@ class HttpClient(HttpClientPort):
                 self.__transport = None
                 self.__base_url = None
                 self.__proxied = frozenset()
+                self.__proxy_snapshot = ()
                 self.__admitted = []
                 self.__refused = []
                 self.__destinations = []
