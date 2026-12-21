@@ -348,7 +348,16 @@ class MongoClient(MongoClientPort):
             if self.__client is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
                     self.__guard = transport_guard
 
                 return
@@ -358,9 +367,6 @@ class MongoClient(MongoClientPort):
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(uri, target=transport_target)
-            guard.admit(leg)
-            self.__leg = leg
-            self.__guard = guard
 
             self.__db_name = db_name
             self.__lazy_tx = config.lazy_transaction
@@ -371,24 +377,35 @@ class MongoClient(MongoClientPort):
                 config.max_pool_size or None,
                 open_within=config.connect_timeout + _OPEN_MARGIN,
             )
-            self.__client = AsyncMongoClient(
-                uri,
-                appname=config.appname,
-                connectTimeoutMS=int(config.connect_timeout.total_seconds() * 1e3),
-                serverSelectionTimeoutMS=int(config.server_selection_timeout.total_seconds() * 1e3),
-                maxPoolSize=config.max_pool_size,
-                minPoolSize=config.min_pool_size,
-                document_class=JsonDict,
-                # BSON dates are UTC instants; decode them timezone-aware like the
-                # other backends. Naive reads made an aware echo of an unchanged
-                # datetime look touched in the history OCC three-way comparison
-                # (naive != aware), raising a false consistency conflict.
-                tz_aware=True,
-                # Always on, since listeners are fixed when the client is built: about 2 µs
-                # per operation, measured against a loopback find_one of about 195 µs.
-                event_listeners=[pool_events],
-                **transport.client_options(uri, guard.policy),
-            )
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg = leg
+                self.__guard = guard
+                self.__client = AsyncMongoClient(
+                    uri,
+                    appname=config.appname,
+                    connectTimeoutMS=int(config.connect_timeout.total_seconds() * 1e3),
+                    serverSelectionTimeoutMS=int(
+                        config.server_selection_timeout.total_seconds() * 1e3
+                    ),
+                    maxPoolSize=config.max_pool_size,
+                    minPoolSize=config.min_pool_size,
+                    document_class=JsonDict,
+                    # BSON dates are UTC instants; decode them timezone-aware like the
+                    # other backends. Naive reads made an aware echo of an unchanged
+                    # datetime look touched in the history OCC three-way comparison
+                    # (naive != aware), raising a false consistency conflict.
+                    tz_aware=True,
+                    # Always on, since listeners are fixed when the client is built: about 2 µs
+                    # per operation, measured against a loopback find_one of about 195 µs.
+                    event_listeners=[pool_events],
+                    **transport.client_options(uri, guard.policy),
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             self.__pool_events = pool_events
             logger.trace("Mongo client connected", db=db_name)
 
@@ -412,10 +429,14 @@ class MongoClient(MongoClientPort):
             if self.__client is None:
                 return
 
-            await self.__client.close()
+            try:
+                await self.__client.close()
 
-            self.__client = None
-            self.__pool_events = None
+            finally:
+                self.__client = None
+                self.__pool_events = None
+                self.__guard.forget(id(self))
+
             logger.trace("Mongo client closed")
 
     # ....................... #

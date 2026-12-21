@@ -1,6 +1,7 @@
 """The transport leg aiokafka opens for one cluster, read without network I/O."""
 
 import ssl
+from collections.abc import Hashable
 from functools import partial
 from typing import Final
 
@@ -119,6 +120,7 @@ def admit(
     target: str,
     policy: TransportPolicy,
     context: ssl.SSLContext | None,
+    owner: Hashable | None = None,
 ) -> TransportLeg:
     """Admit the leg to the cluster *bootstrap_servers* names on the first server *guard*
     admits, trying each in the order listed, and return that server's leg.
@@ -131,6 +133,7 @@ def admit(
     :raises CoreException: ``configuration``, code ``core.transport.refused``, with the rule
         ``key exchange requirement unmet``, when no server passes. Its ``servers`` detail holds
         what each one's handshake showed short of a pass, by the order listed and never by host.
+    :param owner: The direct client that owns the admitted evidence, if any.
     """
 
     legs = _legs(bootstrap_servers, config, target=target, policy=policy)
@@ -139,7 +142,7 @@ def admit(
 
     for each in legs:
         try:
-            guard.admit(each, context=context, alternative=True)
+            guard.admit(each, context=context, alternative=True, owner=owner)
             return each
 
         except CoreException as error:

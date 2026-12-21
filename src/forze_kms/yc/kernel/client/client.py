@@ -62,6 +62,8 @@ class YcKmsClient(YcKmsClientPort):
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
     """``SymmetricCryptoService`` — the data-plane (encrypt / decrypt / data keys)."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     __key_stub: Any | None = attrs.field(default=None, init=False)
     """``SymmetricKeyService`` — the control-plane (create / list / delete keys)."""
@@ -102,15 +104,23 @@ class YcKmsClient(YcKmsClientPort):
             if self.__stub is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 return
 
             cfg = config if config is not None else YcKmsConfig()
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(cfg.endpoint, target=transport_target)
-            guard.admit(leg)
-            self.__leg = leg
             self.__request_timeout = cfg.request_timeout
 
             def _build() -> tuple[Any, Any, Any]:
@@ -139,7 +149,14 @@ class YcKmsClient(YcKmsClientPort):
                     sdk.client(SymmetricKeyServiceStub),
                 )
 
-            self.__sdk, self.__stub, self.__key_stub = await asyncio.to_thread(_build)
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                self.__sdk, self.__stub, self.__key_stub = await asyncio.to_thread(_build)
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
 
             logger.trace("YC KMS client connected", endpoint=cfg.endpoint)
 
@@ -157,6 +174,7 @@ class YcKmsClient(YcKmsClientPort):
             self.__stub = None
             self.__key_stub = None
             self.__request_timeout = None
+            self.__guard.forget(id(self))
 
             logger.trace("YC KMS client closed")
 

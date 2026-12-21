@@ -70,7 +70,10 @@ class KafkaClient(KafkaClientPort):
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg judged again, under the latest guard, before each consumer connects."""
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
-    """The latest guard :meth:`initialize` brought, which judges each consumer's leg."""
+    """The guard holding the open client's admitted leg."""
+    __consumer_guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The latest guard brought, which judges each consumer's leg even when it refused the
+    open leg."""
 
     # ....................... #
 
@@ -116,45 +119,52 @@ class KafkaClient(KafkaClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
             context = transport.context(config, policy)
-            leg = transport.admit(
-                guard,
-                bootstrap_servers,
-                config,
-                target=transport_target,
-                policy=policy,
-                context=context,
-            )
-            self.__opened = self.__leg = leg
-            self.__guard, self.__ca_file = guard, guard.policy.ca_file
-            opened = True
 
-            self.__bootstrap = bootstrap_servers
-            self.__config = config
-            self.__ssl_context = context
-
-            producer = AIOKafkaProducer(
-                bootstrap_servers=bootstrap_servers,
-                acks=config.acks,
-                enable_idempotence=config.enable_idempotence,
-                compression_type=config.compression_type,
-                linger_ms=config.linger_ms,
-                request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
-                **self.__security_kwargs(),
-            )
-            admin = AIOKafkaAdminClient(
-                bootstrap_servers=bootstrap_servers,
-                request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
-                **self.__security_kwargs(),
-            )
-
-            await producer.start()
             try:
-                await admin.start()
-            except BaseException:  # pragma: no cover - admin start is an infra fault
-                # Roll back the started producer so a failed init leaves no live
-                # client behind and the ready check stays False.
-                with suppress(Exception):
-                    await producer.stop()
+                leg = transport.admit(
+                    guard,
+                    bootstrap_servers,
+                    config,
+                    target=transport_target,
+                    policy=policy,
+                    context=context,
+                    owner=id(self),
+                )
+                self.__opened = self.__leg = leg
+                self.__guard = self.__consumer_guard = guard
+                self.__ca_file = guard.policy.ca_file
+                opened = True
+                self.__bootstrap = bootstrap_servers
+                self.__config = config
+                self.__ssl_context = context
+
+                producer = AIOKafkaProducer(
+                    bootstrap_servers=bootstrap_servers,
+                    acks=config.acks,
+                    enable_idempotence=config.enable_idempotence,
+                    compression_type=config.compression_type,
+                    linger_ms=config.linger_ms,
+                    request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
+                    **self.__security_kwargs(),
+                )
+                admin = AIOKafkaAdminClient(
+                    bootstrap_servers=bootstrap_servers,
+                    request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
+                    **self.__security_kwargs(),
+                )
+
+                await producer.start()
+                try:
+                    await admin.start()
+                except BaseException:  # pragma: no cover - admin start is an infra fault
+                    # Roll back the started producer so a failed init leaves no live
+                    # client behind and the ready check stays False.
+                    with suppress(Exception):
+                        await producer.stop()
+                    raise
+
+            except BaseException:
+                guard.forget(id(self))
                 raise
 
             # Publish both only once both started — the ready lambda then flips.
@@ -178,9 +188,18 @@ class KafkaClient(KafkaClientPort):
                 target=transport_target,
                 accepts_context=self.__opened.accepts_context and anchored,
             )
-            # Bound before it judges: a guard that refuses the open leg refuses each consumer too.
-            self.__leg, self.__guard = leg, transport_guard
-            transport_guard.admit(leg, context=self.__ssl_context)
+            previous = self.__guard
+            self.__leg = leg
+            self.__consumer_guard = transport_guard
+
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
+
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self), context=self.__ssl_context)
+            self.__guard = transport_guard
 
     # ....................... #
 
@@ -188,7 +207,7 @@ class KafkaClient(KafkaClientPort):
         """Judge the client's leg before a consumer connects on it, as its producer's was."""
 
         if self.__leg is not None:
-            self.__guard.admit(self.__leg, context=self.__ssl_context)
+            self.__consumer_guard.admit(self.__leg, owner=id(self), context=self.__ssl_context)
 
     # ....................... #
 
@@ -198,29 +217,53 @@ class KafkaClient(KafkaClientPort):
     # ....................... #
 
     async def __teardown(self) -> None:
-        async with self.__consumer_lock:
-            consumers = list(self.__consumers.values())
-            self.__consumers.clear()
-
-        for consumer in consumers:
+        cancelled: asyncio.CancelledError | None = None
+        forget = True
+        try:
             try:
-                await consumer.stop()
-            except Exception:  # pragma: no cover - close must never raise
-                logger.warning("Kafka close: consumer stop failed", exc_info=True)
+                async with self.__consumer_lock:
+                    consumers = list(self.__consumers.values())
+                    self.__consumers.clear()
+            except asyncio.CancelledError:
+                forget = False
+                raise
 
-        if self.__producer is not None:
-            try:
-                await self.__producer.stop()
-            except Exception:  # pragma: no cover - close must never raise
-                logger.warning("Kafka close: producer stop failed", exc_info=True)
-            self.__producer = None
+            for consumer in consumers:
+                try:
+                    await consumer.stop()
+                except asyncio.CancelledError:
+                    forget = False
+                    raise
+                except Exception:  # pragma: no cover - close must never raise
+                    logger.warning("Kafka close: consumer stop failed", exc_info=True)
 
-        if self.__admin is not None:
-            try:
-                await self.__admin.close()
-            except Exception:  # pragma: no cover - close must never raise
-                logger.warning("Kafka close: admin close failed", exc_info=True)
-            self.__admin = None
+            if self.__producer is not None:
+                try:
+                    await self.__producer.stop()
+                except asyncio.CancelledError as error:
+                    cancelled = error
+                except Exception:  # pragma: no cover - close must never raise
+                    logger.warning("Kafka close: producer stop failed", exc_info=True)
+                self.__producer = None
+
+            if self.__admin is not None:
+                try:
+                    await self.__admin.close()
+                except asyncio.CancelledError as error:
+                    cancelled = cancelled or error
+                except Exception:  # pragma: no cover - close must never raise
+                    logger.warning("Kafka close: admin close failed", exc_info=True)
+                self.__admin = None
+
+        finally:
+            if forget:
+                self.__guard.forget(id(self))
+
+                if self.__consumer_guard is not self.__guard:
+                    self.__consumer_guard.forget(id(self))
+
+        if cancelled is not None:
+            raise cancelled
 
         logger.trace("Kafka client closed")
 

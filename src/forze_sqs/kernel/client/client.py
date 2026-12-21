@@ -314,6 +314,8 @@ class SQSClient(SQSClientPort):
     __init_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     # ....................... #
     # Lifecycle
@@ -368,44 +370,63 @@ class SQSClient(SQSClientPort):
             if self.__session is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 return
 
             cfg = config if config is not None else SQSConfig()
             leg = transport.leg(endpoint, target=transport_target, proxies=cfg.proxies)
-            (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(leg)
-            self.__leg = leg
-            aio_config = cfg.to_aio_config()
-            pool_cap = _DEFAULT_HTTP_POOL_SIZE
-
-            if cfg.max_pool_connections is not None:
-                pool_cap = max(1, int(cfg.max_pool_connections))
-
-            self.__enqueue_batch_concurrency = clamp(pool_cap, 1, _MAX_ENQUEUE_BATCH_CONCURRENCY)
-            self.__poison_queue_url = cfg.poison_queue_url
-
-            self.__opts = SQSConnectionOpts(
-                endpoint=endpoint,
-                region_name=region_name,
-                access_key_id=access_key_id,
-                secret_access_key=secret_access_key,
-                config=aio_config,
-            )
-            self.__session = aioboto3.Session()
-
-            stack = AsyncExitStack()
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
 
             try:
-                self.__persistent_client = await stack.enter_async_context(
-                    self.__create_client_cm()
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                aio_config = cfg.to_aio_config()
+                pool_cap = _DEFAULT_HTTP_POOL_SIZE
+
+                if cfg.max_pool_connections is not None:
+                    pool_cap = max(1, int(cfg.max_pool_connections))
+
+                self.__enqueue_batch_concurrency = clamp(
+                    pool_cap, 1, _MAX_ENQUEUE_BATCH_CONCURRENCY
                 )
+                self.__poison_queue_url = cfg.poison_queue_url
+
+                self.__opts = SQSConnectionOpts(
+                    endpoint=endpoint,
+                    region_name=region_name,
+                    access_key_id=access_key_id,
+                    secret_access_key=secret_access_key,
+                    config=aio_config,
+                )
+                self.__session = aioboto3.Session()
+
+                stack = AsyncExitStack()
+
+                try:
+                    self.__persistent_client = await stack.enter_async_context(
+                        self.__create_client_cm()
+                    )
+
+                except BaseException:
+                    await stack.aclose()
+                    self.__persistent_client = None
+                    self.__session = None
+                    self.__opts = None
+                    raise
 
             except BaseException:
-                await stack.aclose()
-                self.__persistent_client = None
-                self.__session = None
-                self.__opts = None
+                guard.forget(id(self))
                 raise
 
             self.__exit_stack = stack
@@ -436,6 +457,7 @@ class SQSClient(SQSClientPort):
                 self.__opts = None
                 self.__poison_queue_url = None
                 self.__queue_url_cache.clear()
+                self.__guard.forget(id(self))
 
                 async with self.__pending_lock:
                     self.__pending.clear()

@@ -443,6 +443,8 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
     __legs: tuple[TransportLeg, ...] = attrs.field(default=(), init=False)
     """The legs admitted when the connection opened; a guard a later call brings judges them
     again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the connection's admitted legs."""
 
     # ....................... #
     # Lifecycle
@@ -505,8 +507,22 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
             if self.__conn is not None:
                 # Opened by an earlier call: a guard this one brings judges the open legs too.
                 if transport_guard is not None:
-                    for leg in self.__legs:
-                        transport_guard.admit(attrs.evolve(leg, target=transport_target))
+                    evolved_legs = [
+                        attrs.evolve(leg, target=transport_target) for leg in self.__legs
+                    ]
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        for leg in evolved_legs:
+                            transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        for leg in evolved_legs:
+                            transport_guard.admit(leg, owner=id(self))
+
+                    self.__guard = transport_guard
 
                 return
 
@@ -521,57 +537,71 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
                 ):
                     legs = (repository, *legs)
 
-            for leg in legs:
-                guard.admit(leg)
+            try:
+                for leg in legs:
+                    guard.admit(leg, owner=id(self))
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
 
             self.__legs = legs
+            self.__guard = guard
 
-            cfg = config or DuckDbConfig()
-            self.__config = cfg
-            _ignore_arrow_copy_warning()
+            try:
+                cfg = config or DuckDbConfig()
+                self.__config = cfg
+                _ignore_arrow_copy_warning()
 
-            def _open() -> Any:
-                conn = duckdb.connect(
-                    database,
-                    read_only=cfg.read_only,
-                    config=dict(connect_config or {}),
+                def _open() -> Any:
+                    conn = duckdb.connect(
+                        database,
+                        read_only=cfg.read_only,
+                        config=dict(connect_config or {}),
+                    )
+
+                    if cfg.threads is not None:
+                        conn.execute(f"PRAGMA threads={int(cfg.threads)}")
+
+                    if cfg.memory_limit is not None:
+                        conn.execute(f"SET memory_limit='{cfg.memory_limit}'")
+
+                    for ext in extensions:
+                        if install_extensions:
+                            conn.execute(f"INSTALL {ext}")
+
+                        conn.execute(f"LOAD {ext}")
+
+                    for secret_sql in secrets:
+                        conn.execute(secret_sql)
+
+                    if sources:
+                        for name, scan_expr in sources.items():
+                            conn.execute(
+                                f"CREATE OR REPLACE VIEW {name} "  # nosec B608
+                                f"AS SELECT * FROM {scan_expr}"
+                            )
+
+                    for stmt in bootstrap_sql:
+                        conn.execute(stmt)
+
+                    return conn
+
+                self.__conn = await asyncio.to_thread(_open)
+                self.__admission = admission
+                self.__drop_lock = threading.Lock() if drop_vended_secrets else None
+                self.__retired = (
+                    False  # a fresh connection holds no leftover; close drained workers
+                )
+                self.__executor = ThreadPoolExecutor(
+                    max_workers=cfg.max_concurrent_queries,
+                    thread_name_prefix="forze-duckdb",
                 )
 
-                if cfg.threads is not None:
-                    conn.execute(f"PRAGMA threads={int(cfg.threads)}")
+            except BaseException:
+                guard.forget(id(self))
+                raise
 
-                if cfg.memory_limit is not None:
-                    conn.execute(f"SET memory_limit='{cfg.memory_limit}'")
-
-                for ext in extensions:
-                    if install_extensions:
-                        conn.execute(f"INSTALL {ext}")
-
-                    conn.execute(f"LOAD {ext}")
-
-                for secret_sql in secrets:
-                    conn.execute(secret_sql)
-
-                if sources:
-                    for name, scan_expr in sources.items():
-                        conn.execute(
-                            f"CREATE OR REPLACE VIEW {name} "  # nosec B608
-                            f"AS SELECT * FROM {scan_expr}"
-                        )
-
-                for stmt in bootstrap_sql:
-                    conn.execute(stmt)
-
-                return conn
-
-            self.__conn = await asyncio.to_thread(_open)
-            self.__admission = admission
-            self.__drop_lock = threading.Lock() if drop_vended_secrets else None
-            self.__retired = False  # a fresh connection holds no leftover; close drained workers
-            self.__executor = ThreadPoolExecutor(
-                max_workers=cfg.max_concurrent_queries,
-                thread_name_prefix="forze-duckdb",
-            )
             logger.trace("DuckDB connection opened")
 
     # ....................... #
@@ -592,11 +622,15 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
             self.__config = None
             self.__admission = None
 
-            if executor is not None:
-                await asyncio.to_thread(executor.shutdown, wait=True)
+            try:
+                if executor is not None:
+                    await asyncio.to_thread(executor.shutdown, wait=True)
 
-            if conn is not None:
-                await asyncio.to_thread(conn.close)
+                if conn is not None:
+                    await asyncio.to_thread(conn.close)
+
+            finally:
+                self.__guard.forget(id(self))
 
             if executor is not None or conn is not None:
                 logger.trace("DuckDB connection closed")

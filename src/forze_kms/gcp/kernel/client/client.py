@@ -113,6 +113,8 @@ class GcpKmsClient(GcpKmsClientPort):
     __client: KeyManagementServiceAsyncClient | None = attrs.field(default=None, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
     __channel: grpc.aio.Channel | None = attrs.field(default=None, init=False)
     """The insecure channel opened for an emulator endpoint (owned here, closed on
     :meth:`close`). ``None`` for the real-GCP path, where the client owns its
@@ -160,7 +162,17 @@ class GcpKmsClient(GcpKmsClientPort):
             if self.__client is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 return
 
@@ -171,45 +183,50 @@ class GcpKmsClient(GcpKmsClientPort):
             emulator = endpoint is not None and (local or self.allow_insecure_emulator)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport_leg(endpoint, emulator=emulator, target=transport_target)
-            guard.admit(leg)
-            self.__leg = leg
 
-            if endpoint is not None and emulator:
-                if not local:
-                    logger.warning(
-                        "gcp_kms.insecure_emulator",
-                        endpoint=endpoint,
-                        detail=(
-                            "allow_insecure_emulator is set: the KMS endpoint is reached "
-                            "without TLS or credentials; never set it for a real service"
-                        ),
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                if endpoint is not None and emulator:
+                    if not local:
+                        logger.warning(
+                            "gcp_kms.insecure_emulator",
+                            endpoint=endpoint,
+                            detail=(
+                                "allow_insecure_emulator is set: the KMS endpoint is reached "
+                                "without TLS or credentials; never set it for a real service"
+                            ),
+                        )
+
+                    channel = grpc.aio.insecure_channel(endpoint, options=_EMULATOR_CHANNEL_OPTS)
+
+                    try:
+                        transport = KeyManagementServiceGrpcAsyncIOTransport(channel=channel)
+                        client = KeyManagementServiceAsyncClient(transport=transport)
+
+                    # Nothing is published until every piece is built. Otherwise a failure
+                    # here would leave the channel behind: `close()` sees no client to tear
+                    # down, and the next `initialize()` overwrites the field — orphaning it.
+                    except BaseException:
+                        await channel.close()
+                        self.__request_timeout = None
+                        raise
+
+                    self.__channel = channel
+                    self.__client = client
+
+                elif endpoint is not None:
+                    self.__client = KeyManagementServiceAsyncClient(
+                        credentials=credentials,
+                        client_options=ClientOptions(api_endpoint=endpoint),
                     )
 
-                channel = grpc.aio.insecure_channel(endpoint, options=_EMULATOR_CHANNEL_OPTS)
+                else:
+                    self.__client = KeyManagementServiceAsyncClient(credentials=credentials)
 
-                try:
-                    transport = KeyManagementServiceGrpcAsyncIOTransport(channel=channel)
-                    client = KeyManagementServiceAsyncClient(transport=transport)
-
-                # Nothing is published until every piece is built. Otherwise a failure
-                # here would leave the channel behind: `close()` sees no client to tear
-                # down, and the next `initialize()` overwrites the field — orphaning it.
-                except BaseException:
-                    await channel.close()
-                    self.__request_timeout = None
-                    raise
-
-                self.__channel = channel
-                self.__client = client
-
-            elif endpoint is not None:
-                self.__client = KeyManagementServiceAsyncClient(
-                    credentials=credentials,
-                    client_options=ClientOptions(api_endpoint=endpoint),
-                )
-
-            else:
-                self.__client = KeyManagementServiceAsyncClient(credentials=credentials)
+            except BaseException:
+                guard.forget(id(self))
+                raise
 
             logger.trace("GCP KMS client connected", endpoint=endpoint)
 
@@ -245,6 +262,7 @@ class GcpKmsClient(GcpKmsClientPort):
                     await client.transport.close()  # type: ignore[no-untyped-call]
 
             finally:
+                self.__guard.forget(id(self))
                 logger.trace("GCP KMS client closed")
 
     # ....................... #

@@ -157,6 +157,8 @@ class TemporalClient(TemporalClientPort):
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     # ....................... #
     # Lifecycle
@@ -187,32 +189,39 @@ class TemporalClient(TemporalClientPort):
 
         async def setup() -> None:
             nonlocal opened
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(host, config.tls, target=transport_target)
-            (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(leg)
-            self.__leg = leg
-            opened = True
 
-            # Only forward optional security kwargs when set so the default
-            # connect call stays byte-identical to previous releases.
-            connect_kwargs: dict[str, Any] = {}
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                opened = True
+                # Only forward optional security kwargs when set so the default
+                # connect call stays byte-identical to previous releases.
+                connect_kwargs: dict[str, Any] = {}
 
-            if config.tls:
-                connect_kwargs["tls"] = config.tls
+                if config.tls:
+                    connect_kwargs["tls"] = config.tls
 
-            if config.api_key is not None:
-                connect_kwargs["api_key"] = config.api_key.get_secret_value()
+                if config.api_key is not None:
+                    connect_kwargs["api_key"] = config.api_key.get_secret_value()
 
-            if config.rpc_metadata:
-                connect_kwargs["rpc_metadata"] = dict(config.rpc_metadata)
+                if config.rpc_metadata:
+                    connect_kwargs["rpc_metadata"] = dict(config.rpc_metadata)
 
-            self.__client = await Client.connect(
-                host,
-                namespace=config.namespace,
-                lazy=config.lazy,
-                data_converter=config.data_converter or pydantic_data_converter,
-                interceptors=config.interceptors or [],
-                **connect_kwargs,
-            )
+                self.__client = await Client.connect(
+                    host,
+                    namespace=config.namespace,
+                    lazy=config.lazy,
+                    data_converter=config.data_converter or pydantic_data_converter,
+                    interceptors=config.interceptors or [],
+                    **connect_kwargs,
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             logger.trace("Temporal client connected", host=host, namespace=config.namespace)
 
         await self.__lifecycle.initialize(
@@ -222,13 +231,24 @@ class TemporalClient(TemporalClientPort):
 
         # Opened by an earlier call: a guard this one brings judges the open leg too.
         if not opened and transport_guard is not None and self.__leg is not None:
-            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+            leg = attrs.evolve(self.__leg, target=transport_target)
+            previous = self.__guard
+
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
+
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self))
+            self.__guard = transport_guard
 
     # ....................... #
 
     async def close(self) -> None:
         async def teardown() -> None:
             self.__client = None
+            self.__guard.forget(id(self))
             logger.trace("Temporal client closed")
 
         await self.__lifecycle.close(teardown)

@@ -592,7 +592,16 @@ class PostgresClient(PostgresClientPort):
             if self.__pool is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
                     self.__guard = transport_guard
 
                 return
@@ -619,9 +628,6 @@ class PostgresClient(PostgresClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             dsn = transport.apply(dsn, guard.policy)
             leg = transport.leg(dsn, target=transport_target)
-            guard.admit(leg)
-            self.__leg = leg
-            self.__guard = guard
 
             self.__returned_at = (
                 WeakKeyDictionary()
@@ -630,36 +636,45 @@ class PostgresClient(PostgresClientPort):
             )
             self.__idle_window = config.check_idle_after.total_seconds()
 
-            pool = AsyncConnectionPool(
-                conninfo=dsn,
-                open=False,
-                min_size=config.min_size,
-                max_size=config.max_size,
-                max_lifetime=config.max_lifetime.total_seconds(),
-                max_idle=config.max_idle.total_seconds(),
-                reconnect_timeout=config.reconnect_timeout.total_seconds(),
-                num_workers=config.num_workers,
-                configure=configure,
-                check=(
-                    _pool_check(
-                        lambda: pool,
-                        acquire_timeout,
-                        returned=self.__returned_at,
-                        idle_after=config.check_idle_after,
-                    )
-                    if config.check_on_checkout
-                    else None
-                ),
-                reset=_pool_reset_transaction_attributes,
-            )
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg = leg
+                self.__guard = guard
+                pool = AsyncConnectionPool(
+                    conninfo=dsn,
+                    open=False,
+                    min_size=config.min_size,
+                    max_size=config.max_size,
+                    max_lifetime=config.max_lifetime.total_seconds(),
+                    max_idle=config.max_idle.total_seconds(),
+                    reconnect_timeout=config.reconnect_timeout.total_seconds(),
+                    num_workers=config.num_workers,
+                    configure=configure,
+                    check=(
+                        _pool_check(
+                            lambda: pool,
+                            acquire_timeout,
+                            returned=self.__returned_at,
+                            idle_after=config.check_idle_after,
+                        )
+                        if config.check_on_checkout
+                        else None
+                    ),
+                    reset=_pool_reset_transaction_attributes,
+                )
 
-            self.__acquire_timeout = acquire_timeout
+                self.__acquire_timeout = acquire_timeout
 
-            self.__gather_sem = asyncio.Semaphore(self.__max_concurrent_queries)
+                self.__gather_sem = asyncio.Semaphore(self.__max_concurrent_queries)
 
-            # Open before assigning so a failed open doesn't leave the guard
-            # satisfied with an unopened pool.
-            await pool.open()
+                # Open before assigning so a failed open doesn't leave the guard
+                # satisfied with an unopened pool.
+                await pool.open()
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             self.__pool = pool  # type: ignore[assignment]
             self.__opened += 1
             logger.trace("Postgres pool opened")
@@ -681,9 +696,14 @@ class PostgresClient(PostgresClientPort):
             if self.__pool is None:
                 return
 
-            await self.__pool.close()
-            self.__pool = None
-            self.__gather_sem = None
+            try:
+                await self.__pool.close()
+
+            finally:
+                self.__pool = None
+                self.__gather_sem = None
+                self.__guard.forget(id(self))
+
             logger.trace("Postgres pool closed")
 
     # ....................... #

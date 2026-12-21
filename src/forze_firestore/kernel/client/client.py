@@ -218,6 +218,8 @@ class FirestoreClient(FirestoreClientPort):
     __client: AsyncClient | None = attrs.field(default=None, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
     __project_id: str | None = attrs.field(default=None, init=False)
     __database_id: str | None = attrs.field(default=None, init=False)
 
@@ -281,7 +283,17 @@ class FirestoreClient(FirestoreClientPort):
             if self.__client is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 return
 
@@ -290,13 +302,20 @@ class FirestoreClient(FirestoreClientPort):
                 _check_emulator_host(host, allow_insecure=self.allow_insecure_emulator)
 
             leg = transport.leg(host, target=transport_target)
-            (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(leg)
-            self.__leg = leg
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
 
-            self.__project_id = project_id
-            self.__database_id = database
-            self.__lazy_tx = lazy_transaction
-            self.__client = AsyncClient(project=project_id, database=database)
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                self.__project_id = project_id
+                self.__database_id = database
+                self.__lazy_tx = lazy_transaction
+                self.__client = AsyncClient(project=project_id, database=database)
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             logger.trace(
                 "Firestore client connected",
                 project_id=project_id,
@@ -323,6 +342,7 @@ class FirestoreClient(FirestoreClientPort):
 
             self.__client.close()  # type: ignore[no-untyped-call]
             self.__client = None
+            self.__guard.forget(id(self))
             logger.trace("Firestore client closed")
 
     # ....................... #

@@ -148,6 +148,11 @@ class InferenceHttpClient(InferenceHttpClientPort):
     __injected: bool = attrs.field(default=False, init=False)
     __proxied: frozenset[str] = attrs.field(factory=frozenset, init=False)
     """The schemes an environment proxy carried when the client was built, which httpx keeps."""
+    __destinations: dict[tuple[str, str | None, int | None], str] = attrs.field(
+        factory=dict, init=False
+    )
+    """The additional origins the client admitted, by scheme/host/port, as a URL to admit
+    again when a guard swaps."""
 
     # ....................... #
 
@@ -198,40 +203,45 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 if not injected and policy.asks_for_context
                 else None
             )
-            guard.admit(leg, context=verify)
-            self.__leg, self.__verify = leg, verify
-            self.__guard = self.__built_with = guard
-            self.__target = transport_target
-            self.__injected = injected
-            # httpx reads the proxy environment once, as the client is built below.
-            self.__proxied = frozenset() if injected else env_proxied_schemes()
-            client_kwargs: dict[str, Any] = {
-                "base_url": base_url,
-                "timeout": httpx.Timeout(timeout_s),
-                "headers": dict(default_headers or {}),
-                "event_hooks": {"request": [self.__judge_destination]},
-            }
-
-            # On the client rather than a transport, so httpx keeps the environment proxy.
-            if verify is not None:
-                client_kwargs["verify"] = verify
-
-            used = transport_factory() if transport_factory is not None else transport
-            taken = True
-
-            if used is not None:
-                client_kwargs["transport"] = used
-
-            # The client owns the transport once it exists; until then nothing does, so a
-            # client that cannot be built, as for a base URL with no valid port, closes it.
             try:
-                self.__client = httpx.AsyncClient(**client_kwargs)
-                self.__transport = used
+                guard.admit(leg, owner=id(self), context=verify)
+                self.__leg, self.__verify = leg, verify
+                self.__guard = self.__built_with = guard
+                self.__target = transport_target
+                self.__injected = injected
+                # httpx reads the proxy environment once, as the client is built below.
+                self.__proxied = frozenset() if injected else env_proxied_schemes()
+                client_kwargs: dict[str, Any] = {
+                    "base_url": base_url,
+                    "timeout": httpx.Timeout(timeout_s),
+                    "headers": dict(default_headers or {}),
+                    "event_hooks": {"request": [self.__judge_destination]},
+                }
+
+                # On the client rather than a transport, so httpx keeps the environment proxy.
+                if verify is not None:
+                    client_kwargs["verify"] = verify
+
+                used = transport_factory() if transport_factory is not None else transport
+                taken = True
+
+                if used is not None:
+                    client_kwargs["transport"] = used
+
+                # The client owns the transport once it exists; until then nothing does, so a
+                # client that cannot be built, as for a base URL with no valid port, closes it.
+                try:
+                    self.__client = httpx.AsyncClient(**client_kwargs)
+                    self.__transport = used
+
+                except BaseException:
+                    if used is not None:
+                        await used.aclose()
+
+                    raise
 
             except BaseException:
-                if used is not None:
-                    await used.aclose()
-
+                guard.forget(id(self))
                 raise
 
         try:
@@ -249,11 +259,43 @@ class InferenceHttpClient(InferenceHttpClientPort):
         # Opened by an earlier call: a guard this one brings judges the open leg too, and every
         # request to another origin from then on.
         if not taken and transport_guard is not None and self.__leg is not None:
-            transport_guard.admit(
-                attrs.evolve(self.__leg, target=transport_target), context=self.__verify
-            )
-            self.__guard = transport_guard
-            self.__target = transport_target
+            adopted_guard = transport_guard
+
+            async def adopt() -> None:
+                if self.__client is None or self.__leg is None:
+                    return
+
+                leg = attrs.evolve(self.__leg, target=transport_target)
+                origin_legs = [
+                    endpoint_leg(
+                        url,
+                        target=transport_target,
+                        guard=self.__built_with,
+                        injected=self.__injected,
+                        proxied_schemes=self.__proxied,
+                    )
+                    for url in self.__destinations.values()
+                ]
+                previous = self.__guard
+
+                with previous.changing(adopted_guard):
+                    adopted_guard.check(leg)
+
+                    for origin_leg in origin_legs:
+                        adopted_guard.check(origin_leg)
+
+                    if adopted_guard is not previous:
+                        previous.forget(id(self))
+
+                    adopted_guard.admit(leg, owner=id(self), context=self.__verify)
+
+                    for origin_leg in origin_legs:
+                        adopted_guard.admit(origin_leg, owner=id(self), context=self.__verify)
+
+                self.__guard = adopted_guard
+                self.__target = transport_target
+
+            await self.__lifecycle.initialize(adopt, ready=lambda: self.__client is None)
 
     # ....................... #
 
@@ -262,16 +304,19 @@ class InferenceHttpClient(InferenceHttpClientPort):
 
         # Another scheme, host or port is a leg of its own, as for a path given as a full URL.
         if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+            leg = endpoint_leg(
+                str(url),
+                target=self.__target,
+                guard=self.__built_with,
+                injected=self.__injected,
+                proxied_schemes=self.__proxied,
+            )
             self.__guard.admit(
-                endpoint_leg(
-                    str(url),
-                    target=self.__target,
-                    guard=self.__built_with,
-                    injected=self.__injected,
-                    proxied_schemes=self.__proxied,
-                ),
+                leg,
+                owner=id(self),
                 context=self.__verify,
             )
+            self.__destinations[(url.scheme, url.host, url.port)] = str(url)
 
     # ....................... #
 
@@ -334,9 +379,14 @@ class InferenceHttpClient(InferenceHttpClientPort):
 
     async def aclose(self) -> None:
         if self.__client is not None:
-            await self.__client.aclose()
-            self.__client = None
-            self.__transport = None
+            try:
+                await self.__client.aclose()
+
+            finally:
+                self.__client = None
+                self.__transport = None
+                self.__guard.forget(id(self))
+                self.__destinations.clear()
 
     async def close(self) -> None:
         await self.__lifecycle.close(self.aclose)

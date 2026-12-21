@@ -154,6 +154,8 @@ class RabbitMQClient(RabbitMQClientPort):
     __context: ssl.SSLContext | None = attrs.field(default=None, init=False)
     """The context the open connection's handshakes run on, where forze built it."""
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     # ....................... #
     # Lifecycle
@@ -191,16 +193,27 @@ class RabbitMQClient(RabbitMQClientPort):
             policy = guard.policy_for(transport_target)
             leg = transport.leg(resolved_dsn, target=transport_target, policy=policy)
             context = transport.context(resolved_dsn, policy)
-            guard.admit(leg, context=context)
-            self.__leg, self.__ca_file, self.__context = leg, guard.policy.ca_file, context
-            opened = True
 
-            self.__config = config
-            self.__connection = await connect_robust(
-                _with_heartbeat(resolved_dsn, config.heartbeat),
-                timeout=config.connect_timeout.total_seconds(),
-                ssl_context=context,
-            )
+            try:
+                guard.admit(leg, owner=id(self), context=context)
+                self.__leg, self.__ca_file, self.__context, self.__guard = (
+                    leg,
+                    guard.policy.ca_file,
+                    context,
+                    guard,
+                )
+                opened = True
+                self.__config = config
+                self.__connection = await connect_robust(
+                    _with_heartbeat(resolved_dsn, config.heartbeat),
+                    timeout=config.connect_timeout.total_seconds(),
+                    ssl_context=context,
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             logger.trace("RabbitMQ connection opened")
 
         await self.__lifecycle.initialize(
@@ -213,14 +226,21 @@ class RabbitMQClient(RabbitMQClientPort):
             # A probe under this guard trusts its policy's CA file, not the one the open client's
             # context was built with, so it measures that client only where the two agree.
             anchored = transport_guard.policy.ca_file == self.__ca_file
-            transport_guard.admit(
-                attrs.evolve(
-                    self.__leg,
-                    target=transport_target,
-                    accepts_context=self.__leg.accepts_context and anchored,
-                ),
-                context=self.__context,
+            leg = attrs.evolve(
+                self.__leg,
+                target=transport_target,
+                accepts_context=self.__leg.accepts_context and anchored,
             )
+            previous = self.__guard
+
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
+
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self), context=self.__context)
+            self.__guard = transport_guard
 
     # ....................... #
 
@@ -230,37 +250,60 @@ class RabbitMQClient(RabbitMQClientPort):
     # ....................... #
 
     async def __teardown(self) -> None:
-        # Return unacked deliveries to the broker *before* tearing the
-        # channel down: nack(requeue=True) makes them redeliverable
-        # immediately instead of only after the broker notices the
-        # connection drop. Best-effort — close() must never raise.
-        await self.__nack_pending_on_close()
-
+        cancelled: asyncio.CancelledError | None = None
+        forget = self.__connection is None or self.__connection.is_closed
         try:
-            if self.__pending_channel is not None and not self.__pending_channel.is_closed:
-                await self.__pending_channel.close()
-        except Exception as e:
-            logger.warning("RabbitMQ close: pending channel close failed: %s", e)
+            # Return unacked deliveries to the broker *before* tearing the
+            # channel down: nack(requeue=True) makes them redeliverable
+            # immediately instead of only after the broker notices the
+            # connection drop. Best-effort — close() must never raise.
+            try:
+                await self.__nack_pending_on_close()
+            except asyncio.CancelledError as error:
+                cancelled = error
 
-        self.__pending_channel = None
+            if cancelled is None:
+                try:
+                    if self.__pending_channel is not None and not self.__pending_channel.is_closed:
+                        await self.__pending_channel.close()
+                except asyncio.CancelledError as error:
+                    cancelled = error
+                except Exception as e:
+                    logger.warning("RabbitMQ close: pending channel close failed: %s", e)
 
-        try:
-            if self.__connection is not None and not self.__connection.is_closed:
-                await self.__connection.close()
-        except Exception as e:
-            logger.warning("RabbitMQ close: connection close failed: %s", e)
+            if cancelled is None:
+                self.__pending_channel = None
+                forget = True
+                connection = self.__connection
 
-        self.__connection = None
-        logger.trace("RabbitMQ connection closed")
+                try:
+                    if connection is not None and not connection.is_closed:
+                        await connection.close()
+                except asyncio.CancelledError as error:
+                    cancelled = error
+                    self.__connection = None
+                except Exception as e:
+                    logger.warning("RabbitMQ close: connection close failed: %s", e)
 
-        async with self.__pending_lock:
-            self.__pending.clear()
-            self.__pending_watermark_warned = False
+                if cancelled is None:
+                    self.__connection = None
+                    logger.trace("RabbitMQ connection closed")
 
-        # A fresh connection must re-declare the DLX topology, and a fresh run
-        # should surface the no-poison-sink warning again.
-        self.__dead_letter_ready = False
-        self.__poison_drop_warned_queues.clear()
+                # A fresh connection must re-declare the DLX topology, and a fresh run
+                # should surface the no-poison-sink warning again.
+                self.__dead_letter_ready = False
+                self.__poison_drop_warned_queues.clear()
+                self.__pending_watermark_warned = False
+
+                async with self.__pending_lock:
+                    self.__pending.clear()
+
+        finally:
+            if forget:
+                self.__guard.forget(id(self))
+
+        if cancelled is not None:
+            raise cancelled
 
     # ....................... #
 

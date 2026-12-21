@@ -93,6 +93,8 @@ class Neo4jClient(Neo4jClientPort):
     """The leg admitted when the driver opened; a guard a later call brings judges it again."""
     _ca_file: str | None = attrs.field(default=None, init=False, repr=False)
     """The policy CA file the open driver's context was built with, if any."""
+    _guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False, repr=False)
+    """The guard holding the open driver's admitted leg."""
 
     # ....................... #
 
@@ -140,33 +142,50 @@ class Neo4jClient(Neo4jClientPort):
                     # driver's context was built with, so it measures that driver only where the
                     # two agree.
                     anchored = transport_guard.policy.ca_file == self._ca_file
-                    transport_guard.admit(
-                        attrs.evolve(
-                            self._leg,
-                            target=transport_target,
-                            accepts_context=self._leg.accepts_context and anchored,
-                        )
+                    leg = attrs.evolve(
+                        self._leg,
+                        target=transport_target,
+                        accepts_context=self._leg.accepts_context and anchored,
                     )
+                    previous = self._guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self._guard = transport_guard
 
                 return
 
             resolved = uri.get_secret_value() if isinstance(uri, SecretStr) else uri
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(resolved, target=transport_target, policy=guard.policy)
-            guard.admit(leg)
-            self._leg, self._ca_file = leg, guard.policy.ca_file
-            connect_uri, tls_options = transport.connect(resolved, guard.policy)
 
-            self._config = config
-            self._driver = AsyncGraphDatabase.driver(  # pyright: ignore[reportUnknownMemberType]
-                connect_uri,
-                auth=auth,
-                **tls_options,
-                max_connection_pool_size=config.max_connection_pool_size,
-                connection_acquisition_timeout=config.connection_acquisition_timeout.total_seconds(),
-                connection_timeout=config.connection_timeout.total_seconds(),
-                max_transaction_retry_time=config.max_transaction_retry_time.total_seconds(),
-            )
+            try:
+                guard.admit(leg, owner=id(self))
+                self._leg, self._ca_file, self._guard = leg, guard.policy.ca_file, guard
+                connect_uri, tls_options = transport.connect(resolved, guard.policy)
+
+                self._config = config
+                self._driver = AsyncGraphDatabase.driver(  # pyright: ignore[reportUnknownMemberType]
+                    connect_uri,
+                    auth=auth,
+                    **tls_options,
+                    max_connection_pool_size=config.max_connection_pool_size,
+                    connection_acquisition_timeout=config.connection_acquisition_timeout.total_seconds(),
+                    connection_timeout=config.connection_timeout.total_seconds(),
+                    max_transaction_retry_time=config.max_transaction_retry_time.total_seconds(),
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                self._leg, self._ca_file = None, None
+                self._guard = DEFAULT_TRANSPORT_GUARD
+                raise
+
             logger.trace("Neo4j driver connected")
 
     # ....................... #
@@ -174,9 +193,15 @@ class Neo4jClient(Neo4jClientPort):
     async def close(self) -> None:
         async with self._init_lock:
             if self._driver is not None:
-                await self._driver.close()
-                self._driver = None
-                logger.trace("Neo4j driver closed")
+                try:
+                    await self._driver.close()
+
+                finally:
+                    self._driver = None
+                    self._guard.forget(id(self))
+                    self._leg, self._ca_file = None, None
+                    self._guard = DEFAULT_TRANSPORT_GUARD
+                    logger.trace("Neo4j driver closed")
 
     # ....................... #
 

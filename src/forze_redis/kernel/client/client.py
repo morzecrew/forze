@@ -100,6 +100,8 @@ class RedisClient(RedisClientPort):
     __client: Redis | None = attrs.field(default=None, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     __ctx_pipe: ContextVar[Pipeline | None] = attrs.field(
         factory=lambda: ContextVar("redis_pipe", default=None),
@@ -148,7 +150,17 @@ class RedisClient(RedisClientPort):
             if self.__client is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 logger.trace("Client already initialized, skipping")
                 return
@@ -171,8 +183,6 @@ class RedisClient(RedisClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             fills = transport.client_options(dsn, guard.policy)
             leg = transport.leg(dsn, target=transport_target, options=fills)
-            guard.admit(leg)
-            self.__leg = leg
 
             # A blocking pool waits up to its timeout for a released connection; the plain
             # one refuses the moment `max_connections` are in use.
@@ -183,29 +193,37 @@ class RedisClient(RedisClientPort):
                 pool_class = BlockingConnectionPool
                 pool_kwargs["timeout"] = config.pool_timeout.total_seconds()
 
-            pool = pool_class.from_url(  # pyright: ignore[reportUnknownMemberType]
-                dsn,
-                max_connections=config.max_size,
-                **pool_kwargs,
-                socket_timeout=socket_timeout,
-                socket_connect_timeout=connect_timeout,
-                decode_responses=False,
-                encoding="utf-8",
-                health_check_interval=health_check_interval,
-                socket_keepalive=config.socket_keepalive,
-                retry_on_timeout=config.retry_on_timeout,
-                client_name=config.client_name,
-                **fills,
-            )
-            client = Redis(connection_pool=pool)
-
-            # Ping before assigning so a failed ping doesn't leave the guard
-            # satisfied with an unverified client.
             try:
-                await client.ping()  # type: ignore[misc]
+                guard.admit(leg, owner=id(self))
+                self.__leg = leg
+                self.__guard = guard
+                pool = pool_class.from_url(  # pyright: ignore[reportUnknownMemberType]
+                    dsn,
+                    max_connections=config.max_size,
+                    **pool_kwargs,
+                    socket_timeout=socket_timeout,
+                    socket_connect_timeout=connect_timeout,
+                    decode_responses=False,
+                    encoding="utf-8",
+                    health_check_interval=health_check_interval,
+                    socket_keepalive=config.socket_keepalive,
+                    retry_on_timeout=config.retry_on_timeout,
+                    client_name=config.client_name,
+                    **fills,
+                )
+                client = Redis(connection_pool=pool)
+
+                # Ping before assigning so a failed ping doesn't leave the guard
+                # satisfied with an unverified client.
+                try:
+                    await client.ping()  # type: ignore[misc]
+
+                except BaseException:
+                    await pool.disconnect()
+                    raise
 
             except BaseException:
-                await pool.disconnect()
+                guard.forget(id(self))
                 raise
 
             self.__pool = pool
@@ -260,19 +278,45 @@ class RedisClient(RedisClientPort):
         async with self.__init_lock:
             self.__script_registry.clear()
 
-            if self.__invalidation_hub is not None:
-                await self.__invalidation_hub.stop()
-                self.__invalidation_hub = None
+            hub = self.__invalidation_hub
+            client = self.__client
+            pool = self.__pool
 
-            if self.__client is not None:
+            # Clear the fields before the first await: a cancellation that interrupts a
+            # teardown step must not leave the client looking open to a later initialize,
+            # while the guard's forget below has already run.
+            self.__invalidation_hub = None
+            self.__client = None
+            self.__pool = None
+
+            error: BaseException | None = None
+
+            if hub is not None:
+                try:
+                    await asyncio.shield(hub.stop())
+                except BaseException as exc:
+                    error = exc
+
+            if client is not None:
                 logger.trace("Client found, closing")
-                await self.__client.aclose()
-                self.__client = None
+                try:
+                    await asyncio.shield(client.aclose())
+                except BaseException as exc:
+                    if error is None:
+                        error = exc
 
-            if self.__pool is not None:
+            if pool is not None:
                 logger.trace("Pool found, disconnecting")
-                await self.__pool.disconnect(inuse_connections=True)
-                self.__pool = None
+                try:
+                    await asyncio.shield(pool.disconnect(inuse_connections=True))
+                except BaseException as exc:
+                    if error is None:
+                        error = exc
+
+            self.__guard.forget(id(self))
+
+            if error is not None:
+                raise error
 
             logger.trace("Client closed successfully")
 

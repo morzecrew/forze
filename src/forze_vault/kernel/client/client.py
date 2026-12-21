@@ -127,6 +127,8 @@ class VaultClient(VaultClientPort):
     _lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     _leg: TransportLeg | None = attrs.field(default=None, init=False, repr=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    _guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False, repr=False)
+    """The guard holding the open client's admitted leg."""
     _verify: bool | str = attrs.field(default=True, init=False, repr=False)
     """``config.verify``, with the policy's CA file where it is left ``True``."""
     _renew_task: asyncio.Task[None] | None = attrs.field(default=None, init=False, repr=False)
@@ -161,13 +163,19 @@ class VaultClient(VaultClientPort):
                 policy=guard.policy,
                 target=transport_target,
             )
-            guard.admit(leg)
-            self._leg = leg
-            opened = True
-            self._client = await asyncio.to_thread(self._create_client)
+            try:
+                guard.admit(leg, owner=id(self))
+                self._leg, self._guard = leg, guard
+                opened = True
+                self._client = await asyncio.to_thread(self._create_client)
 
-            if self.config.renew_token:
-                await self._start_token_renewal()
+                if self.config.renew_token:
+                    await self._start_token_renewal()
+
+            except BaseException:
+                self._client = None
+                guard.forget(id(self))
+                raise
 
             logger.trace("Vault client connected")
 
@@ -178,7 +186,17 @@ class VaultClient(VaultClientPort):
 
         # Opened by an earlier call: a guard this one brings judges the open leg too.
         if not opened and transport_guard is not None and self._leg is not None:
-            transport_guard.admit(attrs.evolve(self._leg, target=transport_target))
+            leg = attrs.evolve(self._leg, target=transport_target)
+            previous = self._guard
+
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
+
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self))
+            self._guard = transport_guard
 
     # ....................... #
 
@@ -210,14 +228,17 @@ class VaultClient(VaultClientPort):
             # client so renewal never races a torn-down client.
             task, self._renew_task = self._renew_task, None
 
-            if task is not None:
-                task.cancel()
+            try:
+                if task is not None:
+                    task.cancel()
 
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(task)
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.shield(task)
 
-            self._client = None
-            logger.trace("Vault client closed")
+            finally:
+                self._client = None
+                self._guard.forget(id(self))
+                logger.trace("Vault client closed")
 
         await self._lifecycle.close(teardown)
 

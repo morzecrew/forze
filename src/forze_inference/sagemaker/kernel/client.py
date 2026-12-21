@@ -127,6 +127,8 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     # ....................... #
 
@@ -162,51 +164,57 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
 
         async def setup() -> None:
             nonlocal opened
+            guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(endpoint_url, region_name, target=transport_target, config=config)
-            (transport_guard or DEFAULT_TRANSPORT_GUARD).admit(leg)
-            self.__leg = leg
-            opened = True
 
-            session = aioboto3.Session()
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                opened = True
+                session = aioboto3.Session()
 
-            # The caller's own session class, else the verifying one; merges keep it.
-            session_cls = getattr(config, "http_session_cls", AIOHTTPSession)
+                # The caller's own session class, else the verifying one; merges keep it.
+                session_cls = getattr(config, "http_session_cls", AIOHTTPSession)
 
-            if session_cls is AIOHTTPSession:
-                session_cls = http_session_cls()
+                if session_cls is AIOHTTPSession:
+                    session_cls = http_session_cls()
 
-            effective_config = PinnedSessionAioConfig(
-                http_session_cls=session_cls,
-                connector_args=getattr(config, "connector_args", None),
-            )
+                effective_config = PinnedSessionAioConfig(
+                    http_session_cls=session_cls,
+                    connector_args=getattr(config, "connector_args", None),
+                )
 
-            if config is not None:
-                effective_config = effective_config.merge(config)
+                if config is not None:
+                    effective_config = effective_config.merge(config)
 
-            # botocore sets Config attributes dynamically, so read via getattr.
-            if getattr(effective_config, "retries", None) is None:
-                # A caller config without explicit retries keeps the no-retry pin
-                # (merge only fills the retries slot; every set option is preserved).
-                effective_config = effective_config.merge(_SINGLE_ATTEMPT_CONFIG)
+                # botocore sets Config attributes dynamically, so read via getattr.
+                if getattr(effective_config, "retries", None) is None:
+                    # A caller config without explicit retries keeps the no-retry pin
+                    # (merge only fills the retries slot; every set option is preserved).
+                    effective_config = effective_config.merge(_SINGLE_ATTEMPT_CONFIG)
 
-            client_kwargs: dict[str, Any] = {"config": effective_config}
+                client_kwargs: dict[str, Any] = {"config": effective_config}
 
-            if region_name is not None:
-                client_kwargs["region_name"] = region_name
+                if region_name is not None:
+                    client_kwargs["region_name"] = region_name
 
-            if endpoint_url is not None:
-                client_kwargs["endpoint_url"] = endpoint_url
+                if endpoint_url is not None:
+                    client_kwargs["endpoint_url"] = endpoint_url
 
-            if access_key_id is not None:
-                client_kwargs["aws_access_key_id"] = access_key_id
+                if access_key_id is not None:
+                    client_kwargs["aws_access_key_id"] = access_key_id
 
-            if secret_access_key is not None:
-                client_kwargs["aws_secret_access_key"] = secret_access_key.get_secret_value()
+                if secret_access_key is not None:
+                    client_kwargs["aws_secret_access_key"] = secret_access_key.get_secret_value()
 
-            # aioboto3 ships no sagemaker-runtime stubs; the client is honestly untyped.
-            cm = cast(Any, session).client("sagemaker-runtime", **client_kwargs)
-            self.__client = await cm.__aenter__()
-            self.__client_cm = cm
+                # aioboto3 ships no sagemaker-runtime stubs; the client is honestly untyped.
+                cm = cast(Any, session).client("sagemaker-runtime", **client_kwargs)
+                self.__client = await cm.__aenter__()
+                self.__client_cm = cm
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
 
         await self.__lifecycle.initialize(
             setup,
@@ -215,7 +223,17 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
 
         # Opened by an earlier call: a guard this one brings judges the open leg too.
         if not opened and transport_guard is not None and self.__leg is not None:
-            transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+            leg = attrs.evolve(self.__leg, target=transport_target)
+            previous = self.__guard
+
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
+
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self))
+            self.__guard = transport_guard
 
     # ....................... #
 
@@ -295,9 +313,13 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
 
     async def aclose(self) -> None:
         if self.__client_cm is not None:
-            await self.__client_cm.__aexit__(None, None, None)
-            self.__client_cm = None
-            self.__client = None
+            try:
+                await self.__client_cm.__aexit__(None, None, None)
+
+            finally:
+                self.__client_cm = None
+                self.__client = None
+                self.__guard.forget(id(self))
 
     async def close(self) -> None:
         await self.__lifecycle.close(self.aclose)

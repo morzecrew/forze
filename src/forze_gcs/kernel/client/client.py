@@ -206,6 +206,8 @@ class GCSClient(GCSClientPort):
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
     __ca_file: str | None = attrs.field(default=None, init=False)
     """The policy CA file the open session's context was built with, if any."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
     __context: ssl.SSLContext | None = attrs.field(default=None, init=False)
     """The context the open session's handshakes run on, where forze built it."""
     __project_id: str | None = attrs.field(default=None, init=False)
@@ -278,38 +280,49 @@ class GCSClient(GCSClientPort):
                 api_root, api_is_dev=api_is_dev, target=transport_target, policy=policy
             )
             context = transport.context(leg, policy)
-            guard.admit(leg, context=context)
-            self.__leg, self.__ca_file, self.__context = leg, guard.policy.ca_file, context
-            opened = True
-
-            key_file = service_file
-
-            if key_file is None and config is not None:
-                key_file = config.service_file
-
-            self.__session = transport.session(context)
 
             try:
-                # `api_is_dev` is always explicit: left out, the library treats any api_root
-                # as an emulator.
-                self.__storage = Storage(
-                    service_file=key_file,
-                    # The library types its session as requests' where it is built for REST.
-                    session=cast(Any, self.__session),
-                    api_root=api_root,
-                    api_is_dev=api_is_dev,
+                guard.admit(leg, owner=id(self), context=context)
+                self.__leg, self.__ca_file, self.__context, self.__guard = (
+                    leg,
+                    guard.policy.ca_file,
+                    context,
+                    guard,
                 )
+                opened = True
+                key_file = service_file
+
+                if key_file is None and config is not None:
+                    key_file = config.service_file
+
+                self.__session = transport.session(context)
+
+                try:
+                    # `api_is_dev` is always explicit: left out, the library treats any api_root
+                    # as an emulator.
+                    self.__storage = Storage(
+                        service_file=key_file,
+                        # The library types its session as requests' where it is built for REST.
+                        session=cast(Any, self.__session),
+                        api_root=api_root,
+                        api_is_dev=api_is_dev,
+                    )
+
+                except BaseException:
+                    # A key file that does not load leaves no session open behind it.
+                    if self.__session is not None:
+                        await self.__session.close()
+                        self.__session = None
+
+                    raise
+
+                # Taken over only once the client is built, so a failed call leaves it to the caller.
+                self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
 
             except BaseException:
-                # A key file that does not load leaves no session open behind it.
-                if self.__session is not None:
-                    await self.__session.close()
-                    self.__session = None
-
+                guard.forget(id(self))
                 raise
 
-            # Taken over only once the client is built, so a failed call leaves it to the caller.
-            self.__credential_path = OwnedTempPath(path=key_file, owned=service_file_owned)
             logger.trace("GCS client connected", project_id=project_id)
 
         await self.__lifecycle.initialize(
@@ -322,14 +335,21 @@ class GCSClient(GCSClientPort):
             # A probe under this guard trusts its policy's CA file, not the one the open client's
             # context was built with, so it measures that client only where the two agree.
             anchored = transport_guard.policy.ca_file == self.__ca_file
-            transport_guard.admit(
-                attrs.evolve(
-                    self.__leg,
-                    target=transport_target,
-                    accepts_context=self.__leg.accepts_context and anchored,
-                ),
-                context=self.__context,
+            leg = attrs.evolve(
+                self.__leg,
+                target=transport_target,
+                accepts_context=self.__leg.accepts_context and anchored,
             )
+            previous = self.__guard
+
+            with previous.changing(transport_guard):
+                transport_guard.check(leg)
+
+                if transport_guard is not previous:
+                    previous.forget(id(self))
+
+                transport_guard.admit(leg, owner=id(self), context=self.__context)
+            self.__guard = transport_guard
 
     # ....................... #
 
@@ -357,38 +377,41 @@ class GCSClient(GCSClientPort):
         cred_error: Exception | None = None
 
         try:
-            if storage is not None:
-                try:
-                    await storage.close()
+            try:
+                if storage is not None:
+                    try:
+                        await storage.close()
 
-                except Exception as e:
-                    close_error = e
+                    except Exception as e:
+                        close_error = e
 
-                finally:
-                    self.__storage = None
+                    finally:
+                        self.__storage = None
+
+            finally:
+                # The storage client leaves a session it was handed open, even when its close is
+                # cancelled.
+                if session is not None:
+                    try:
+                        await session.close()
+
+                    except Exception as e:
+                        close_error = close_error or e
+
+                    finally:
+                        self.__session = None
+
+            try:
+                self.__credential_path.release()
+                self.__credential_path = OwnedTempPath.empty()
+                self.__project_id = None
+                self.__config = None
+
+            except Exception as e:
+                cred_error = e
 
         finally:
-            # The storage client leaves a session it was handed open, even when its close is
-            # cancelled.
-            if session is not None:
-                try:
-                    await session.close()
-
-                except Exception as e:
-                    close_error = close_error or e
-
-                finally:
-                    self.__session = None
-
-        try:
-            self.__credential_path.release()
-            self.__credential_path = OwnedTempPath.empty()
-            self.__project_id = None
-            self.__config = None
-
-        except Exception as e:
-            cred_error = e
-
+            self.__guard.forget(id(self))
         errors = [e for e in (close_error, cred_error) if e is not None]
 
         if len(errors) == 1:

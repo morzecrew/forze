@@ -162,6 +162,8 @@ class BigQueryClient(BigQueryClientPort):
         factory=OwnedTempPath.empty,
         init=False,
     )
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
     __api_root: str | None = attrs.field(default=None, init=False)
     __api_is_dev: bool = attrs.field(default=False, init=False)
     __session: Any = attrs.field(default=None, init=False)
@@ -217,13 +219,21 @@ class BigQueryClient(BigQueryClientPort):
                     # session's context was built with, so it measures that session only where
                     # the two agree.
                     anchored = transport_guard.policy.ca_file == self.__ca_file
-                    transport_guard.admit(
-                        attrs.evolve(
-                            self.__leg,
-                            target=transport_target,
-                            accepts_context=self.__leg.accepts_context and anchored,
-                        )
+                    leg = attrs.evolve(
+                        self.__leg,
+                        target=transport_target,
+                        accepts_context=self.__leg.accepts_context and anchored,
                     )
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 return
 
@@ -231,16 +241,22 @@ class BigQueryClient(BigQueryClientPort):
             api_root, api_is_dev = emulator_root(allow_insecure=self.allow_insecure_emulator)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(api_root, target=transport_target, policy=guard.policy)
-            guard.admit(leg)
-            session = transport.session(leg, guard.policy)
-            self.__leg, self.__ca_file = leg, guard.policy.ca_file
 
-            self.__project_id = project_id
-            self.__config = cfg
-            self.__credential_path = OwnedTempPath(
-                path=service_file,
-                owned=service_file_owned,
-            )
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
+                session = transport.session(leg, guard.policy)
+
+                self.__project_id = project_id
+                self.__config = cfg
+                self.__credential_path = OwnedTempPath(
+                    path=service_file,
+                    owned=service_file_owned,
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
 
             self.__api_root = api_root
             self.__api_is_dev = api_is_dev
@@ -266,29 +282,33 @@ class BigQueryClient(BigQueryClientPort):
             cred_error: Exception | None = None
 
             try:
-                session = self.__session
+                try:
+                    session = self.__session
 
-                if session is not None:
-                    await session.close()
+                    if session is not None:
+                        await session.close()
 
-            except Exception as exc:
-                session_error = exc
+                except Exception as exc:
+                    session_error = exc
+
+                finally:
+                    self.__session = None
+
+                try:
+                    self.__credential_path.release()
+
+                except Exception as exc:
+                    cred_error = exc
+
+                finally:
+                    self.__credential_path = OwnedTempPath.empty()
+                    self.__project_id = None
+                    self.__config = None
+                    self.__api_root = None
+                    self.__api_is_dev = False
 
             finally:
-                self.__session = None
-
-            try:
-                self.__credential_path.release()
-
-            except Exception as exc:
-                cred_error = exc
-
-            finally:
-                self.__credential_path = OwnedTempPath.empty()
-                self.__project_id = None
-                self.__config = None
-                self.__api_root = None
-                self.__api_is_dev = False
+                self.__guard.forget(id(self))
 
             errors = [e for e in (session_error, cred_error) if e is not None]
 

@@ -62,6 +62,8 @@ class AwsKmsClient(AwsKmsClientPort):
     __session: aioboto3.Session | None = attrs.field(default=None, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     __persistent_client: AsyncKmsClient | None = attrs.field(default=None, init=False)
     """Long-lived KMS client opened by :meth:`initialize`, shared by all callers."""
@@ -109,7 +111,17 @@ class AwsKmsClient(AwsKmsClientPort):
             if self.__session is not None:
                 # Opened by an earlier call: a guard this one brings judges the open leg too.
                 if transport_guard is not None and self.__leg is not None:
-                    transport_guard.admit(attrs.evolve(self.__leg, target=transport_target))
+                    leg = attrs.evolve(self.__leg, target=transport_target)
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 return
 
@@ -120,31 +132,36 @@ class AwsKmsClient(AwsKmsClientPort):
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(endpoint, cfg.region_name, target=transport_target)
-            guard.admit(leg)
-            self.__leg = leg
-
-            aio_config = cfg.to_aio_config()
-
-            self.__opts = AwsKmsConnectionOpts(
-                endpoint=endpoint,
-                access_key_id=access_key_id,
-                secret_access_key=secret_access_key,
-                config=aio_config,
-            )
-            self.__session = aioboto3.Session()
-
-            stack = AsyncExitStack()
 
             try:
-                self.__persistent_client = await stack.enter_async_context(
-                    self.__create_client_cm()
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                aio_config = cfg.to_aio_config()
+
+                self.__opts = AwsKmsConnectionOpts(
+                    endpoint=endpoint,
+                    access_key_id=access_key_id,
+                    secret_access_key=secret_access_key,
+                    config=aio_config,
                 )
+                self.__session = aioboto3.Session()
+
+                stack = AsyncExitStack()
+
+                try:
+                    self.__persistent_client = await stack.enter_async_context(
+                        self.__create_client_cm()
+                    )
+
+                except BaseException:
+                    await stack.aclose()
+                    self.__persistent_client = None
+                    self.__session = None
+                    self.__opts = None
+                    raise
 
             except BaseException:
-                await stack.aclose()
-                self.__persistent_client = None
-                self.__session = None
-                self.__opts = None
+                guard.forget(id(self))
                 raise
 
             self.__exit_stack = stack
@@ -167,6 +184,7 @@ class AwsKmsClient(AwsKmsClientPort):
             finally:
                 self.__session = None
                 self.__opts = None
+                self.__guard.forget(id(self))
 
             logger.trace("AWS KMS client closed")
 

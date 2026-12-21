@@ -54,6 +54,11 @@ def _merge_url(base_url: str | None, url: str) -> str:
     return f"{base_url.rstrip('/')}/{url.lstrip('/')}"
 
 
+def _origin_url(url: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, "", "", ""))
+
+
 # ....................... #
 
 
@@ -616,6 +621,10 @@ class HttpClient(HttpClientPort):
     the guard that refused it and whether it is the client's own (base URL) leg. A destination
     under one is judged under that guard, on the connection it actually runs on, until admitted
     again."""
+    __destinations: list[tuple[str, str, ssl.SSLContext | None]] = attrs.field(
+        factory=list, init=False
+    )
+    """Additional destination origins admitted by the request hook, for guard replacement."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
     __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
@@ -742,49 +751,55 @@ class HttpClient(HttpClientPort):
             self.__held = {}
             lanes: list[tuple[str, ssl.SSLContext]] = []
 
-            if base_url is not None:
-                self.__admit(base_url, transport_target)
+            try:
+                if base_url is not None:
+                    self.__admit(base_url, transport_target)
 
-            for service_url, service_target in self.__services:
-                if (held := self.__lane_context(service_target)) is not None:
-                    lanes.append((service_url, held))
+                for service_url, service_target in self.__services:
+                    if (held := self.__lane_context(service_target)) is not None:
+                        lanes.append((service_url, held))
 
-                self.__admit(service_url, service_target, held)
+                    self.__admit(service_url, service_target, held)
 
-            cfg = config or HttpConfig()
-            self.__base_url = base_url
-            self.__max_response_bytes = cfg.max_response_bytes
-            self.__retry_after_headers = cfg.retry_after_headers
-            self.__default_headers = dict(default_headers or {})
+                cfg = config or HttpConfig()
+                self.__base_url = base_url
+                self.__max_response_bytes = cfg.max_response_bytes
+                self.__retry_after_headers = cfg.retry_after_headers
+                self.__default_headers = dict(default_headers or {})
 
-            # A cap holds only on codings decoded here step by step, so ask for no other.
-            if cfg.max_response_bytes is not None and not any(
-                name.lower() == "accept-encoding" for name in self.__default_headers
-            ):
-                self.__default_headers["Accept-Encoding"] = _ACCEPT_ENCODING_UNDER_CAP
+                # A cap holds only on codings decoded here step by step, so ask for no other.
+                if cfg.max_response_bytes is not None and not any(
+                    name.lower() == "accept-encoding" for name in self.__default_headers
+                ):
+                    self.__default_headers["Accept-Encoding"] = _ACCEPT_ENCODING_UNDER_CAP
 
-            timeout = httpx.Timeout(cfg.timeout.total_seconds())
-            self.__settings = {
-                "timeout": timeout,
-                "follow_redirects": cfg.follow_redirects,
-                "headers": self.__default_headers,
-            }
-            client_kwargs: dict[str, Any] = {
-                **self.__settings,
-                # httpx runs it before every hop, a followed redirect included.
-                "event_hooks": {"request": [self.__judge_destination]},
-            }
+                timeout = httpx.Timeout(cfg.timeout.total_seconds())
+                self.__settings = {
+                    "timeout": timeout,
+                    "follow_redirects": cfg.follow_redirects,
+                    "headers": self.__default_headers,
+                }
+                client_kwargs: dict[str, Any] = {
+                    **self.__settings,
+                    # httpx runs it before every hop, a followed redirect included.
+                    "event_hooks": {"request": [self.__judge_destination]},
+                }
 
-            if verify is not None:
-                client_kwargs["verify"] = verify
+                if verify is not None:
+                    client_kwargs["verify"] = verify
 
-            if base_url is not None:
-                client_kwargs["base_url"] = base_url
+                if base_url is not None:
+                    client_kwargs["base_url"] = base_url
 
-            if transport is not None:
-                client_kwargs["transport"] = transport
+                if transport is not None:
+                    client_kwargs["transport"] = transport
 
-            self.__client = httpx.AsyncClient(**client_kwargs)
+                self.__client = httpx.AsyncClient(**client_kwargs)
+
+            except BaseException:
+                guard.forget(id(self))
+                raise
+
             self.__transport = transport
 
             for service_url, held in lanes:
@@ -851,18 +866,41 @@ class HttpClient(HttpClientPort):
 
         legs = list(self.__services)
         base_own = self.__base_url is not None
+        previous_target = self.__target
 
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
 
+        prepared: list[tuple[str, str, ssl.SSLContext | None, TransportLeg]] = []
+
+        for url, leg_target in legs:
+            context = self.__service_context(leg_target)
+            prepared.append((url, leg_target, context, self.__leg(url, leg_target, context)))
+
+        refusal_legs = len(prepared)
+
+        for url, leg_target, context in self.__destinations:
+            adopted_target = target if leg_target == previous_target else leg_target
+            prepared.append(
+                (url, adopted_target, context, self.__leg(url, adopted_target, context))
+            )
+
+        previous = self.__guard
+
         try:
-            for url, leg_target in legs:
-                context = self.__service_context(leg_target)
-                guard.admit(self.__leg(url, leg_target, context), context=context)
+            with previous.changing(guard):
+                for _, _, _, leg in prepared:
+                    guard.check(leg)
+
+                if guard is not previous:
+                    previous.forget(id(self))
+
+                for _, _, context, leg in prepared:
+                    guard.admit(leg, owner=id(self), context=context)
 
         except BaseException as error:
             if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
-                for index, (url, leg_target) in enumerate(legs):
+                for index, (url, leg_target, _, _) in enumerate(prepared[:refusal_legs]):
                     if any(
                         each[:2] == (url, leg_target) and each[2] is guard
                         for each in self.__refused
@@ -874,9 +912,7 @@ class HttpClient(HttpClientPort):
             raise
 
         # What the open connections showed the old guard is reported to this one instead.
-        if guard is not self.__guard:
-            self.__guard.forget(id(self))
-
+        if guard is not previous:
             # Each keeps when it was first seen, so the new guard hears no old handshake as new.
             for _, reported in self.__seen.values():
                 reported.clear()
@@ -890,6 +926,11 @@ class HttpClient(HttpClientPort):
             if each[:2] not in admitted_legs and not (each[3] and each[0] == self.__base_url)
         ]
         self.__guard = guard
+        if target != previous_target:
+            self.__destinations = [
+                (url, target if leg_target == previous_target else leg_target, context)
+                for url, leg_target, context in self.__destinations
+            ]
         self.__target = target
         self.__observe_connections()
 
@@ -1061,7 +1102,7 @@ class HttpClient(HttpClientPort):
     def __admit(self, url: str, target: str, context: ssl.SSLContext | None = None) -> None:
         context = self.__verify if context is None else context
         self.__admitted = [each for each in self.__admitted if each != (url, target)]
-        self.__guard.admit(self.__leg(url, target, context), context=context)
+        self.__guard.admit(self.__leg(url, target, context), owner=id(self), context=context)
         self.__admitted.append((url, target))
 
     async def __judge_destination(
@@ -1100,7 +1141,14 @@ class HttpClient(HttpClientPort):
         held = [name for base, name in self.__services if _is_under(url, base)]
 
         for target in dict.fromkeys(held or [self.__target]):
-            self.__guard.admit(self.__leg(url, target, context), context=context)
+            self.__guard.admit(self.__leg(url, target, context), owner=id(self), context=context)
+            origin = _origin_url(url)
+
+            if not any(
+                existing == origin and seen_target == target and seen_context is context
+                for existing, seen_target, seen_context in self.__destinations
+            ):
+                self.__destinations.append((origin, target, context))
 
     def admit_service(
         self, base_url: str, *, target: str, transport_guard: TransportGuard | None = None
@@ -1224,26 +1272,30 @@ class HttpClient(HttpClientPort):
         if self.__client is not None:
             # Every client closes, whichever fails; the first failure is raised after.
             clients = (*dict.fromkeys(lane for _, _, lane in self.__lanes), self.__client)
-            closed = await asyncio.gather(
-                *(each.aclose() for each in clients), return_exceptions=True
-            )
-            self.__lanes = []
-            self.__held = {}
-            self.__verify = None
-            self.__verify_policy = None
-            self.__client = None
-            self.__transport = None
-            self.__base_url = None
-            self.__proxied = frozenset()
-            self.__admitted = []
-            self.__refused = []
-            # What its connections showed goes with them.
-            self.__guard.forget(id(self))
-            self.__observing = False
-            self.__seen = WeakKeyDictionary()
-            # Opened again, it holds no guard but one a call then brings.
-            self.__guard = DEFAULT_TRANSPORT_GUARD
-            logger.trace("HTTP client closed")
+            try:
+                closed = await asyncio.gather(
+                    *(each.aclose() for each in clients), return_exceptions=True
+                )
+
+            finally:
+                self.__lanes = []
+                self.__held = {}
+                self.__verify = None
+                self.__verify_policy = None
+                self.__client = None
+                self.__transport = None
+                self.__base_url = None
+                self.__proxied = frozenset()
+                self.__admitted = []
+                self.__refused = []
+                self.__destinations = []
+                # Its admitted legs go; what its connections showed ages out on its own.
+                self.__guard.forget_admitted(id(self))
+                self.__observing = False
+                self.__seen = WeakKeyDictionary()
+                # Opened again, it holds no guard but one a call then brings.
+                self.__guard = DEFAULT_TRANSPORT_GUARD
+                logger.trace("HTTP client closed")
 
             for outcome in closed:
                 if isinstance(outcome, BaseException):

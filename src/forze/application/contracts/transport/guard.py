@@ -2,7 +2,7 @@
 
 import ssl
 from collections.abc import Hashable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast, final
 
@@ -125,11 +125,23 @@ class TransportGuard:
 
     # ....................... #
 
+    def check(self, leg: TransportLeg) -> None:
+        """Return, warn, or refuse *leg*, recording no evidence.
+
+        Lets a client re-judge its open legs under a new guard before releasing the old
+        guard's evidence, so a refusal changes nothing.
+
+        :raises CoreException: As :meth:`admit` refuses.
+        """
+
+        self._decide(leg.target, self.findings(leg))
+
     def admit(
         self,
         leg: TransportLeg,
         *,
         tenant: Hashable | None = None,
+        owner: Hashable | None = None,
         context: ssl.SSLContext | None = None,
         alternative: bool = False,
     ) -> None:
@@ -142,6 +154,9 @@ class TransportGuard:
         :param tenant: For a tenant-routed pool, an opaque key for the tenant's client, which the
             evidence keeps in memory only and the pool hands to :meth:`forget` when it drops the
             client.
+        :param owner: For a direct client, an opaque key for the client, which the evidence
+            keeps in memory only and the client hands to :meth:`forget` when it closes or
+            fails to construct. Ignored when *tenant* is given.
         :param context: The context the leg's driver runs its handshakes on, where forze built
             it, from :meth:`policy_for`. A strict leg without one is refused, except a tenant
             pool's first admission, which the tenant's client settles (see
@@ -157,14 +172,34 @@ class TransportGuard:
 
         self._decide(leg.target, self.findings(leg))
 
-        if self.evidence is not None and not self.evidence.admitted(
-            leg,
-            self.policy,
-            tenant=tenant,
-            context=context,
-            refusing=self.refuses(leg.target),
-            alternative=alternative,
-        ):
+        if self.evidence is None:
+            return
+
+        # A test double of the evidence may implement the older ``admitted`` signature.
+        from .evidence import TransportEvidence
+
+        if isinstance(self.evidence, TransportEvidence):
+            admitted = self.evidence.admitted(
+                leg,
+                self.policy,
+                tenant=tenant,
+                owner=owner,
+                context=context,
+                refusing=self.refuses(leg.target),
+                alternative=alternative,
+            )
+
+        else:
+            admitted = self.evidence.admitted(
+                leg,
+                self.policy,
+                tenant=tenant,
+                context=context,
+                refusing=self.refuses(leg.target),
+                alternative=alternative,
+            )
+
+        if not admitted:
             self._decide(leg.target, (KEX_UNMET,))
 
     def strict_groups(self, target: str) -> tuple[str, ...] | None:
@@ -224,10 +259,44 @@ class TransportGuard:
 
     def forget(self, owner: Hashable) -> None:
         """Drop the key-exchange evidence *owner* holds: a tenant key :meth:`admit` was given, or
-        a client that observed its own connections."""
+        a client that admitted its legs or observed its own connections."""
 
         if self.evidence is not None:
             self.evidence.forget(owner)
+
+    def forget_admitted(self, owner: Hashable) -> None:
+        """Drop the admitted legs *owner* holds, keeping the sources its connections observed."""
+
+        if self.evidence is not None:
+            from .evidence import TransportEvidence
+
+            if isinstance(self.evidence, TransportEvidence):
+                self.evidence.forget_admitted(owner)
+
+            else:
+                self.evidence.forget(owner)
+
+    @contextmanager
+    def changing(self, replacement: "TransportGuard") -> Iterator[None]:
+        """Undo evidence changes on either guard's registry when the block raises."""
+
+        from .evidence import TransportEvidence
+
+        evidences: list[TransportEvidence] = []
+
+        for guard in (self, replacement):
+            evidence = guard.evidence
+
+            if isinstance(evidence, TransportEvidence) and all(
+                evidence is not seen for seen in evidences
+            ):
+                evidences.append(evidence)
+
+        with ExitStack() as stack:
+            for evidence in evidences:
+                stack.enter_context(evidence.transaction())
+
+            yield
 
     def admit_unjudged(self, target: str) -> None:
         """Return, warn, or refuse a leg no adapter can describe yet, as :meth:`admit` does.

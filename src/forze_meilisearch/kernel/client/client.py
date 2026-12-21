@@ -43,6 +43,8 @@ class MeilisearchClient(MeilisearchClientPort):
     """The leg admitted when the client opened; a guard a later call brings judges it again."""
     __ca_file: str | None = attrs.field(default=None, init=False)
     """The policy CA file the open client's context was built with, if any."""
+    __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
+    """The guard holding the open client's admitted leg."""
 
     # ....................... #
 
@@ -79,32 +81,48 @@ class MeilisearchClient(MeilisearchClientPort):
                     # client's context was built with, so it measures that client only where the
                     # two agree.
                     anchored = transport_guard.policy.ca_file == self.__ca_file
-                    transport_guard.admit(
-                        attrs.evolve(
-                            self.__leg,
-                            target=transport_target,
-                            accepts_context=self.__leg.accepts_context and anchored,
-                        )
+                    leg = attrs.evolve(
+                        self.__leg,
+                        target=transport_target,
+                        accepts_context=self.__leg.accepts_context and anchored,
                     )
+                    previous = self.__guard
+
+                    with previous.changing(transport_guard):
+                        transport_guard.check(leg)
+
+                        if transport_guard is not previous:
+                            previous.forget(id(self))
+
+                        transport_guard.admit(leg, owner=id(self))
+                    self.__guard = transport_guard
 
                 return
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(url, target=transport_target, policy=guard.policy)
-            guard.admit(leg)
-            self.__leg, self.__ca_file = leg, guard.policy.ca_file
 
-            key: str | None
+            try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
+                key: str | None
 
-            key = api_key.get_secret_value() if isinstance(api_key, SecretStr) else api_key
+                key = api_key.get_secret_value() if isinstance(api_key, SecretStr) else api_key
 
-            cfg = config or MeilisearchConfig()
-            self.__client = AsyncClient(
-                url,
-                key,
-                timeout=int(cfg.timeout.total_seconds()),
-                verify=transport.verify(guard.policy),
-            )
+                cfg = config or MeilisearchConfig()
+                self.__client = AsyncClient(
+                    url,
+                    key,
+                    timeout=int(cfg.timeout.total_seconds()),
+                    verify=transport.verify(guard.policy),
+                )
+
+            except BaseException:
+                guard.forget(id(self))
+                self.__leg, self.__ca_file = None, None
+                self.__guard = DEFAULT_TRANSPORT_GUARD
+                raise
+
             logger.trace("Meilisearch client connected", url=url)
 
     # ....................... #
@@ -122,9 +140,15 @@ class MeilisearchClient(MeilisearchClientPort):
     @exc_interceptor.coroutine("meilisearch.aclose")  # type: ignore[untyped-decorator]
     async def aclose(self) -> None:
         if self.__client is not None:
-            await self.__client.aclose()
-            self.__client = None
-            logger.trace("Meilisearch client closed")
+            try:
+                await self.__client.aclose()
+
+            finally:
+                self.__client = None
+                self.__guard.forget(id(self))
+                self.__leg, self.__ca_file = None, None
+                self.__guard = DEFAULT_TRANSPORT_GUARD
+                logger.trace("Meilisearch client closed")
 
     # ....................... #
 
