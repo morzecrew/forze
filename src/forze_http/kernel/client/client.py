@@ -240,14 +240,11 @@ def _refuse_declared_oversize(streaming: httpx.Response, max_bytes: int | None) 
 # ....................... #
 
 
-def _origin(parts: SplitResult) -> tuple[str, str | None, int | None]:
-    """Scheme, host and port of *parts*, the port filled in from the scheme when omitted."""
+def _origin(url: str, parts: SplitResult) -> tuple[str, str, int | None] | None:
+    """Scheme, canonical host and port of *url*, the port filled in from the scheme when
+    omitted; an explicit port 0 stays 0."""
 
-    return (
-        parts.scheme,
-        parts.hostname,
-        parts.port or {"http": 80, "https": 443}.get(parts.scheme),
-    )
+    return _canonical_origin(url, parts)
 
 
 # ....................... #
@@ -331,8 +328,8 @@ def _ipv4_literal(host: str) -> str | None:
     return ".".join(str((address >> shift) & 0xFF) for shift in (24, 16, 8, 0))
 
 
-def _refusal_host(raw_host: bytes) -> str | None:
-    """*raw_host* canonicalized for refusal matching, or ``None`` where it reads two ways."""
+def _canonical_host(raw_host: bytes) -> str | None:
+    """*raw_host* canonicalized for origin matching, or ``None`` where it reads two ways."""
 
     decoded = _decode_percent(raw_host.decode("ascii"))
 
@@ -369,8 +366,9 @@ def _refusal_host(raw_host: bytes) -> str | None:
     return host
 
 
-def _refusal_origin(url: str, parts: SplitResult) -> tuple[str, str, int | None] | None:
-    """Scheme, canonical host and port of *url* for refusal matching, or ``None`` if unreliable."""
+def _canonical_origin(url: str, parts: SplitResult) -> tuple[str, str, int | None] | None:
+    """Scheme, canonical host and port of *url* for origin matching, or ``None`` if
+    unreliable."""
 
     try:
         port = parts.port
@@ -379,7 +377,7 @@ def _refusal_origin(url: str, parts: SplitResult) -> tuple[str, str, int | None]
     except (ValueError, httpx.InvalidURL):
         return None
 
-    host = _refusal_host(raw_host)
+    host = _canonical_host(raw_host)
 
     if host is None:
         return None
@@ -406,7 +404,10 @@ def _is_under(url: str, base_url: str) -> bool:
     try:
         target, base = urlsplit(url), urlsplit(base_url)
 
-        if _origin(target) != _origin(base):
+        target_origin = _origin(url, target)
+        base_origin = _origin(base_url, base)
+
+        if target_origin is None or base_origin is None or target_origin != base_origin:
             return False
 
     except ValueError:
@@ -454,8 +455,8 @@ def _is_under_refusal(url: str, base_url: str) -> bool:
         # Fail closed: an unparseable target may still reach the refused service.
         return True
 
-    target_origin = _refusal_origin(url, target)
-    base_origin = _refusal_origin(base_url, base)
+    target_origin = _canonical_origin(url, target)
+    base_origin = _canonical_origin(base_url, base)
 
     if target_origin is None or base_origin is None:
         return True
