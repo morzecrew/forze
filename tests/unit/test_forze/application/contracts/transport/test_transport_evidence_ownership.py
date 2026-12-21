@@ -2770,6 +2770,101 @@ class TestReworkCoverage:
         release.set()
         await client.close()
 
+    async def test_redis_cancelled_hub_stop_still_closes_client_and_pool(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cancellation during the first teardown step must not skip the rest.
+
+        The three steps run sequentially under one ``try`` with no ``except``: a
+        cancellation while ``hub.stop()`` is awaited propagates straight to the
+        ``finally`` and leaves ``client.aclose()`` and ``pool.disconnect()`` unreached,
+        with the fields already cleared to ``None`` so nothing could retry them.
+        """
+
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        pool = MagicMock()
+        pool.disconnect = AsyncMock()
+        redis_client = MagicMock()
+        redis_client.ping = AsyncMock()
+        redis_client.aclose = AsyncMock()
+        monkeypatch.setattr(redis_module.ConnectionPool, "from_url", MagicMock(return_value=pool))
+        monkeypatch.setattr(redis_module, "Redis", MagicMock(return_value=redis_client))
+        client = RedisClient()
+        await client.initialize(
+            "rediss://cache.example/0",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def blocking_stop() -> None:
+            started.set()
+            try:
+                await release.wait()
+            finally:
+                stopped.set()
+
+        hub = MagicMock()
+        hub.stop = blocking_stop
+        client._RedisClient__invalidation_hub = hub
+
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(started.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        redis_client.aclose.assert_awaited_once()
+        pool.disconnect.assert_awaited_once_with(inuse_connections=True)
+        assert client._RedisClient__client is None
+        assert client._RedisClient__pool is None
+
+        release.set()
+        await asyncio.wait_for(stopped.wait(), 1)
+
+    async def test_redis_aclose_failure_still_disconnects_the_pool(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A raising ``client.aclose()`` must not skip ``pool.disconnect()``.
+
+        With the sequential ``try``, an exception from the second step jumps to the
+        ``finally`` and the third step never runs; the pool is already cleared to ``None``,
+        so its live connections can never be released.
+        """
+
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        pool = MagicMock()
+        pool.disconnect = AsyncMock()
+        redis_client = MagicMock()
+        redis_client.ping = AsyncMock()
+        redis_client.aclose = AsyncMock(side_effect=RuntimeError("aclose failed"))
+        monkeypatch.setattr(redis_module.ConnectionPool, "from_url", MagicMock(return_value=pool))
+        monkeypatch.setattr(redis_module, "Redis", MagicMock(return_value=redis_client))
+        client = RedisClient()
+        await client.initialize(
+            "rediss://cache.example/0",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        hub = MagicMock()
+        hub.stop = AsyncMock()
+        client._RedisClient__invalidation_hub = hub
+
+        with pytest.raises(RuntimeError, match="aclose failed"):
+            await client.close()
+
+        hub.stop.assert_awaited_once()
+        pool.disconnect.assert_awaited_once_with(inuse_connections=True)
+        assert client._RedisClient__client is None
+        assert client._RedisClient__pool is None
+        assert _admitted(evidence) == []
+
     async def test_duckdb_cancelled_close_before_the_lock_keeps_evidence(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

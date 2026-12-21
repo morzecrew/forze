@@ -289,20 +289,34 @@ class RedisClient(RedisClientPort):
             self.__client = None
             self.__pool = None
 
-            try:
-                if hub is not None:
-                    await hub.stop()
+            error: BaseException | None = None
 
-                if client is not None:
-                    logger.trace("Client found, closing")
-                    await client.aclose()
+            if hub is not None:
+                try:
+                    await asyncio.shield(hub.stop())
+                except BaseException as exc:
+                    error = exc
 
-                if pool is not None:
-                    logger.trace("Pool found, disconnecting")
-                    await pool.disconnect(inuse_connections=True)
+            if client is not None:
+                logger.trace("Client found, closing")
+                try:
+                    await asyncio.shield(client.aclose())
+                except BaseException as exc:
+                    if error is None:
+                        error = exc
 
-            finally:
-                self.__guard.forget(id(self))
+            if pool is not None:
+                logger.trace("Pool found, disconnecting")
+                try:
+                    await asyncio.shield(pool.disconnect(inuse_connections=True))
+                except BaseException as exc:
+                    if error is None:
+                        error = exc
+
+            self.__guard.forget(id(self))
+
+            if error is not None:
+                raise error
 
             logger.trace("Client closed successfully")
 
