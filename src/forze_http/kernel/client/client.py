@@ -601,7 +601,7 @@ class HttpClient(HttpClientPort):
     __base_url: str | None = attrs.field(default=None, init=False)
     __proxied: frozenset[str] = attrs.field(factory=frozenset, init=False)
     """The schemes an environment proxy carried when the client was built, which httpx keeps."""
-    __proxy_snapshot: tuple[tuple[str, str], ...] = attrs.field(default=(), init=False)
+    __proxy_snapshot: tuple[tuple[str, str], ...] = attrs.field(default=(), init=False, repr=False)
     """The proxy endpoints an environment carried when the client was built."""
     __max_response_bytes: int | None = attrs.field(default=None, init=False)
     __retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), init=False)

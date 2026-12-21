@@ -217,3 +217,29 @@ async def test_open_time_build_and_routing_follow_the_proxy_at_open(
     finally:
         await first.close()
         await second.close()
+
+
+async def test_a_credentialed_proxy_is_not_exposed_in_the_client_repr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _proxy_env_free(monkeypatch)
+    _fake_hold(monkeypatch)
+    monkeypatch.setenv("HTTP_PROXY", "http://user:secret@proxy.example:3128")
+    client = HttpClient()
+    await client.initialize()
+
+    try:
+        assert "secret" not in repr(client)
+        monkeypatch.setenv("HTTP_PROXY", "http://user:other@proxy.example:3128")
+
+        with pytest.raises(CoreException) as caught:
+            client.admit_service(
+                "https://b.example",
+                target="http_service:b",
+                transport_guard=_held_guard("http_service:b"),
+            )
+
+        assert caught.value.kind == "configuration"
+
+    finally:
+        await client.close()
