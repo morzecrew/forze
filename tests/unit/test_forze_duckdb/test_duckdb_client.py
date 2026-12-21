@@ -314,10 +314,17 @@ async def test_cancelled_executor_shutdown_still_closes_connection(
     closing.cancel()
 
     with pytest.raises(asyncio.CancelledError):
-        await closing
+        await asyncio.wait_for(closing, 1)
+
+    assert order == ["shutdown"]
+    assert conn.close.call_count == 0
+    guard.forget.assert_called_once_with(id(client))
 
     release.set()
-    await asyncio.sleep(0)
+    for _ in range(100):
+        if conn.close.call_count:
+            break
+        await asyncio.sleep(0.01)
 
     assert conn.close.call_count == 1
     assert order == ["shutdown", "close"]
