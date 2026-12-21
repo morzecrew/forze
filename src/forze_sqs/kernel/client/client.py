@@ -387,10 +387,10 @@ class SQSClient(SQSClientPort):
             cfg = config if config is not None else SQSConfig()
             leg = transport.leg(endpoint, target=transport_target, proxies=cfg.proxies)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
                 aio_config = cfg.to_aio_config()
                 pool_cap = _DEFAULT_HTTP_POOL_SIZE
 

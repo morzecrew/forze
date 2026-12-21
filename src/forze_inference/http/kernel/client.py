@@ -203,12 +203,12 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 if not injected and policy.asks_for_context
                 else None
             )
-            guard.admit(leg, owner=id(self), context=verify)
-            self.__leg, self.__verify = leg, verify
-            self.__guard = self.__built_with = guard
-            self.__target = transport_target
-            self.__injected = injected
             try:
+                guard.admit(leg, owner=id(self), context=verify)
+                self.__leg, self.__verify = leg, verify
+                self.__guard = self.__built_with = guard
+                self.__target = transport_target
+                self.__injected = injected
                 # httpx reads the proxy environment once, as the client is built below.
                 self.__proxied = frozenset() if injected else env_proxied_schemes()
                 client_kwargs: dict[str, Any] = {

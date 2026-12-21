@@ -119,21 +119,21 @@ class KafkaClient(KafkaClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
             context = transport.context(config, policy)
-            leg = transport.admit(
-                guard,
-                bootstrap_servers,
-                config,
-                target=transport_target,
-                policy=policy,
-                context=context,
-                owner=id(self),
-            )
-            self.__opened = self.__leg = leg
-            self.__guard = self.__consumer_guard = guard
-            self.__ca_file = guard.policy.ca_file
-            opened = True
 
             try:
+                leg = transport.admit(
+                    guard,
+                    bootstrap_servers,
+                    config,
+                    target=transport_target,
+                    policy=policy,
+                    context=context,
+                    owner=id(self),
+                )
+                self.__opened = self.__leg = leg
+                self.__guard = self.__consumer_guard = guard
+                self.__ca_file = guard.policy.ca_file
+                opened = True
                 self.__bootstrap = bootstrap_servers
                 self.__config = config
                 self.__ssl_context = context
@@ -217,6 +217,7 @@ class KafkaClient(KafkaClientPort):
     # ....................... #
 
     async def __teardown(self) -> None:
+        forget = True
         try:
             async with self.__consumer_lock:
                 consumers = list(self.__consumers.values())
@@ -225,6 +226,9 @@ class KafkaClient(KafkaClientPort):
             for consumer in consumers:
                 try:
                     await consumer.stop()
+                except asyncio.CancelledError:
+                    forget = False
+                    raise
                 except Exception:  # pragma: no cover - close must never raise
                     logger.warning("Kafka close: consumer stop failed", exc_info=True)
 
@@ -243,10 +247,11 @@ class KafkaClient(KafkaClientPort):
                 self.__admin = None
 
         finally:
-            self.__guard.forget(id(self))
+            if forget:
+                self.__guard.forget(id(self))
 
-            if self.__consumer_guard is not self.__guard:
-                self.__consumer_guard.forget(id(self))
+                if self.__consumer_guard is not self.__guard:
+                    self.__consumer_guard.forget(id(self))
 
         logger.trace("Kafka client closed")
 

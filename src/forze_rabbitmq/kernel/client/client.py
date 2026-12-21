@@ -193,16 +193,16 @@ class RabbitMQClient(RabbitMQClientPort):
             policy = guard.policy_for(transport_target)
             leg = transport.leg(resolved_dsn, target=transport_target, policy=policy)
             context = transport.context(resolved_dsn, policy)
-            guard.admit(leg, owner=id(self), context=context)
-            self.__leg, self.__ca_file, self.__context, self.__guard = (
-                leg,
-                guard.policy.ca_file,
-                context,
-                guard,
-            )
-            opened = True
 
             try:
+                guard.admit(leg, owner=id(self), context=context)
+                self.__leg, self.__ca_file, self.__context, self.__guard = (
+                    leg,
+                    guard.policy.ca_file,
+                    context,
+                    guard,
+                )
+                opened = True
                 self.__config = config
                 self.__connection = await connect_robust(
                     _with_heartbeat(resolved_dsn, config.heartbeat),
@@ -250,41 +250,60 @@ class RabbitMQClient(RabbitMQClientPort):
     # ....................... #
 
     async def __teardown(self) -> None:
+        cancelled: asyncio.CancelledError | None = None
+        forget = self.__connection is None or self.__connection.is_closed
         try:
             # Return unacked deliveries to the broker *before* tearing the
             # channel down: nack(requeue=True) makes them redeliverable
             # immediately instead of only after the broker notices the
             # connection drop. Best-effort — close() must never raise.
-            await self.__nack_pending_on_close()
-
             try:
-                if self.__pending_channel is not None and not self.__pending_channel.is_closed:
-                    await self.__pending_channel.close()
-            except Exception as e:
-                logger.warning("RabbitMQ close: pending channel close failed: %s", e)
+                await self.__nack_pending_on_close()
+            except asyncio.CancelledError as error:
+                cancelled = error
 
-            self.__pending_channel = None
+            if cancelled is None:
+                try:
+                    if self.__pending_channel is not None and not self.__pending_channel.is_closed:
+                        await self.__pending_channel.close()
+                except asyncio.CancelledError as error:
+                    cancelled = error
+                except Exception as e:
+                    logger.warning("RabbitMQ close: pending channel close failed: %s", e)
 
-            try:
-                if self.__connection is not None and not self.__connection.is_closed:
-                    await self.__connection.close()
-            except Exception as e:
-                logger.warning("RabbitMQ close: connection close failed: %s", e)
+            if cancelled is None:
+                self.__pending_channel = None
+                forget = True
+                connection = self.__connection
 
-            self.__connection = None
-            logger.trace("RabbitMQ connection closed")
+                try:
+                    if connection is not None and not connection.is_closed:
+                        await connection.close()
+                except asyncio.CancelledError as error:
+                    cancelled = error
+                    self.__connection = None
+                except Exception as e:
+                    logger.warning("RabbitMQ close: connection close failed: %s", e)
 
-            async with self.__pending_lock:
-                self.__pending.clear()
-                self.__pending_watermark_warned = False
+                if cancelled is None:
+                    self.__connection = None
+                    logger.trace("RabbitMQ connection closed")
 
-            # A fresh connection must re-declare the DLX topology, and a fresh run
-            # should surface the no-poison-sink warning again.
-            self.__dead_letter_ready = False
-            self.__poison_drop_warned_queues.clear()
+                    async with self.__pending_lock:
+                        self.__pending.clear()
+                        self.__pending_watermark_warned = False
+
+                    # A fresh connection must re-declare the DLX topology, and a fresh run
+                    # should surface the no-poison-sink warning again.
+                    self.__dead_letter_ready = False
+                    self.__poison_drop_warned_queues.clear()
 
         finally:
-            self.__guard.forget(id(self))
+            if forget:
+                self.__guard.forget(id(self))
+
+        if cancelled is not None:
+            raise cancelled
 
     # ....................... #
 

@@ -120,10 +120,10 @@ class ClickHouseClient(ClickHouseClientPort):
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(config, target=transport_target)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
                 self.__config = config
                 timeout_sec = int(config.timeout.total_seconds())
                 read_timeout_sec = _read_timeout_sec(config.timeout)

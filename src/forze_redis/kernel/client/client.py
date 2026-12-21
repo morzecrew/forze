@@ -183,9 +183,6 @@ class RedisClient(RedisClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             fills = transport.client_options(dsn, guard.policy)
             leg = transport.leg(dsn, target=transport_target, options=fills)
-            guard.admit(leg, owner=id(self))
-            self.__leg = leg
-            self.__guard = guard
 
             # A blocking pool waits up to its timeout for a released connection; the plain
             # one refuses the moment `max_connections` are in use.
@@ -197,6 +194,9 @@ class RedisClient(RedisClientPort):
                 pool_kwargs["timeout"] = config.pool_timeout.total_seconds()
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg = leg
+                self.__guard = guard
                 pool = pool_class.from_url(  # pyright: ignore[reportUnknownMemberType]
                     dsn,
                     max_connections=config.max_size,

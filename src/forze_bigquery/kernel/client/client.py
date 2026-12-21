@@ -241,10 +241,10 @@ class BigQueryClient(BigQueryClientPort):
             api_root, api_is_dev = emulator_root(allow_insecure=self.allow_insecure_emulator)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(api_root, target=transport_target, policy=guard.policy)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
                 session = transport.session(leg, guard.policy)
 
                 self.__project_id = project_id

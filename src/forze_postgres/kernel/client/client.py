@@ -628,9 +628,6 @@ class PostgresClient(PostgresClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             dsn = transport.apply(dsn, guard.policy)
             leg = transport.leg(dsn, target=transport_target)
-            guard.admit(leg, owner=id(self))
-            self.__leg = leg
-            self.__guard = guard
 
             self.__returned_at = (
                 WeakKeyDictionary()
@@ -640,6 +637,9 @@ class PostgresClient(PostgresClientPort):
             self.__idle_window = config.check_idle_after.total_seconds()
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg = leg
+                self.__guard = guard
                 pool = AsyncConnectionPool(
                     conninfo=dsn,
                     open=False,

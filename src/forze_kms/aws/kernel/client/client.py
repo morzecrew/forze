@@ -132,10 +132,10 @@ class AwsKmsClient(AwsKmsClientPort):
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(endpoint, cfg.region_name, target=transport_target)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
                 aio_config = cfg.to_aio_config()
 
                 self.__opts = AwsKmsConnectionOpts(

@@ -29,6 +29,7 @@ from forze.application.contracts.transport import (
     TransportPolicy,
 )
 from forze.application.contracts.transport import evidence as evidence_module
+from forze.application.contracts.transport import guard as guard_module
 from forze.application.contracts.transport.kex import KexObservation
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
@@ -1427,6 +1428,264 @@ class TestRetainedConnectionEvidence:
         assert ("closed-client", "connection") not in {
             key[:2] for key in _sources(evidence, TARGET)
         }
+
+
+def _enforcing_evidence() -> tuple[TransportGuard, TransportEvidence, InMemoryCryptoEvidenceLedger]:
+    ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
+    policy = CryptoPolicy(name="app/1", requirements=(KEX,), mode="enforce", evidence_ttl=TTL)
+    evidence = TransportEvidence(ledger=ledger, policy=policy)
+    guard = TransportGuard(policy=TransportPolicy(enforce=True), production=True, evidence=evidence)
+    return guard, evidence, ledger
+
+
+_INITIAL_ADMISSIONS: list[tuple[str, Any]] = [
+    (
+        "bigquery",
+        lambda guard: BigQueryClient().initialize(
+            "p", transport_guard=guard, transport_target=TARGET
+        ),
+    ),
+    (
+        "clickhouse",
+        lambda guard: ClickHouseClient().initialize(
+            ClickHouseConfig(host="olap.example", secure=True),
+            transport_guard=guard,
+            transport_target=TARGET,
+        ),
+    ),
+    (
+        "firestore",
+        lambda guard: FirestoreClient().initialize(
+            project_id="p", transport_guard=guard, transport_target=TARGET
+        ),
+    ),
+    (
+        "gcs",
+        lambda guard: GCSClient().initialize("p", transport_guard=guard, transport_target=TARGET),
+    ),
+    (
+        "inference",
+        lambda guard: InferenceHttpClient().initialize(
+            "https://api.example", transport_guard=guard, transport_target=TARGET
+        ),
+    ),
+    (
+        "sagemaker",
+        lambda guard: SageMakerRuntimeClient().initialize(
+            endpoint_url="https://runtime.example",
+            transport_guard=guard,
+            transport_target=TARGET,
+        ),
+    ),
+    (
+        "kafka",
+        lambda guard: KafkaClient().initialize(
+            "broker.example:9093",
+            config=KafkaConfig(security_protocol="SSL"),
+            transport_guard=guard,
+            transport_target=TARGET,
+        ),
+    ),
+    (
+        "aws_kms",
+        lambda guard: AwsKmsClient().initialize(
+            region_name="us-east-1", transport_guard=guard, transport_target=TARGET
+        ),
+    ),
+    (
+        "gcp_kms",
+        lambda guard: GcpKmsClient().initialize(transport_guard=guard, transport_target=TARGET),
+    ),
+    (
+        "yc_kms",
+        lambda guard: YcKmsClient().initialize(transport_guard=guard, transport_target=TARGET),
+    ),
+    (
+        "meilisearch",
+        lambda guard: MeilisearchClient().initialize(
+            URL, transport_guard=guard, transport_target=TARGET
+        ),
+    ),
+    (
+        "mongo",
+        lambda guard: MongoClient().initialize(
+            "mongodb+srv://cluster.example/app",
+            db_name="app",
+            transport_guard=guard,
+            transport_target=TARGET,
+        ),
+    ),
+    (
+        "neo4j",
+        lambda guard: Neo4jClient().initialize(
+            "neo4j+s://graph.example", transport_guard=guard, transport_target=TARGET
+        ),
+    ),
+    (
+        "postgres",
+        lambda guard: PostgresClient().initialize(
+            "host=db.example sslmode=verify-full",
+            transport_guard=guard,
+            transport_target=TARGET,
+        ),
+    ),
+    (
+        "rabbitmq",
+        lambda guard: RabbitMQClient().initialize(
+            "amqps://broker.example:5671", transport_guard=guard, transport_target=TARGET
+        ),
+    ),
+    (
+        "redis",
+        lambda guard: RedisClient().initialize(
+            "rediss://cache.example/0", transport_guard=guard, transport_target=TARGET
+        ),
+    ),
+    (
+        "s3",
+        lambda guard: S3Client().initialize(
+            "https://s3.example",
+            access_key_id="k",
+            secret_access_key="s",
+            transport_guard=guard,
+            transport_target=TARGET,
+        ),
+    ),
+    (
+        "sqs",
+        lambda guard: SQSClient().initialize(
+            "https://sqs.example",
+            access_key_id="k",
+            secret_access_key="s",
+            region_name="us-east-1",
+            transport_guard=guard,
+            transport_target=TARGET,
+        ),
+    ),
+]
+
+
+class TestAdapterOwnershipFindings:
+    @pytest.mark.parametrize(
+        ("name", "initialize"),
+        _INITIAL_ADMISSIONS,
+        ids=[name for name, _ in _INITIAL_ADMISSIONS],
+    )
+    async def test_an_initial_refusal_leaves_no_owner_source(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        initialize: Any,
+    ) -> None:
+        del name
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        monkeypatch.setattr(guard_module, "kex_capable", lambda: False)
+        guard, evidence, ledger = _enforcing_evidence()
+
+        with pytest.raises(CoreException) as caught:
+            await initialize(guard)
+
+        assert caught.value.code == "core.transport.refused"
+        assert _admitted(evidence) == []
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+    async def test_an_http_guard_swap_keeps_its_admitted_destination_legs(self) -> None:
+        evidence, ledger = _evidence()
+        client = HttpClient()
+        await client.initialize(
+            URL,
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            transport_guard=TransportGuard(evidence=evidence),
+            transport_target=TARGET,
+        )
+
+        try:
+            await client.request("GET", "https://other.example/hook")
+            assert any(key[2] == ("other.example", 443) for key in _sources(evidence, TARGET))
+
+            await client.initialize(
+                URL,
+                transport_guard=TransportGuard(evidence=evidence),
+                transport_target=TARGET,
+            )
+
+            assert any(key[2] == ("other.example", 443) for key in _sources(evidence, TARGET))
+            assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        finally:
+            await client.aclose()
+
+    async def test_kafka_cancelled_consumer_stop_still_readmits(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        gate = asyncio.Event()
+        consumer = _BlockingKafkaResource(stop_gate=gate)
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", _KafkaResource)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _KafkaResource)
+        client = KafkaClient()
+        config = KafkaConfig(security_protocol="SSL")
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        client._KafkaClient__consumers[("g", "m", ("t",))] = consumer
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(consumer.stopping.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+        )
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
+        gate.set()
+        await client.close()
+
+    async def test_rabbitmq_cancelled_requeue_keeps_evidence_until_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, ledger = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        connection = _BlockingConnection()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(*args: Any, **kwargs: Any) -> _BlockingConnection:
+            return connection
+
+        async def blocking_nack(self: RabbitMQClient) -> None:
+            started.set()
+            await release.wait()
+
+        monkeypatch.setattr(rabbitmq_module, "connect_robust", connect)
+        monkeypatch.setattr(RabbitMQClient, "_RabbitMQClient__nack_pending_on_close", blocking_nack)
+        client = RabbitMQClient()
+        await client.initialize(
+            "amqps://broker.example:5671",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(started.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        await client.initialize(
+            "amqps://broker.example:5671",
+        )
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 5671))]
+        release.set()
+        await client.close()
+        assert _admitted(evidence) == []
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
 
 
 class _FakeClientCM:

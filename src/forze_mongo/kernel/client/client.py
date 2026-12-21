@@ -367,9 +367,6 @@ class MongoClient(MongoClientPort):
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(uri, target=transport_target)
-            guard.admit(leg, owner=id(self))
-            self.__leg = leg
-            self.__guard = guard
 
             self.__db_name = db_name
             self.__lazy_tx = config.lazy_transaction
@@ -381,6 +378,9 @@ class MongoClient(MongoClientPort):
                 open_within=config.connect_timeout + _OPEN_MARGIN,
             )
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg = leg
+                self.__guard = guard
                 self.__client = AsyncMongoClient(
                     uri,
                     appname=config.appname,

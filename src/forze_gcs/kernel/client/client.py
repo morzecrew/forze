@@ -280,16 +280,16 @@ class GCSClient(GCSClientPort):
                 api_root, api_is_dev=api_is_dev, target=transport_target, policy=policy
             )
             context = transport.context(leg, policy)
-            guard.admit(leg, owner=id(self), context=context)
-            self.__leg, self.__ca_file, self.__context, self.__guard = (
-                leg,
-                guard.policy.ca_file,
-                context,
-                guard,
-            )
-            opened = True
 
             try:
+                guard.admit(leg, owner=id(self), context=context)
+                self.__leg, self.__ca_file, self.__context, self.__guard = (
+                    leg,
+                    guard.policy.ca_file,
+                    context,
+                    guard,
+                )
+                opened = True
                 key_file = service_file
 
                 if key_file is None and config is not None:

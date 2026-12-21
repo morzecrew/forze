@@ -184,10 +184,10 @@ class S3Client(S3ClientPort):
             cfg = config if config is not None else S3Config()
             leg = transport.leg(endpoint, target=transport_target, proxies=cfg.proxies)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
                 aio_config = cfg.to_aio_config()
 
                 self.__opts = S3ConnectionOpts(

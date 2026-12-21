@@ -166,11 +166,11 @@ class SageMakerRuntimeClient(SageMakerRuntimeClientPort):
             nonlocal opened
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(endpoint_url, region_name, target=transport_target, config=config)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
-            opened = True
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                opened = True
                 session = aioboto3.Session()
 
                 # The caller's own session class, else the verifying one; merges keep it.

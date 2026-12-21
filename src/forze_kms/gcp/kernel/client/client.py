@@ -183,10 +183,10 @@ class GcpKmsClient(GcpKmsClientPort):
             emulator = endpoint is not None and (local or self.allow_insecure_emulator)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport_leg(endpoint, emulator=emulator, target=transport_target)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
                 if endpoint is not None and emulator:
                     if not local:
                         logger.warning(

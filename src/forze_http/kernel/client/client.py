@@ -54,6 +54,11 @@ def _merge_url(base_url: str | None, url: str) -> str:
     return f"{base_url.rstrip('/')}/{url.lstrip('/')}"
 
 
+def _origin_url(url: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, "", "", ""))
+
+
 # ....................... #
 
 
@@ -616,6 +621,10 @@ class HttpClient(HttpClientPort):
     the guard that refused it and whether it is the client's own (base URL) leg. A destination
     under one is judged under that guard, on the connection it actually runs on, until admitted
     again."""
+    __destinations: list[tuple[str, str, ssl.SSLContext | None]] = attrs.field(
+        factory=list, init=False
+    )
+    """Additional destination origins admitted by the request hook, for guard replacement."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
     __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
@@ -857,6 +866,7 @@ class HttpClient(HttpClientPort):
 
         legs = list(self.__services)
         base_own = self.__base_url is not None
+        previous_target = self.__target
 
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
@@ -866,6 +876,13 @@ class HttpClient(HttpClientPort):
         for url, leg_target in legs:
             context = self.__service_context(leg_target)
             prepared.append((url, leg_target, context, self.__leg(url, leg_target, context)))
+
+        for url, leg_target, context in self.__destinations:
+            adopted_target = target if leg_target == previous_target else leg_target
+            prepared.append(
+                (url, adopted_target, context, self.__leg(url, adopted_target, context))
+            )
+            legs.append((url, adopted_target))
 
         previous = self.__guard
 
@@ -908,6 +925,11 @@ class HttpClient(HttpClientPort):
             if each[:2] not in admitted_legs and not (each[3] and each[0] == self.__base_url)
         ]
         self.__guard = guard
+        if target != previous_target:
+            self.__destinations = [
+                (url, target if leg_target == previous_target else leg_target, context)
+                for url, leg_target, context in self.__destinations
+            ]
         self.__target = target
         self.__observe_connections()
 
@@ -1119,6 +1141,13 @@ class HttpClient(HttpClientPort):
 
         for target in dict.fromkeys(held or [self.__target]):
             self.__guard.admit(self.__leg(url, target, context), owner=id(self), context=context)
+            origin = _origin_url(url)
+
+            if not any(
+                existing == origin and seen_target == target and seen_context is context
+                for existing, seen_target, seen_context in self.__destinations
+            ):
+                self.__destinations.append((origin, target, context))
 
     def admit_service(
         self, base_url: str, *, target: str, transport_guard: TransportGuard | None = None
@@ -1258,6 +1287,7 @@ class HttpClient(HttpClientPort):
                 self.__proxied = frozenset()
                 self.__admitted = []
                 self.__refused = []
+                self.__destinations = []
                 # Its admitted legs go; what its connections showed ages out on its own.
                 self.__guard.forget_admitted(id(self))
                 self.__observing = False

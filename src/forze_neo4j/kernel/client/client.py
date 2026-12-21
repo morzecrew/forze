@@ -163,10 +163,10 @@ class Neo4jClient(Neo4jClientPort):
             resolved = uri.get_secret_value() if isinstance(uri, SecretStr) else uri
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(resolved, target=transport_target, policy=guard.policy)
-            guard.admit(leg, owner=id(self))
-            self._leg, self._ca_file, self._guard = leg, guard.policy.ca_file, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self._leg, self._ca_file, self._guard = leg, guard.policy.ca_file, guard
                 connect_uri, tls_options = transport.connect(resolved, guard.policy)
 
                 self._config = config

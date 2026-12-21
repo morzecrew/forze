@@ -101,10 +101,10 @@ class MeilisearchClient(MeilisearchClientPort):
 
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(url, target=transport_target, policy=guard.policy)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__ca_file, self.__guard = leg, guard.policy.ca_file, guard
                 key: str | None
 
                 key = api_key.get_secret_value() if isinstance(api_key, SecretStr) else api_key

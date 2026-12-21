@@ -182,6 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Each direct transport client owns the key-exchange evidence it admitted.** Closing or failing to construct one releases its admitted legs, a refused guard change keeps the old evidence and ledger record, and a close cancelled before teardown no longer erases a still-opening client's evidence.
 
+- **A failed admission or interrupted close keeps transport ownership consistent.** A refused initial leg leaves no owner evidence, a guard change keeps admitted HTTP destination origins, and a cancelled Kafka or RabbitMQ teardown retains evidence until its live resources close.
+
 - **A transport leg's report-mode evidence is recorded as soon as it is admitted,** before its background probe finishes.
 
 - **An `HttpClient` keeps evidence of the connections it observed after closing,** until the evidence TTL expires, while releasing its admitted legs.

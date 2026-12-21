@@ -121,8 +121,6 @@ class YcKmsClient(YcKmsClientPort):
             cfg = config if config is not None else YcKmsConfig()
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(cfg.endpoint, target=transport_target)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
             self.__request_timeout = cfg.request_timeout
 
             def _build() -> tuple[Any, Any, Any]:
@@ -152,6 +150,8 @@ class YcKmsClient(YcKmsClientPort):
                 )
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
                 self.__sdk, self.__stub, self.__key_stub = await asyncio.to_thread(_build)
 
             except BaseException:

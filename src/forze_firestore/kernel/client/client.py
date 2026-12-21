@@ -303,10 +303,10 @@ class FirestoreClient(FirestoreClientPort):
 
             leg = transport.leg(host, target=transport_target)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
                 self.__project_id = project_id
                 self.__database_id = database
                 self.__lazy_tx = lazy_transaction
