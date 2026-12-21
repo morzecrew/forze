@@ -180,6 +180,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A transport target's origin cap returns capacity after its sources retire below `MAX_ORIGINS`.** The overflow latch clears once room is available, while records still report `not_verified` while the cap is exceeded.
+
 - **A Redis close cancelled mid-teardown clears the open client and pool before the guard forgets its leg,** so the next `initialize()` re-admits it instead of skipping as already open.
 
 - **A cancelled or failing Redis close still runs every teardown step.** The invalidation hub, client and pool each close shielded from one another, so a cancellation or failure in an earlier step no longer skips the rest and leaves live connections behind.
