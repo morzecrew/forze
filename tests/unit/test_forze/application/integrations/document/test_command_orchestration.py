@@ -29,6 +29,7 @@ from forze.application.contracts.document import (
     KeyedUpdate,
     UpsertItem,
 )
+from forze.application.integrations.document import _command as command_mod
 from forze.application.integrations.document._command import DocumentCommandMixin
 from forze.application.integrations.document._query import DocumentQueryMixin
 from forze.base.exceptions import CoreException, exc
@@ -874,6 +875,50 @@ async def test_update_awaits_invalidation_when_cancelled() -> None:
         await task
 
     assert invalidate_done.is_set()
+
+
+@pytest.mark.asyncio
+async def test_update_bounds_the_invalidation_wait_after_cancellation(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.05, raising=False)
+    write_started = asyncio.Event()
+    invalidate_started = asyncio.Event()
+    release = asyncio.Event()
+    invalidate_done = asyncio.Event()
+    seen: dict[str, Any] = {}
+
+    class _HoldWriteGateway(FakeWriteGateway):
+        async def update(self, pk: Any, dto: Any, *, rev: int) -> tuple[Any, Any]:
+            write_started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    class _SlowCache(FakeCache):
+        async def invalidate_keys_now(self, *pks: UUID) -> None:
+            seen["task"] = asyncio.current_task()
+            invalidate_started.set()
+            await release.wait()
+            invalidate_done.set()
+            await super().invalidate_keys_now(*pks)
+
+    harness = CommandHarness(_HoldWriteGateway(), _SlowCache())
+    task = asyncio.create_task(harness.update(_UID_A, 1, _Dto()))
+    await write_started.wait()
+    await invalidate_started.wait()
+    task.cancel()
+    invalidate_task = seen["task"]
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=0.5)
+
+        assert not invalidate_task.cancelled()
+        assert not invalidate_done.is_set()
+        assert "still running" in caplog.text
+    finally:
+        release.set()
+        await asyncio.gather(invalidate_task, return_exceptions=True)
 
 
 # ....................... #

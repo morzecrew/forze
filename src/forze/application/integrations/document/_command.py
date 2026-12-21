@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping, Sequence
-from typing import Any, Generic, Literal, overload
+from typing import Any, Final, Generic, Literal, overload
 from uuid import UUID
 
 from forze.application.contracts.document import (
@@ -26,6 +26,36 @@ from ._limits import check_page_limit
 from ._types import C, D, R, U
 
 # ----------------------- #
+
+_INVALIDATE_WAIT_SECONDS: Final[float] = 1.0
+"""How long ``update`` waits for cache invalidation before leaving it running."""
+
+_INFLIGHT_INVALIDATIONS: set[asyncio.Task[None]] = set()
+"""Strong references to invalidations still running after ``update`` stopped waiting."""
+
+
+def _log_invalidation(finished: asyncio.Task[None], document_name: str) -> None:
+    if finished.cancelled():
+        logger.error("Cache invalidation was cancelled for document '%s'", document_name)
+        return
+
+    error = finished.exception()
+
+    if error is not None:
+        logger.error("Cache invalidation failed for document '%s'", document_name, exc_info=error)
+
+
+def _detach_invalidation(task: asyncio.Task[None], document_name: str) -> None:
+    _INFLIGHT_INVALIDATIONS.add(task)
+
+    def _done(finished: asyncio.Task[None]) -> None:
+        _INFLIGHT_INVALIDATIONS.discard(finished)
+        _log_invalidation(finished, document_name)
+
+    task.add_done_callback(_done)
+
+
+# ....................... #
 
 
 def _require_distinct_ids(ids: Sequence[UUID]) -> None:
@@ -386,9 +416,28 @@ class DocumentCommandMixin(
             domain, diff = await write
 
         finally:
-            # Keep invalidation concurrent with the write, but never leak the task or let its
-            # failure or cancellation mask the write's result.
-            await asyncio.gather(invalidate, return_exceptions=True)
+            # Keep invalidation concurrent with the write, but bound the wait so a cancelled
+            # or overrun deadline does not hold transaction locks; never cancel it, as a write
+            # that still commits needs its keys cleared.
+            try:
+                await asyncio.wait({invalidate}, timeout=_INVALIDATE_WAIT_SECONDS)
+            except asyncio.CancelledError:
+                if invalidate.done():
+                    _log_invalidation(invalidate, self.spec.name)
+                else:
+                    _detach_invalidation(invalidate, self.spec.name)
+                raise
+
+            if invalidate.done():
+                _log_invalidation(invalidate, self.spec.name)
+            else:
+                logger.error(
+                    "Cache invalidation for document '%s' still running after %.1fs; "
+                    "leaving it to complete",
+                    self.spec.name,
+                    _INVALIDATE_WAIT_SECONDS,
+                )
+                _detach_invalidation(invalidate, self.spec.name)
 
         await drain_domain_events(
             [domain],
