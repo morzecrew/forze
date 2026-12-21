@@ -171,6 +171,17 @@ class RoutedPostgresClient(DsnRoutedTenantClientBase[PostgresClient], PostgresCl
 
         return client
 
+    async def _rebind_client(
+        self,
+        client: PostgresClient,
+        tenant_id: UUID,
+        creds: str,
+        guard: TransportGuard,
+        target: str,
+    ) -> PostgresClient:
+        # libpq fixes its conninfo when the pool opens, so the pool is rebuilt, not reconfigured.
+        return await self.initialize_client(tenant_id, creds)
+
     # ....................... #
 
     async def _dispose_client(self, client: PostgresClient) -> None:

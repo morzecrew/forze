@@ -298,6 +298,23 @@ class RoutedTenantClientBase(Generic[C]):
 
         return legs
 
+    async def _rebind_client(
+        self,
+        client: C,
+        tenant_id: UUID,
+        creds: Any,
+        guard: TransportGuard,
+        target: str,
+    ) -> C:
+        """Bring an already-built *client* onto *guard* and *target* after a mid-build
+        replacement, returning the client to publish.
+
+        The default leaves *client* as it is; an adapter whose client holds the guard or a
+        connection it cannot reconfigure overrides this to rebind or rebuild it.
+        """
+
+        return client
+
     # ....................... #
 
     async def _create_client(self, tenant_id: UUID) -> C:
@@ -327,6 +344,12 @@ class RoutedTenantClientBase(Generic[C]):
                     contexts,
                     previous_target=target,
                 )
+                rebound = await self._rebind_client(client, tenant_id, creds, in_force, now_target)
+
+                if rebound is not client:
+                    replaced = client
+                    client = rebound
+                    await self._dispose_client(replaced)
 
             except BaseException as error:
                 in_force.forget(source)
