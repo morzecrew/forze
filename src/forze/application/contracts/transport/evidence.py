@@ -1031,6 +1031,8 @@ class TransportEvidence:
     def _room(self, name: str, target: _Target, origin: Origin) -> bool:
         """Whether *origin* may join *target*'s sources, marking the target when it may not."""
 
+        self._settle_overflow(name, target)
+
         if target.overflow:
             return any(key[2] == origin for key in target.sources)
 
@@ -1040,6 +1042,13 @@ class TransportEvidence:
             return False
 
         return True
+
+    def _settle_overflow(self, name: str, target: _Target) -> None:
+        """Clear an overflow latch once retired sources leave room under the cap."""
+
+        if target.overflow and len({key[2] for key in target.sources}) < MAX_ORIGINS:
+            self._note_overflow(name, target)
+            target.overflow = False
 
     def _probe(self, target: str, key: _SourceKey, source: _Source) -> None:
         """Probe *source* in a thread of its own, which no event loop or caller waits for."""
@@ -1173,6 +1182,8 @@ class TransportEvidence:
             self._drop_target(name, target)
             self._invalidate_record(name)
             return
+
+        self._settle_overflow(name, target)
 
         # Every source left is still being probed: nothing is settled, and the result of a
         # source that went away must not stand in the meantime.
