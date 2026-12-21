@@ -12481,9 +12481,15 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <li>
 <p><strong><code>forze schema</code> quotes the partition and trigger names it prints in a bookkeeping table's comments.</strong></p>
 </li>
+<li>
+<p><strong>A realtime reauth that completes while an expiry or security-floor close is in flight keeps the connection open</strong> on the WebSocket and Socket.IO transports, where the close used to disconnect it after the reauth succeeded.</p>
+</li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>Security floor raise and grant require a transaction that can isolate their <code>ALLOWED</code> audit row.</strong> Incompatible wiring raises <code>configuration</code> (<code>core.tx.not_enlisted</code>); nested writes without savepoints raise <code>precondition</code> (<code>tx_nested_rollback_unsupported</code>) before either write.</p>
+</li>
 <li>
 <p><strong><code>LocalAsymmetricSigner</code> refuses an RSA key under 2048 bits,</strong> raising <code>configuration</code> when it is built.</p>
 </li>
@@ -12501,6 +12507,18 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>A CLI command whose app target fails or exits while it is imported, built or frozen prints the error's type, never its message or exit status:</strong> <code>forze schema</code>, <code>forze crypto</code>, <code>forze ops</code> and <code>forze dst</code> exit <code>78</code>, <code>forze mock serve</code> <code>1</code> and <code>forze load run</code> <code>2</code>; <code>forze dst replay</code> skips that target's seeds.</p>
+</li>
+<li>
+<p><strong>A routed tenant client is cached only once the transport guard and target in force admit it,</strong> however long its build takes. A client built while the guard or target changes is judged on the transport facts it actually opened, not on a fresh description under the new policy; one below the new floor is closed, and the access raises <code>core.transport.refused</code>.</p>
+</li>
+<li>
+<p><strong>An <code>HttpClient</code> request under a service whose leg was not admitted is judged under that service's target,</strong> even when an admitted base URL holds it too. An enforcing floor refuses it with <code>core.transport.refused</code> before it connects. A guard adoption refused inside the client leaves no service admitted under the weaker guard that stayed in force.</p>
+</li>
+<li>
+<p><strong>A replacement transport policy with a different <code>ca_file</code> refuses re-admission of a tenant client still being built,</strong> raising <code>core.transport.refused</code> and disposing it; cached tenant clients are evicted, so the next access builds and admits under the new policy.</p>
+</li>
+<li>
+<p><strong>A tenant client that finishes building while the transport guard or target is replaced is published only under the guard in force.</strong> A client re-admitted under the new guard stays cached when the replacement's eviction sweep runs; one confirmed under a superseded guard is rebuilt instead.</p>
 </li>
 </ul>
 <h2 id="0280-2026-12-05"><a href="https://github.com/morzecrew/forze/compare/v0.27.0...v0.28.0">0.28.0</a> - 2026-12-05<a class="headerlink" href="#0280-2026-12-05" title="Permanent link">&para;</a></h2>
