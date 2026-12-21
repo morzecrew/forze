@@ -15,6 +15,7 @@ command mixin (mirroring the production MRO) so ``project_many`` and
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
@@ -778,6 +779,101 @@ async def test_update_return_shapes(return_new: bool, return_diff: bool) -> None
     else:
         assert res is None
     assert cache.invalidated == [_UID_A]
+
+
+# ....................... #
+
+
+@pytest.mark.asyncio
+async def test_update_writes_in_the_current_task_and_invalidates_concurrently() -> None:
+    outer = asyncio.current_task()
+    started = asyncio.Event()
+    seen: dict[str, Any] = {}
+
+    class _SlowWriteGateway(FakeWriteGateway):
+        async def update(self, pk: Any, dto: Any, *, rev: int) -> tuple[Any, Any]:
+            seen["write_task"] = asyncio.current_task()
+            await asyncio.wait_for(started.wait(), timeout=1)
+            return await super().update(pk, dto, rev=rev)
+
+    class _SlowCache(FakeCache):
+        async def invalidate_keys_now(self, *pks: UUID) -> None:
+            seen["invalidate_task"] = asyncio.current_task()
+            started.set()
+            await super().invalidate_keys_now(*pks)
+
+    harness = CommandHarness(_SlowWriteGateway(), _SlowCache())
+
+    res = await harness.update(_UID_A, 1, _Dto())
+
+    assert res.id == str(_UID_A)
+    assert seen["write_task"] is outer
+    assert seen["invalidate_task"] is not outer
+
+
+@pytest.mark.asyncio
+async def test_update_keeps_the_write_result_when_cache_invalidation_fails() -> None:
+    class _FailingCache(FakeCache):
+        async def invalidate_keys_now(self, *pks: UUID) -> None:
+            raise RuntimeError("cache down")
+
+    harness = CommandHarness(FakeWriteGateway(), _FailingCache())
+
+    res = await harness.update(_UID_A, 1, _Dto())
+
+    assert res.id == str(_UID_A)
+
+
+@pytest.mark.asyncio
+async def test_update_awaits_invalidation_when_the_write_fails() -> None:
+    finished = asyncio.Event()
+
+    class _FailingWriteGateway(FakeWriteGateway):
+        async def update(self, pk: Any, dto: Any, *, rev: int) -> tuple[Any, Any]:
+            raise RuntimeError("write failed")
+
+    class _TrackedCache(FakeCache):
+        async def invalidate_keys_now(self, *pks: UUID) -> None:
+            await asyncio.sleep(0)
+            finished.set()
+            await super().invalidate_keys_now(*pks)
+
+    harness = CommandHarness(_FailingWriteGateway(), _TrackedCache())
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        await harness.update(_UID_A, 1, _Dto())
+
+    assert finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_update_awaits_invalidation_when_cancelled() -> None:
+    write_started = asyncio.Event()
+    allow_finish = asyncio.Event()
+    invalidate_done = asyncio.Event()
+
+    class _HoldWriteGateway(FakeWriteGateway):
+        async def update(self, pk: Any, dto: Any, *, rev: int) -> tuple[Any, Any]:
+            write_started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    class _HoldCache(FakeCache):
+        async def invalidate_keys_now(self, *pks: UUID) -> None:
+            await allow_finish.wait()
+            invalidate_done.set()
+            await super().invalidate_keys_now(*pks)
+
+    harness = CommandHarness(_HoldWriteGateway(), _HoldCache())
+    task = asyncio.create_task(harness.update(_UID_A, 1, _Dto()))
+    await write_started.wait()
+    task.cancel()
+    asyncio.get_running_loop().call_soon(allow_finish.set)
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert invalidate_done.is_set()
 
 
 # ....................... #

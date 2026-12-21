@@ -380,10 +380,15 @@ class DocumentCommandMixin(
         # every other call, and refuses a strict one rather than merging it.
         write = w.update(pk, dto, rev=rev) if merge else w.update(pk, dto, rev=rev, merge=False)
 
-        (domain, diff), _ = await asyncio.gather(
-            write,
-            self.document_cache.invalidate_keys_now(pk),
-        )
+        invalidate = asyncio.create_task(self.document_cache.invalidate_keys_now(pk))
+
+        try:
+            domain, diff = await write
+
+        finally:
+            # Keep invalidation concurrent with the write, but never leak the task or let its
+            # failure or cancellation mask the write's result.
+            await asyncio.gather(invalidate, return_exceptions=True)
 
         await drain_domain_events(
             [domain],
