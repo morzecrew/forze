@@ -551,8 +551,9 @@ class TransportEvidence:
             return False
 
         # A driver that cannot anchor its handshake to this context is not validated by it,
-        # even where the same origin holds a fresh pass on another admission.
-        if not leg.accepts_context:
+        # even where the same origin holds a fresh pass on another admission. A tenant pool's
+        # legs are settled on the context its client's own admission brings.
+        if pool is None and not leg.accepts_context:
             self._put_source(
                 name,
                 target,

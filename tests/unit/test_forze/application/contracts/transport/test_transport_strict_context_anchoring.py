@@ -25,6 +25,7 @@ from forze.application.contracts.transport import (
     TransportGuard,
     TransportLeg,
     TransportPolicy,
+    building_tenant_client,
 )
 from forze.application.contracts.transport import evidence as evidence_module
 from forze.application.contracts.transport.kex import KexObservation
@@ -114,3 +115,35 @@ def test_a_strict_leg_without_context_anchoring_is_refused_despite_a_fresh_pass(
     record = ledger.current(leg.target, CryptoPurpose.TRANSPORT)
     assert record is not None
     assert record.limitations == {"unobservable"}
+
+
+def test_a_tenant_pool_leg_is_settled_by_its_own_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guard, ledger = _guard()
+    leg = _leg(accepts_context=False)
+    source = object()
+    context = ssl.create_default_context()
+
+    monkeypatch.setattr(evidence_module, "held_groups", lambda _: ("x25519mlkem768",))
+    monkeypatch.setattr(
+        evidence_module,
+        "_probe_within",
+        lambda *args, **kwargs: KexObservation(
+            verification="passed",
+            negotiated="x25519mlkem768",
+            observed_at=utcnow(),
+        ),
+    )
+
+    guard.admit(leg, tenant=source)
+
+    with building_tenant_client(source):
+        guard.admit(leg, context=context, owner=object())
+
+    guard.admit(leg, tenant=source)
+
+    record = ledger.current(leg.target, CryptoPurpose.TRANSPORT)
+    assert record is not None
+    assert record.verification == "passed"
+    assert record.limitations == frozenset()
