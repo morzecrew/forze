@@ -83,6 +83,20 @@ def env_proxied_schemes() -> frozenset[str]:
     return frozenset(scheme for scheme in ("http", "https") if env_proxy_set(scheme))
 
 
+def env_proxy_snapshot() -> tuple[tuple[str, str], ...]:
+    """The proxy endpoints :func:`env_proxy_set` reads for now, to keep with a client built now.
+
+    Covers the schemes httpx reads from the environment (``http``, ``https`` and ``all``),
+    endpoints included; ``NO_PROXY`` is not consulted, as in :func:`env_proxy_set`.
+    """
+
+    proxies = getproxies()
+
+    return tuple(
+        (scheme, proxies[scheme]) for scheme in ("http", "https", "all") if proxies.get(scheme)
+    )
+
+
 def env_proxy_set(scheme: str) -> bool:
     """Whether an environment proxy (``HTTP_PROXY``, ``ALL_PROXY``, …) is set for *scheme*,
     which httpx's default ``trust_env``, and urllib's default opener, may send a request through.
