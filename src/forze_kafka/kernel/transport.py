@@ -121,6 +121,7 @@ def admit(
     policy: TransportPolicy,
     context: ssl.SSLContext | None,
     owner: Hashable | None = None,
+    anchored: bool = True,
 ) -> TransportLeg:
     """Admit the leg to the cluster *bootstrap_servers* names on the first server *guard*
     admits, trying each in the order listed, and return that server's leg.
@@ -134,9 +135,13 @@ def admit(
         ``key exchange requirement unmet``, when no server passes. Its ``servers`` detail holds
         what each one's handshake showed short of a pass, by the order listed and never by host.
     :param owner: The direct client that owns the admitted evidence, if any.
+    :param anchored: Whether the guard's policy trusts the CA the driver's context was built
+        with. ``False`` leaves each probe unable to vouch for that context.
     """
 
     legs = _legs(bootstrap_servers, config, target=target, policy=policy)
+    if not anchored:
+        legs = tuple(attrs.evolve(each, accepts_context=False) for each in legs)
     shortfalls: list[str | None] = []
     refusal: CoreException | None = None
 
