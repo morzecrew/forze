@@ -17,10 +17,12 @@ from aiokafka.structs import RecordMetadata
 
 from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
+    KEX_UNMET,
+    TRANSPORT_REFUSED,
     TransportGuard,
     TransportLeg,
 )
-from forze.base.exceptions import exc
+from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import GuardedLifecycle
 
 from .. import transport
@@ -204,10 +206,40 @@ class KafkaClient(KafkaClientPort):
     # ....................... #
 
     def __admit_consumer(self) -> None:
-        """Judge the client's leg before a consumer connects on it, as its producer's was."""
+        """Judge the client's leg before a consumer connects on it, as its producer's was.
 
-        if self.__leg is not None:
-            self.__consumer_guard.admit(self.__leg, owner=id(self), context=self.__ssl_context)
+        Where the opened leg no longer passes under the latest guard for key exchange, try every
+        configured bootstrap server in the order listed under that guard.
+        """
+
+        if self.__leg is None:
+            return
+
+        guard = self.__consumer_guard
+
+        try:
+            guard.admit(self.__leg, owner=id(self), context=self.__ssl_context)
+
+            return
+
+        except CoreException as error:
+            if error.code != TRANSPORT_REFUSED or (error.details or {}).get("rules") != [KEX_UNMET]:
+                raise
+
+        # A probe under this guard trusts its policy's CA file, not the one the open client's
+        # context was built with, so it measures that client only where the two agree.
+        anchored = guard.policy.ca_file == self.__ca_file
+        transport.admit(
+            guard,
+            self.__bootstrap,
+            self.__config,
+            target=self.__leg.target,
+            policy=guard.policy_for(self.__leg.target),
+            context=self.__ssl_context,
+            owner=id(self),
+            anchored=anchored,
+            skip={(self.__leg.host or "", self.__leg.port)},
+        )
 
     # ....................... #
 
