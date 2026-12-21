@@ -1,7 +1,7 @@
 """Audit contract: declared actions, an allowlist of metadata that refuses, and one port."""
 
 from .deps import AuditDepKey, AuditDepPort
-from .ports import AuditPort
+from .ports import AuditPort, TxScopedAuditPort
 from .specs import (
     AUDIT_DECLARATION,
     AUDIT_METADATA_REFUSED,
@@ -26,4 +26,5 @@ __all__ = [
     "AuditReads",
     "AuditScalar",
     "AuditSpec",
+    "TxScopedAuditPort",
 ]

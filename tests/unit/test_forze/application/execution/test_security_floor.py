@@ -18,9 +18,10 @@ from uuid import UUID
 import pytest
 from pydantic import BaseModel
 
-from forze.application.contracts.audit import AuditDepKey, AuditEntry
+from forze.application.contracts.audit import AuditDepKey, AuditEntry, AuditOutcome
 from forze.application.contracts.authn import AuthnIdentity
 from forze.application.contracts.crypto import (
+    DEFAULT_MAX_GRANT,
     AesGcmAead,
     ChaCha20Poly1305Aead,
     CryptoPolicy,
@@ -36,9 +37,19 @@ from forze.application.contracts.crypto import (
     security_floor_contributions,
     security_floor_spec,
 )
-from forze.application.contracts.crypto.floor import KeyringSealedStore
-from forze.application.contracts.deps import Deps
+from forze.application.contracts.crypto.floor import KeyringSealedStore, SecurityFloorUpdate
+from forze.application.contracts.deps import Deps, routed_constant
+from forze.application.contracts.deps.proxy import PortProxy
+from forze.application.contracts.document import (
+    DocumentCommandDepKey,
+    DocumentQueryDepKey,
+)
 from forze.application.contracts.execution import LifecycleStep
+from forze.application.contracts.transaction import (
+    IsolationLevel,
+    TransactionManagerDepKey,
+    TxCapabilities,
+)
 from forze.application.execution import (
     POSTURE_REFUSED,
     CryptoDepsModule,
@@ -67,10 +78,19 @@ from forze.base.crypto import parse_frame, unpack_envelope
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
 from forze.testing.context import context_from_deps
+from forze_kits.integrations.audit import AuditDepsModule, audit_record_spec
+from forze_kms.local import LockableKeyManagement
 from forze_mock import MockDepsModule, MockKeyManagement, MockRouteConfig, MockState
+from forze_sqlite import (
+    ConfigurableSqliteDocument,
+    ConfigurableSqliteTx,
+    SqliteClient,
+    SqliteDepsModule,
+    SqliteTxManager,
+)
 from tests.support.security_floor import advance_floor_clock, epoch_grant, floor_record
 from tests.support.security_floor_conformance import SECURITY_FLOOR_BATTERY, Check, audit_deps
-from tests.support.sqlite_store import sqlite_store
+from tests.support.sqlite_store import MASTER, TX, sqlite_store
 
 # ----------------------- #
 
@@ -97,6 +117,97 @@ class _Audit:
         self.entries.append(entry)
 
 
+class _NoEnlistmentReport:
+    """Delegates to a document adapter while hiding its enlistment report."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "is_transactionally_enlisted":
+            raise AttributeError(name)
+
+        return getattr(self._inner, name)
+
+
+class _NoSavepointTxManager:
+    """A transaction manager reporting no savepoints, with nested scopes sharing the root."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    @property
+    def scope_key(self) -> Any:
+        return self._inner.scope_key
+
+    def capabilities(self) -> TxCapabilities:
+        return TxCapabilities(isolation=frozenset(IsolationLevel))
+
+    def is_transactionally_enlisted(self) -> bool:
+        return self._inner.is_transactionally_enlisted()
+
+    @asynccontextmanager
+    async def transaction(
+        self, *, read_only: bool = False, isolation: Any = None
+    ) -> AsyncIterator[None]:
+        if self._inner.file.in_transaction():
+            yield
+            return
+
+        async with self._inner.transaction(read_only=read_only, isolation=isolation):
+            yield
+
+
+class _ClientlessGateway:
+    """Delegates to a gateway without exposing the client behind it."""
+
+    client: Any = None
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+class _ClientlessWriteEnlistmentWrapper(_NoEnlistmentReport):
+    """Hides enlistment and the write gateway's client; the read gateway keeps its client."""
+
+    @property
+    def write_gw(self) -> Any:
+        inner = self._inner.write_gw
+
+        return None if inner is None else _ClientlessGateway(inner)
+
+
+class _ClientAttrTxManager:
+    """Exposes the inner manager's file through a client attribute, as Mongo/Postgres do."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    @property
+    def client(self) -> Any:
+        return self._inner.file
+
+    @property
+    def scope_key(self) -> Any:
+        return self._inner.scope_key
+
+    def capabilities(self) -> TxCapabilities:
+        return self._inner.capabilities()
+
+    def is_transactionally_enlisted(self) -> bool:
+        return self._inner.is_transactionally_enlisted()
+
+    @asynccontextmanager
+    async def transaction(
+        self, *, read_only: bool = False, isolation: Any = None
+    ) -> AsyncIterator[None]:
+        async with self._inner.transaction(read_only=read_only, isolation=isolation):
+            yield
+
+
 @pytest.fixture
 def state() -> MockState:
     return MockState()
@@ -107,6 +218,7 @@ def _runtime(
     *,
     epoch: int = 3,
     declared: int = 0,
+    max_grant: timedelta = DEFAULT_MAX_GRANT,
     specs: bool = True,
     refresh: timedelta | None = None,
     audit: _Audit | None = None,
@@ -126,6 +238,7 @@ def _runtime(
                 security_floor=declared,
                 floor_record=True,
                 floor_refresh=refresh,
+                max_grant=max_grant,
                 deterministic_root=b"r" * 32 if deterministic else None,
             ),
         ),
@@ -400,6 +513,790 @@ class TestInitAndRaise:
         lost = [r for r in results if isinstance(r, CoreException)]
         assert len(lost) == 1 and lost[0].code == "revision_mismatch"
         assert held is not None and held.epoch in (4, 5)
+
+    async def test_a_lost_revision_race_leaves_no_allowed_audit_row(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = sqlite_store(
+            tmp_path,
+            documents=["security_floor", "audit_events"],
+            extra=AuditDepsModule(tx_route=TX)(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+                stale = await read_floor_record(store.ctx, "security_epoch")
+                assert stale is not None
+                await raise_security_floor(store.ctx, floor, to=3, reason="winner")
+
+                async def _stale(ctx: ExecutionContext) -> Any:
+                    return stale
+
+                monkeypatch.setattr(floor_exec, "_require_record", _stale)
+
+                with pytest.raises(CoreException) as caught:
+                    await raise_security_floor(store.ctx, floor, to=4, reason="loser")
+
+                monkeypatch.undo()
+
+                assert _code(caught) == "revision_mismatch"
+                rows = list((await store.ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+        finally:
+            await store.close()
+
+        assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+            ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+        ]
+
+    async def test_a_separate_audit_client_fails_closed_before_the_floor_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        floor_client = SqliteClient(directory=tmp_path / "floor")
+        audit_client = SqliteClient(directory=tmp_path / "audit")
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        audit_documents = ConfigurableSqliteDocument(client=audit_client, store="audit")
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            SqliteDepsModule(
+                client=floor_client,
+                store="floor",
+                documents=["security_floor"],
+                tx=(),
+            )(),
+            routed_constant(
+                frozenset({"audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, audit_documents),
+                    (DocumentCommandDepKey, audit_documents),
+                ],
+            ),
+            routed_constant(
+                frozenset({"audit_tx"}),
+                bindings=[
+                    (
+                        TransactionManagerDepKey,
+                        ConfigurableSqliteTx(client=audit_client, store="audit"),
+                    )
+                ],
+            ),
+            AuditDepsModule(tx_route="audit_tx")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+        original = SqliteTxManager.transaction
+
+        @asynccontextmanager
+        async def failing_commit(
+            self: SqliteTxManager,
+            *,
+            read_only: bool = False,
+            isolation: Any = None,
+        ) -> AsyncIterator[None]:
+            is_root = not self.file.in_transaction()
+            async with original(self, read_only=read_only, isolation=isolation):
+                yield
+                if is_root:
+                    raise RuntimeError("simulated audit commit failure")
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                monkeypatch.setattr(SqliteTxManager, "transaction", failing_commit)
+
+                caught: BaseException | None = None
+
+                try:
+                    await raise_security_floor(ctx, floor, to=3, reason="raise")
+                except BaseException as error:
+                    caught = error
+                finally:
+                    monkeypatch.undo()
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert isinstance(caught, CoreException), (
+                f"the floor write must fail closed; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, audit rows={len(rows)}"
+            )
+            assert caught.code == "core.tx.not_enlisted"
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await floor_client.close()
+            await audit_client.close()
+
+    async def test_a_nested_raise_under_another_clients_transaction_fails_closed(
+        self, tmp_path: Path
+    ) -> None:
+        floor_client = SqliteClient(directory=tmp_path / "floor")
+        audit_client = SqliteClient(directory=tmp_path / "audit")
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        audit_documents = ConfigurableSqliteDocument(client=audit_client, store="audit")
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            SqliteDepsModule(
+                client=floor_client,
+                store="floor",
+                documents=["security_floor"],
+                tx=["floor_tx"],
+            )(),
+            routed_constant(
+                frozenset({"audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, audit_documents),
+                    (DocumentCommandDepKey, audit_documents),
+                ],
+            ),
+            routed_constant(
+                frozenset({"audit_tx"}),
+                bindings=[
+                    (
+                        TransactionManagerDepKey,
+                        ConfigurableSqliteTx(client=audit_client, store="audit"),
+                    )
+                ],
+            ),
+            AuditDepsModule(tx_route="audit_tx")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                try:
+                    async with ctx.tx_ctx.scope("floor_tx"):
+                        await raise_security_floor(ctx, floor, to=3, reason="raise")
+                        raise RuntimeError("rollback outer transaction")
+                except BaseException as error:
+                    caught = error
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert isinstance(caught, CoreException), (
+                f"a nested floor write must fail closed; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, "
+                f"audit rows={[(r.action, r.outcome) for r in rows]}"
+            )
+            assert caught.code == "core.tx.not_enlisted"
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await floor_client.close()
+            await audit_client.close()
+
+    async def test_a_nested_raise_inside_the_shared_transaction_rolls_back_together(
+        self, tmp_path: Path
+    ) -> None:
+        store = sqlite_store(
+            tmp_path,
+            documents=["security_floor", "audit_events"],
+            extra=AuditDepsModule(tx_route=TX)(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+
+                with pytest.raises(RuntimeError, match="rollback outer transaction"):
+                    async with store.ctx.tx_ctx.scope(TX):
+                        await raise_security_floor(store.ctx, floor, to=3, reason="raise")
+                        raise RuntimeError("rollback outer transaction")
+
+                record = await read_floor_record(store.ctx, "security_epoch")
+                rows = list((await store.ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await store.close()
+
+    async def test_a_caught_lost_revision_race_in_a_nested_transaction_leaves_no_allowed_row(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store = sqlite_store(
+            tmp_path,
+            documents=["security_floor", "audit_events"],
+            extra=AuditDepsModule(tx_route=TX)(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+                stale = await read_floor_record(store.ctx, "security_epoch")
+                assert stale is not None
+                await raise_security_floor(store.ctx, floor, to=3, reason="winner")
+
+                async def _stale(ctx: ExecutionContext) -> Any:
+                    return stale
+
+                monkeypatch.setattr(floor_exec, "_require_record", _stale)
+
+                async with store.ctx.tx_ctx.scope(TX):
+                    with pytest.raises(CoreException) as caught:
+                        await raise_security_floor(store.ctx, floor, to=4, reason="loser")
+
+                    assert _code(caught) == "revision_mismatch"
+
+                monkeypatch.undo()
+
+                record = await read_floor_record(store.ctx, "security_epoch")
+                rows = list((await store.ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ]
+
+        finally:
+            await store.close()
+
+    async def test_a_separate_audit_collection_client_fails_closed_before_any_write(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        floor_client = SqliteClient(directory=tmp_path / "floor")
+        audit_client = SqliteClient(directory=tmp_path / "audit")
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        audit_documents = ConfigurableSqliteDocument(client=audit_client, store="audit")
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            SqliteDepsModule(
+                client=floor_client,
+                store="floor",
+                documents=["security_floor"],
+                tx=["floor_tx"],
+            )(),
+            routed_constant(
+                frozenset({"audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, audit_documents),
+                    (DocumentCommandDepKey, audit_documents),
+                ],
+            ),
+            AuditDepsModule(tx_route="floor_tx")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                stale = await read_floor_record(ctx, "security_epoch")
+                assert stale is not None
+                await floor_exec._write(  # pyright: ignore[reportPrivateUsage]
+                    ctx, "security_epoch", stale, epoch=3, reason="winner"
+                )
+
+                async def _stale(ctx: ExecutionContext) -> Any:
+                    return stale
+
+                monkeypatch.setattr(floor_exec, "_require_record", _stale)
+                caught: BaseException | None = None
+
+                try:
+                    await raise_security_floor(ctx, floor, to=4, reason="loser")
+                except BaseException as error:
+                    caught = error
+                finally:
+                    monkeypatch.undo()
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert isinstance(caught, CoreException), (
+                f"the audit collection client must be checked; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, "
+                f"audit rows={[(r.action, r.outcome, r.metadata.get('epoch')) for r in rows]}"
+            )
+            assert caught.code == "core.tx.not_enlisted"
+            assert record is not None and record.epoch == 3
+            assert rows == []
+
+        finally:
+            await floor_client.close()
+            await audit_client.close()
+
+    async def test_a_floor_store_that_cannot_report_enlistment_fails_closed(self) -> None:
+        ctx = context_from_deps(
+            MockDepsModule(state=MockState(), transactions="journal")(),
+            AuditDepsModule(tx_route="mock")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        with _operator(ctx):
+            await init_security_floor(ctx, floor, reason="first")
+            caught: BaseException | None = None
+
+            try:
+                await raise_security_floor(ctx, floor, to=3, reason="raise")
+            except BaseException as error:
+                caught = error
+
+            record = await read_floor_record(ctx, "security_epoch")
+            rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+        assert isinstance(caught, CoreException), (
+            f"an unreportable floor store must fail closed; got {caught!r}; "
+            f"floor epoch={record.epoch if record else None}, audit rows={len(rows)}"
+        )
+        assert caught.code == "core.tx.not_enlisted"
+        assert record is not None and record.epoch == 0
+        assert rows == []
+
+    async def test_a_non_reporting_floor_and_audit_store_on_one_client_proceed(
+        self, tmp_path: Path
+    ) -> None:
+        client = SqliteClient(directory=tmp_path)
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        documents = ConfigurableSqliteDocument(client=client, store="state")
+
+        def unreportable(ctx: ExecutionContext, spec: Any) -> Any:
+            return _NoEnlistmentReport(documents(ctx, spec))
+
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            routed_constant(
+                frozenset({"security_floor", "audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, unreportable),
+                    (DocumentCommandDepKey, unreportable),
+                ],
+            ),
+            routed_constant(
+                frozenset({"main"}),
+                bindings=[
+                    (
+                        TransactionManagerDepKey,
+                        ConfigurableSqliteTx(client=client, store="state"),
+                    )
+                ],
+            ),
+            AuditDepsModule(tx_route="main")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                try:
+                    await raise_security_floor(ctx, floor, to=3, reason="raise")
+                except BaseException as error:
+                    caught = error
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert caught is None, (
+                f"a non-reporting store on the transaction's client must proceed; "
+                f"got {caught!r}; floor epoch={record.epoch if record else None}, "
+                f"audit rows={len(rows)}"
+            )
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ]
+
+        finally:
+            await client.close()
+
+    async def test_a_non_reporting_floor_store_on_another_client_fails_closed(
+        self, tmp_path: Path
+    ) -> None:
+        floor_client = SqliteClient(directory=tmp_path / "floor")
+        audit_client = SqliteClient(directory=tmp_path / "audit")
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        floor_documents = ConfigurableSqliteDocument(client=floor_client, store="floor")
+        audit_documents = ConfigurableSqliteDocument(client=audit_client, store="audit")
+
+        def unreportable_floor(ctx: ExecutionContext, spec: Any) -> Any:
+            return _NoEnlistmentReport(floor_documents(ctx, spec))
+
+        def unreportable_audit(ctx: ExecutionContext, spec: Any) -> Any:
+            return _NoEnlistmentReport(audit_documents(ctx, spec))
+
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            routed_constant(
+                frozenset({"security_floor"}),
+                bindings=[
+                    (DocumentQueryDepKey, unreportable_floor),
+                    (DocumentCommandDepKey, unreportable_floor),
+                ],
+            ),
+            routed_constant(
+                frozenset({"audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, unreportable_audit),
+                    (DocumentCommandDepKey, unreportable_audit),
+                ],
+            ),
+            routed_constant(
+                frozenset({"audit_tx"}),
+                bindings=[
+                    (
+                        TransactionManagerDepKey,
+                        ConfigurableSqliteTx(client=audit_client, store="audit"),
+                    )
+                ],
+            ),
+            AuditDepsModule(tx_route="audit_tx")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                try:
+                    await raise_security_floor(ctx, floor, to=3, reason="raise")
+                except BaseException as error:
+                    caught = error
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert isinstance(caught, CoreException), (
+                f"a non-reporting floor store on another client must fail closed; "
+                f"got {caught!r}; floor epoch={record.epoch if record else None}, "
+                f"audit rows={len(rows)}"
+            )
+            assert caught.code == "core.tx.not_enlisted"
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await floor_client.close()
+            await audit_client.close()
+
+    async def test_a_proxy_wrapped_enlisted_manager_proceeds_nested(
+        self, tmp_path: Path
+    ) -> None:
+        client = SqliteClient(directory=tmp_path)
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        documents = ConfigurableSqliteDocument(client=client, store="state")
+        tx_factory = ConfigurableSqliteTx(client=client, store="state")
+
+        def wrapped_manager(ctx: ExecutionContext) -> Any:
+            return PortProxy(inner=tx_factory(ctx))
+
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            routed_constant(
+                frozenset({"security_floor", "audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, documents),
+                    (DocumentCommandDepKey, documents),
+                ],
+            ),
+            routed_constant(
+                frozenset({"main"}),
+                bindings=[(TransactionManagerDepKey, wrapped_manager)],
+            ),
+            AuditDepsModule(tx_route="main")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                async with ctx.tx_ctx.scope("main"):
+                    try:
+                        await raise_security_floor(ctx, floor, to=3, reason="raise")
+                    except BaseException as error:
+                        caught = error
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert caught is None, (
+                f"a proxy-wrapped enlisted manager must proceed; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, audit rows={len(rows)}"
+            )
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ]
+
+        finally:
+            await client.close()
+
+    async def test_a_read_only_operation_refuses_a_nested_floor_update(
+        self, tmp_path: Path
+    ) -> None:
+        store = sqlite_store(
+            tmp_path,
+            documents=["security_floor", "audit_events"],
+            extra=AuditDepsModule(tx_route=TX)(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                with store.ctx.inv_ctx.bind_read_only():
+                    async with store.ctx.tx_ctx.scope(TX):
+                        try:
+                            await raise_security_floor(store.ctx, floor, to=3, reason="raise")
+                        except BaseException as error:
+                            caught = error
+
+                record = await read_floor_record(store.ctx, "security_epoch")
+                rows = list((await store.ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert isinstance(caught, CoreException), (
+                f"a read-only operation must refuse the floor write; got {caught!r}; "
+                f"floor epoch={record.epoch if record else None}, audit rows={len(rows)}"
+            )
+            assert "read-only" in caught.summary
+            assert record is not None and record.epoch == 0
+            assert rows == []
+
+        finally:
+            await store.close()
+
+    async def test_a_nested_floor_write_on_a_no_savepoint_backend_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        client = SqliteClient(directory=tmp_path)
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        documents = ConfigurableSqliteDocument(client=client, store="state")
+        tx_factory = ConfigurableSqliteTx(client=client, store="state")
+
+        def no_savepoints(ctx: ExecutionContext) -> Any:
+            return _NoSavepointTxManager(tx_factory(ctx))
+
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            routed_constant(
+                frozenset({"security_floor", "audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, documents),
+                    (DocumentCommandDepKey, documents),
+                ],
+            ),
+            routed_constant(
+                frozenset({"main"}),
+                bindings=[(TransactionManagerDepKey, no_savepoints)],
+            ),
+            AuditDepsModule(tx_route="main")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                stale = await read_floor_record(ctx, "security_epoch")
+                assert stale is not None
+                await raise_security_floor(ctx, floor, to=3, reason="winner")
+
+                async def _stale(ctx: ExecutionContext) -> Any:
+                    return stale
+
+                monkeypatch.setattr(floor_exec, "_require_record", _stale)
+                caught: BaseException | None = None
+
+                async with ctx.tx_ctx.scope("main"):
+                    try:
+                        await raise_security_floor(ctx, floor, to=4, reason="loser")
+                    except BaseException as error:
+                        caught = error
+
+                monkeypatch.undo()
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ], f"caught {caught!r}; rows={rows}"
+            assert isinstance(caught, CoreException), (
+                f"a nested floor write without savepoints must be refused; got {caught!r}"
+            )
+            assert "savepoint" in caught.summary
+
+        finally:
+            await client.close()
+
+    async def test_a_non_reporting_store_without_a_write_gateway_client_uses_the_manager_client(
+        self, tmp_path: Path
+    ) -> None:
+        client = SqliteClient(directory=tmp_path)
+        kms = LockableKeyManagement()
+        kms.unlock(dict(MASTER))
+        documents = ConfigurableSqliteDocument(client=client, store="state")
+        tx_factory = ConfigurableSqliteTx(client=client, store="state")
+
+        def unreportable(ctx: ExecutionContext, spec: Any) -> Any:
+            return _ClientlessWriteEnlistmentWrapper(documents(ctx, spec))
+
+        def client_attr_manager(ctx: ExecutionContext) -> Any:
+            return _ClientAttrTxManager(tx_factory(ctx))
+
+        ctx = context_from_deps(
+            CryptoDepsModule(kms=kms, directory=StaticKeyDirectory(KeyRef(key_id="k1")))(),
+            routed_constant(
+                frozenset({"security_floor", "audit_events"}),
+                bindings=[
+                    (DocumentQueryDepKey, unreportable),
+                    (DocumentCommandDepKey, unreportable),
+                ],
+            ),
+            routed_constant(
+                frozenset({"main"}),
+                bindings=[(TransactionManagerDepKey, client_attr_manager)],
+            ),
+            AuditDepsModule(tx_route="main")(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+
+        try:
+            with _operator(ctx):
+                await init_security_floor(ctx, floor, reason="first")
+                caught: BaseException | None = None
+
+                try:
+                    await raise_security_floor(ctx, floor, to=3, reason="raise")
+                except BaseException as error:
+                    caught = error
+
+                record = await read_floor_record(ctx, "security_epoch")
+                rows = list((await ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            assert caught is None, (
+                f"a non-reporting store with a client-bearing manager must proceed; "
+                f"got {caught!r}; floor epoch={record.epoch if record else None}, "
+                f"audit rows={len(rows)}"
+            )
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ]
+
+        finally:
+            await client.close()
+
+
+class TestAcrossCompositions:
+    async def test_a_shorter_ceiling_raise_keeps_a_longer_ceiling_grant_across_cold_start(
+        self, state: MockState
+    ) -> None:
+        await _at(state, 3)
+        long_ceiling = timedelta(hours=48)
+
+        async with _run(_runtime(state, epoch=3, max_grant=long_ceiling, audit=_Audit())) as (
+            ctx,
+            floor,
+        ):
+            with _operator(ctx):
+                await grant_recovery(
+                    ctx,
+                    floor,
+                    admit_epoch=1,
+                    expires=timedelta(hours=24),
+                    verified=True,
+                    reason="restore",
+                )
+
+            now = utcnow()
+            await _seed_grant(
+                ctx,
+                RecoveryGrant(
+                    admit_epoch=2,
+                    expires_at=now + timedelta(hours=2),
+                    granted_at=now + timedelta(minutes=5),
+                    granted_by=_OPERATOR,
+                    reason="scheduled",
+                ),
+            )
+
+        async with _run(_runtime(state, epoch=4, max_grant=timedelta(hours=1), audit=_Audit())) as (
+            ctx,
+            floor,
+        ):
+            with _operator(ctx):
+                written = await raise_security_floor(ctx, floor, to=4, reason="raise")
+
+        assert sorted(g.reason for g in written.grants) == ["restore", "scheduled"]
+
+        async with _run(_runtime(state, epoch=1, max_grant=long_ceiling)) as (ctx, floor):
+            assert not floor.below
+            floor.admit("issue", _GCM)
+
+    async def test_a_shorter_ceiling_grant_keeps_a_longer_ceiling_grant_across_refresh(
+        self, state: MockState
+    ) -> None:
+        await _at(state, 3)
+        long_ceiling = timedelta(hours=48)
+
+        async with _run(_runtime(state, epoch=3, max_grant=long_ceiling, audit=_Audit())) as (
+            ctx,
+            floor,
+        ):
+            with _operator(ctx):
+                await grant_recovery(
+                    ctx,
+                    floor,
+                    admit_epoch=1,
+                    expires=timedelta(hours=24),
+                    verified=True,
+                    reason="restore",
+                )
+
+        async with _run(_runtime(state, epoch=1, max_grant=long_ceiling)) as (ctx, floor):
+            assert not floor.below
+
+            async with _run(
+                _runtime(state, epoch=3, max_grant=timedelta(hours=1), audit=_Audit())
+            ) as (short_ctx, short_floor):
+                with _operator(short_ctx):
+                    written = await grant_recovery(
+                        short_ctx,
+                        short_floor,
+                        admit_epoch=2,
+                        expires=timedelta(minutes=30),
+                        verified=True,
+                        reason="short",
+                    )
+
+            assert sorted(g.reason for g in written.grants) == ["restore", "short"]
+            floor.observe(await read_floor_record(ctx, "security_epoch"), now=utcnow())
+
+            assert not floor.below
+            floor.admit("issue", _GCM)
+
+
+async def _seed_grant(ctx: ExecutionContext, grant: RecoveryGrant) -> None:
+    record = await read_floor_record(ctx, "security_epoch")
+    assert record is not None
+    await ctx.doc.command(security_floor_spec()).update(
+        record.id,
+        record.rev,
+        SecurityFloorUpdate(grants=[*record.grants, grant]),
+        merge=False,
+    )
 
 
 class TestAStoreSealedByTheKeyring:
