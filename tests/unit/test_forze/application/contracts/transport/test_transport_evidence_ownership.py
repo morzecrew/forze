@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import attrs
 import httpx
 import pytest
 
@@ -1250,6 +1251,66 @@ class TestTransactionIsolation:
         assert ledger.current(rolled, CryptoPurpose.TRANSPORT) is None
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
 
+    def test_a_failed_transaction_keeps_a_concurrent_overwrite(self) -> None:
+        evidence, ledger = _evidence()
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+        captured: list[dict[tuple[Any, ...], Any]] = []
+
+        def overwrite() -> None:
+            evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+            captured.append(_sources(evidence, TARGET))
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            evidence.forget("client")
+            worker = threading.Thread(target=overwrite)
+            worker.start()
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+            raise RuntimeError("refused")
+
+        assert captured
+        assert _sources(evidence, TARGET) == captured[0]
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+    def test_a_failed_transaction_keeps_a_concurrent_removal(self) -> None:
+        evidence, ledger = _evidence()
+        target = f"{TARGET}:removed"
+
+        def remove() -> None:
+            evidence.forget("new")
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            evidence.admitted(_leg(target), TransportPolicy(), owner="new")
+            worker = threading.Thread(target=remove)
+            worker.start()
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+            raise RuntimeError("refused")
+
+        assert _sources(evidence, target) == {}
+        assert ledger.current(target, CryptoPurpose.TRANSPORT) is None
+
+    def test_a_failed_transaction_restores_the_origin_cap(self) -> None:
+        evidence, ledger = _evidence()
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="seed")
+        tls = _hybrid_tls()
+
+        for port in range(evidence_module.MAX_ORIGINS - 1):
+            evidence.observe(TARGET, "client", ("h", port), tls)
+
+        base = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+        assert base is not None and "not_verified" not in base.limitations
+        extra = attrs.evolve(_leg(TARGET), host="new.example", port=443)
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            evidence.admitted(extra, TransportPolicy(), owner="new")
+            assert evidence._targets[TARGET].overflow is True
+            raise RuntimeError("refused")
+
+        assert evidence._targets[TARGET].overflow is False
+        record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+        assert record is not None and "not_verified" not in record.limitations
+
 
 class TestRetainedConnectionEvidence:
     def test_expired_retained_observations_do_not_taint_a_new_report(self) -> None:
@@ -1280,6 +1341,19 @@ class TestRetainedConnectionEvidence:
 
         with bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))):
             evidence.reprobe_due()
+
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        assert _sources(evidence, TARGET) == {}
+
+    def test_a_routed_clients_connection_observations_go_with_its_release(self) -> None:
+        evidence, ledger = _evidence()
+        source = ("pool", uuid4())
+        evidence.admitted(_leg(TARGET), TransportPolicy(), tenant=source)
+        evidence.observe(TARGET, "client", ("db.internal.example", 5432), _hybrid_tls())
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+        evidence.forget(source)
+        evidence.forget_admitted("client")
 
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
         assert _sources(evidence, TARGET) == {}

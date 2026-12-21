@@ -714,16 +714,22 @@ class TransportEvidence:
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
         observed to age out with the evidence TTL. A target no source is left on is dropped
-        from the ledger."""
+        from the ledger. On a tenant-routed target the owner's connection observations go with
+        it: nothing the tenant's client showed outlives the pool releasing it."""
 
         with self._lock:
             for name, target in list(self._targets.items()):
-                keys = [key for key in target.sources if key[0] == owner and key[1] == "leg"]
-                retained = [
-                    key
-                    for key, source in target.sources.items()
-                    if key[0] == owner and key[1] == "connection" and not source.retained
-                ]
+                if target.routed:
+                    keys = [key for key in target.sources if key[0] == owner]
+                    retained: list[_SourceKey] = []
+
+                else:
+                    keys = [key for key in target.sources if key[0] == owner and key[1] == "leg"]
+                    retained = [
+                        key
+                        for key, source in target.sources.items()
+                        if key[0] == owner and key[1] == "connection" and not source.retained
+                    ]
 
                 if not keys and not retained:
                     continue
