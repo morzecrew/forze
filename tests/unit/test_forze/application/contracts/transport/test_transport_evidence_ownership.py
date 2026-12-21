@@ -1036,11 +1036,14 @@ class _BlockingKafkaResource:
         *,
         start_gate: asyncio.Event | None = None,
         stop_gate: asyncio.Event | None = None,
+        close_gate: asyncio.Event | None = None,
     ) -> None:
         self.start_gate = start_gate
         self.stop_gate = stop_gate
+        self.close_gate = close_gate
         self.started = asyncio.Event()
         self.stopping = asyncio.Event()
+        self.closing = asyncio.Event()
 
     async def start(self) -> None:
         self.started.set()
@@ -1055,7 +1058,10 @@ class _BlockingKafkaResource:
             await self.stop_gate.wait()
 
     async def close(self) -> None:
-        pass
+        self.closing.set()
+
+        if self.close_gate is not None:
+            await self.close_gate.wait()
 
 
 class TestCloseCancellation:
@@ -1438,6 +1444,15 @@ def _enforcing_evidence() -> tuple[TransportGuard, TransportEvidence, InMemoryCr
     return guard, evidence, ledger
 
 
+async def _open_sandbox_engine(guard: TransportGuard) -> None:
+    ContainerEngine(
+        "https://daemon.example",
+        timeout=1.0,
+        transport_guard=guard,
+        transport_target=TARGET,
+    )
+
+
 _INITIAL_ADMISSIONS: list[tuple[str, Any]] = [
     (
         "bigquery",
@@ -1562,6 +1577,25 @@ _INITIAL_ADMISSIONS: list[tuple[str, Any]] = [
             transport_target=TARGET,
         ),
     ),
+    (
+        "vault",
+        lambda guard: VaultClient(
+            config=VaultConfig(url="https://vault.example", token="token")
+        ).initialize(transport_guard=guard, transport_target=TARGET),
+    ),
+    (
+        "temporal",
+        lambda guard: TemporalClient().initialize(
+            "temporal.example:7233",
+            config=TemporalConfig(tls=True),
+            transport_guard=guard,
+            transport_target=TARGET,
+        ),
+    ),
+    (
+        "sandbox",
+        _open_sandbox_engine,
+    ),
 ]
 
 
@@ -1642,6 +1676,78 @@ class TestAdapterOwnershipFindings:
         await client.initialize(
             "broker.example:9093",
             config=config,
+        )
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
+        gate.set()
+        await client.close()
+
+    async def test_kafka_cancelled_producer_stop_clears_readiness_for_reinit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        gate = asyncio.Event()
+        producer = _BlockingKafkaResource(stop_gate=gate)
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", lambda *a, **k: producer)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _KafkaResource)
+        client = KafkaClient()
+        config = KafkaConfig(security_protocol="SSL")
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(producer.stopping.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert client._KafkaClient__producer is None
+        assert client._KafkaClient__admin is None
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
+        gate.set()
+        await client.close()
+
+    async def test_kafka_cancelled_admin_close_clears_readiness_for_reinit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        gate = asyncio.Event()
+        admin = _BlockingKafkaResource(close_gate=gate)
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", _KafkaResource)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", lambda *a, **k: admin)
+        client = KafkaClient()
+        config = KafkaConfig(security_protocol="SSL")
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(admin.closing.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert client._KafkaClient__producer is None
+        assert client._KafkaClient__admin is None
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
         )
         assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
         gate.set()

@@ -191,11 +191,11 @@ class TemporalClient(TemporalClientPort):
             nonlocal opened
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             leg = transport.leg(host, config.tls, target=transport_target)
-            guard.admit(leg, owner=id(self))
-            self.__leg, self.__guard = leg, guard
-            opened = True
 
             try:
+                guard.admit(leg, owner=id(self))
+                self.__leg, self.__guard = leg, guard
+                opened = True
                 # Only forward optional security kwargs when set so the default
                 # connect call stays byte-identical to previous releases.
                 connect_kwargs: dict[str, Any] = {}

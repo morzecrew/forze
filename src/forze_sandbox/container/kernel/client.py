@@ -413,12 +413,12 @@ class ContainerEngine:
 
         transport, base_url = endpoint(docker_host)
         guard = transport_guard or DEFAULT_TRANSPORT_GUARD
-        guard.admit(leg(docker_host, target=transport_target), owner=id(self))
-        self._docker_host = docker_host
-        self._timeout = timeout
-        self._guard = guard
 
         try:
+            guard.admit(leg(docker_host, target=transport_target), owner=id(self))
+            self._docker_host = docker_host
+            self._timeout = timeout
+            self._guard = guard
             self._client = httpx.AsyncClient(
                 transport=transport,
                 base_url=base_url,

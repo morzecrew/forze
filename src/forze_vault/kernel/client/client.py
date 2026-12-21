@@ -163,10 +163,10 @@ class VaultClient(VaultClientPort):
                 policy=guard.policy,
                 target=transport_target,
             )
-            guard.admit(leg, owner=id(self))
-            self._leg, self._guard = leg, guard
-            opened = True
             try:
+                guard.admit(leg, owner=id(self))
+                self._leg, self._guard = leg, guard
+                opened = True
                 self._client = await asyncio.to_thread(self._create_client)
 
                 if self.config.renew_token:
