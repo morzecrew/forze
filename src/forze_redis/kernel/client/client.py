@@ -278,20 +278,28 @@ class RedisClient(RedisClientPort):
         async with self.__init_lock:
             self.__script_registry.clear()
 
+            hub = self.__invalidation_hub
+            client = self.__client
+            pool = self.__pool
+
+            # Clear the fields before the first await: a cancellation that interrupts a
+            # teardown step must not leave the client looking open to a later initialize,
+            # while the guard's forget below has already run.
+            self.__invalidation_hub = None
+            self.__client = None
+            self.__pool = None
+
             try:
-                if self.__invalidation_hub is not None:
-                    await self.__invalidation_hub.stop()
-                    self.__invalidation_hub = None
+                if hub is not None:
+                    await hub.stop()
 
-                if self.__client is not None:
+                if client is not None:
                     logger.trace("Client found, closing")
-                    await self.__client.aclose()
-                    self.__client = None
+                    await client.aclose()
 
-                if self.__pool is not None:
+                if pool is not None:
                     logger.trace("Pool found, disconnecting")
-                    await self.__pool.disconnect(inuse_connections=True)
-                    self.__pool = None
+                    await pool.disconnect(inuse_connections=True)
 
             finally:
                 self.__guard.forget(id(self))

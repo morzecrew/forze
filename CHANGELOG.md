@@ -180,6 +180,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A Redis close cancelled mid-teardown clears the open client and pool before the guard forgets its leg,** so the next `initialize()` re-admits it instead of skipping as already open.
+
+- **A nested transport-evidence transaction that rolls back restores the enclosing transaction's record,** so an outer commit no longer invalidates a target whose source the rollback brought back.
+
 - **Each direct transport client owns the key-exchange evidence it admitted.** Closing or failing to construct one releases its admitted legs, a refused guard change keeps the old evidence and ledger record, and a close cancelled before teardown no longer erases a still-opening client's evidence.
 
 - **A failed admission or interrupted close keeps transport ownership consistent.** A refused initial leg leaves no owner evidence, a guard change keeps admitted HTTP destination origins, and a cancelled Kafka or RabbitMQ teardown either retains evidence while resources live or forces the next initialize to re-admit.

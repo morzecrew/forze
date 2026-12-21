@@ -887,6 +887,13 @@ class TransportEvidence:
                     outer_old, _ = enclosing.sources[(name, key)]
                     enclosing.sources[(name, key)] = (outer_old, restored)
 
+                    # The inner transaction's _invalidate_record also wrote
+                    # dirty[name] = False into every enclosing transaction; undo that
+                    # when the source it dropped comes back, or the enclosing commit
+                    # would invalidate a target whose record was restored.
+                    if restored is not _MISSING:
+                        enclosing.dirty[name] = True
+
         for name, before in txn.targets.items():
             target = self._targets.get(name)
 

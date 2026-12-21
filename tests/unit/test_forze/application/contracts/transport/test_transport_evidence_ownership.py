@@ -1339,6 +1339,26 @@ class TestTransactionIsolation:
         assert _sources(evidence, target) == {}
         assert ledger.current(target, CryptoPurpose.TRANSPORT) is None
 
+    def test_an_inner_rollback_keeps_the_outer_commit_from_invalidating(self) -> None:
+        evidence, ledger = _evidence()
+        target = f"{TARGET}:nested-commit"
+
+        with evidence.transaction():
+            evidence.admitted(_leg(target), TransportPolicy(), owner="client")
+            assert _sources(evidence, target)
+
+            try:
+                with evidence.transaction():
+                    evidence.forget("client")
+                    raise RuntimeError("inner")
+            except RuntimeError:
+                pass
+
+            assert _sources(evidence, target)
+
+        assert _sources(evidence, target)
+        assert ledger.current(target, CryptoPurpose.TRANSPORT) is not None
+
     def test_a_deferred_invalidation_does_not_erase_a_newer_admission(self) -> None:
         evidence, ledger = _evidence()
         evidence.admitted(_leg(TARGET), TransportPolicy(), owner="old")
@@ -2705,6 +2725,50 @@ class TestReworkCoverage:
 
         hub.stop.assert_awaited_once()
         assert _admitted(evidence) == []
+
+    async def test_redis_cancelled_close_clears_readiness_for_reinit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        pool = MagicMock()
+        pool.disconnect = AsyncMock()
+        redis_client = MagicMock()
+        redis_client.ping = AsyncMock()
+
+        async def blocking_aclose() -> None:
+            started.set()
+            await release.wait()
+
+        redis_client.aclose = blocking_aclose
+        monkeypatch.setattr(redis_module.ConnectionPool, "from_url", MagicMock(return_value=pool))
+        monkeypatch.setattr(redis_module, "Redis", MagicMock(return_value=redis_client))
+        client = RedisClient()
+        await client.initialize(
+            "rediss://cache.example/0",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(started.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert client._RedisClient__client is None
+        assert client._RedisClient__pool is None
+        await client.initialize(
+            "rediss://cache.example/0",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        assert _admitted(evidence) == [(id(client), "leg", ("cache.example", None))]
+        release.set()
+        await client.close()
 
     async def test_duckdb_cancelled_close_before_the_lock_keeps_evidence(
         self, monkeypatch: pytest.MonkeyPatch
