@@ -7,12 +7,15 @@ import asyncio
 import contextlib
 import warnings
 from datetime import timedelta
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic import BaseModel
 
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_duckdb import DuckDbClient, DuckDbConfig
+from forze_duckdb.kernel.client import client as duckdb_module
 
 # A query heavy enough to take well over the timeouts/ticks below, but bounded.
 _HEAVY_SQL = "SELECT count(*) AS n FROM range(100000) a, range(100000) b"
@@ -269,3 +272,76 @@ class TestDecimalParamExactness:
 
         result = await client.run_query("SELECT $v AS a", {"v": Decimal("0E-100")})
         assert result.rows[0]["a"] == 0
+
+
+# ....................... #
+
+
+async def test_cancelled_executor_shutdown_still_closes_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation at ``executor.shutdown`` must not skip ``conn.close``."""
+
+    order: list[str] = []
+    conn = MagicMock()
+    executor = MagicMock()
+    monkeypatch.setattr(duckdb_module.duckdb, "connect", MagicMock(return_value=conn))
+    monkeypatch.setattr(duckdb_module, "ThreadPoolExecutor", MagicMock(return_value=executor))
+    guard = MagicMock()
+    client = DuckDbClient()
+    await client.initialize(extensions=(), transport_guard=guard)
+
+    original = asyncio.to_thread
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def block(func: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if func is executor.shutdown:
+            order.append("shutdown")
+        elif func is conn.close:
+            order.append("close")
+        if calls == 1:
+            started.set()
+            await release.wait()
+        return await original(func, *args, **kwargs)
+
+    monkeypatch.setattr(duckdb_module.asyncio, "to_thread", block)
+    closing = asyncio.create_task(client.close())
+    await asyncio.wait_for(started.wait(), 1)
+    closing.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+
+    release.set()
+    await asyncio.sleep(0)
+
+    assert conn.close.call_count == 1
+    assert order == ["shutdown", "close"]
+    guard.forget.assert_called_once_with(id(client))
+    assert client._DuckDbClient__executor is None
+    assert client._DuckDbClient__conn is None
+
+
+async def test_failed_executor_shutdown_still_closes_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A raising ``executor.shutdown`` must not skip ``conn.close`` and re-raises."""
+
+    conn = MagicMock()
+    executor = MagicMock()
+    executor.shutdown = MagicMock(side_effect=RuntimeError("shutdown failed"))
+    monkeypatch.setattr(duckdb_module.duckdb, "connect", MagicMock(return_value=conn))
+    monkeypatch.setattr(duckdb_module, "ThreadPoolExecutor", MagicMock(return_value=executor))
+    guard = MagicMock()
+    client = DuckDbClient()
+    await client.initialize(extensions=(), transport_guard=guard)
+
+    with pytest.raises(RuntimeError, match="shutdown failed"):
+        await client.close()
+
+    conn.close.assert_called_once()
+    guard.forget.assert_called_once_with(id(client))
