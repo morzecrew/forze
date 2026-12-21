@@ -192,6 +192,22 @@ class DocumentCache[R: BaseModel]:
     refresh could be garbage-collected mid-flight. Entries discard themselves
     on completion."""
 
+    _invalidation_tasks: set["asyncio.Task[Any]"] = attrs.field(
+        factory=set,
+        init=False,
+        repr=False,
+        eq=False,
+    )
+    """Strong refs to in-flight invalidation tasks, drained with background work at close."""
+
+    _pending_invalidations: dict[str, int] = attrs.field(
+        factory=dict,
+        init=False,
+        repr=False,
+        eq=False,
+    )
+    """Per-key count of invalidations in flight; reads bypass cached entries for those keys."""
+
     # ....................... #
 
     def _on_invalidation(self, inv: CacheInvalidation) -> None:
@@ -249,16 +265,17 @@ class DocumentCache[R: BaseModel]:
     # ....................... #
 
     async def aclose(self) -> None:
-        """Cancel in-flight background refreshes and release the invalidation subscription.
+        """Cancel in-flight background refreshes/invalidations and release the subscription.
 
         Registered with the runtime's background-owner registry at construction, so it runs
         at shutdown *before* the backing clients close: a detached early refresh would
-        otherwise run on against a closing cache/gateway. Cancellation is clean —
-        :meth:`_background_refresh` re-raises ``CancelledError`` — and the method is
-        idempotent (a second call finds no tasks and no live subscription).
+        otherwise run on against a closing cache/gateway, as would a detached invalidation.
+        Cancellation is clean — :meth:`_background_refresh` and :meth:`invalidate_keys_now`
+        re-raise ``CancelledError`` — and the method is idempotent (a second call finds no
+        tasks and no live subscription).
         """
 
-        tasks = [task for task in self._bg_tasks if not task.done()]
+        tasks = [task for task in (*self._bg_tasks, *self._invalidation_tasks) if not task.done()]
 
         for task in tasks:
             task.cancel()
@@ -716,6 +733,14 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    def track_invalidation(self, task: asyncio.Task[Any]) -> None:
+        """Hold an invalidation task until it settles and drain it at close."""
+
+        self._invalidation_tasks.add(task)
+        task.add_done_callback(self._invalidation_tasks.discard)
+
+    # ....................... #
+
     async def set_one(self, doc: R, *, delta: float = 0.0) -> None:
         """Store one read-model snapshot when versioned caching is permitted.
 
@@ -821,29 +846,44 @@ class DocumentCache[R: BaseModel]:
 
             return
 
-        if self._l1 is not None:
-            for pk in pks:
-                self._l1.invalidate(self._l1_key(pk))
+        for pk in pks:
+            key = str(pk)
+            self._pending_invalidations[key] = self._pending_invalidations.get(key, 0) + 1
 
         try:
-            await self.cache.delete_many([str(pk) for pk in pks], hard=True)
+            if self._l1 is not None:
+                for pk in pks:
+                    self._l1.invalidate(self._l1_key(pk))
 
-        except Exception:
-            # Unlike a failed cache *warm* (which self-heals on the next read, hence its
-            # debug-level swallow), a failed hard-delete invalidation is a correctness
-            # hazard: the distributed cache keeps serving the deleted document to other
-            # replicas until the entry's TTL expires (this replica's L1 was already dropped
-            # above). Surface it at error level so it can be alerted on and the delete
-            # re-driven once the backend recovers — kept best-effort so a cache outage never
-            # blocks a delete (the store is the source of truth), but never silent.
-            logger.error(
-                "Hard-delete cache invalidation failed for %s '%s' document(s); the "
-                "deleted document(s) may still be served from the distributed cache until "
-                "their TTL expires — re-drive the delete once the cache backend recovers",
-                len(pks),
-                self.document_name,
-                exc_info=True,
-            )
+            try:
+                await self.cache.delete_many([str(pk) for pk in pks], hard=True)
+
+            except Exception:
+                # Unlike a failed cache *warm* (which self-heals on the next read, hence its
+                # debug-level swallow), a failed hard-delete invalidation is a correctness
+                # hazard: the distributed cache keeps serving the deleted document to other
+                # replicas until the entry's TTL expires (this replica's L1 was already dropped
+                # above). Surface it at error level so it can be alerted on and the delete
+                # re-driven once the backend recovers — kept best-effort so a cache outage never
+                # blocks a delete (the store is the source of truth), but never silent.
+                logger.error(
+                    "Hard-delete cache invalidation failed for %s '%s' document(s); the "
+                    "deleted document(s) may still be served from the distributed cache until "
+                    "their TTL expires — re-drive the delete once the cache backend recovers",
+                    len(pks),
+                    self.document_name,
+                    exc_info=True,
+                )
+
+        finally:
+            for pk in pks:
+                key = str(pk)
+                remaining = self._pending_invalidations.get(key, 0) - 1
+
+                if remaining > 0:
+                    self._pending_invalidations[key] = remaining
+                else:
+                    self._pending_invalidations.pop(key, None)
 
     # ....................... #
 
@@ -857,6 +897,13 @@ class DocumentCache[R: BaseModel]:
         """Read-through *pk*: cache layer, resilient fallback on transport errors."""
 
         if self.cache is None:
+            return await fetch_on_cache_fault()
+
+        if str(pk) in self._pending_invalidations:
+            logger.debug(
+                "Bypassing cache for 1 '%s' document with invalidation in flight",
+                self.document_name,
+            )
             return await fetch_on_cache_fault()
 
         if self._l1 is not None and not self._l1_push:
@@ -961,6 +1008,14 @@ class DocumentCache[R: BaseModel]:
         """
 
         if self.cache is None:
+            return await fetch_many_on_cache_fault()
+
+        if any(str(pk) in self._pending_invalidations for pk in pks):
+            logger.debug(
+                "Bypassing cache for %s '%s' document(s) with invalidation in flight",
+                len(pks),
+                self.document_name,
+            )
             return await fetch_many_on_cache_fault()
 
         l1_docs: dict[UUID, R] = {}

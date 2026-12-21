@@ -180,6 +180,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A nested savepoint update of the security floor record goes through its command port,** so command-port interceptors and tracing observe it and the write runs in the caller's task. Cache invalidation still runs concurrently, awaited for at most a second, and is never cancelled; its failure, cancellation or timeout is logged at error level without hiding the write's result, and overrunning invalidations are drained before cache shutdown. Reads bypass the cache while an invalidation for that key is in flight, so a timed-out delete no longer serves a stale document. CAS, audit and read-only guard behavior are unchanged.
+
 - **A Kafka consumer re-admitted under a later guard falls back across its bootstrap servers.** When the server the client opened on no longer passes a strict key-exchange check, consumer admission retries every configured server in the order listed under that guard, preserving the TLS floor and CA; a fallback refusal names each server's shortfall by position, never its host.
 
 - **An `HttpClient` refuses a late service lane when an environment proxy endpoint changed since it opened,** not only when the proxy schemes changed. The refusal is `configuration` before admitting the service, and the client's repr omits proxy credentials.

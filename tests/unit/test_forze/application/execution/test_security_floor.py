@@ -1140,6 +1140,56 @@ class TestInitAndRaise:
         finally:
             await client.close()
 
+    async def test_a_nested_floor_update_is_observed_through_the_command_port(
+        self, tmp_path: Path
+    ) -> None:
+        store = sqlite_store(
+            tmp_path,
+            documents=["security_floor", "audit_events"],
+            extra=AuditDepsModule(tx_route=TX)(),
+        )
+        floor = SecurityFloorState(policy_epoch=4)
+        seen: list[tuple[str, str | None, Any]] = []
+
+        class _Observer:
+            async def around(self, call: Any, nxt: Any) -> Any:
+                seen.append((call.op, call.route, asyncio.current_task()))
+                return await nxt(call)
+
+        try:
+            with _operator(store.ctx):
+                await init_security_floor(store.ctx, floor, reason="first")
+
+                with bind_interceptors(_Observer()):
+                    async with store.ctx.tx_ctx.scope(TX):
+                        async with store.ctx.tx_ctx.scope(TX):
+                            outer = asyncio.current_task()
+                            written = await raise_security_floor(
+                                store.ctx, floor, to=3, reason="raise"
+                            )
+
+                record = await read_floor_record(store.ctx, "security_epoch")
+                rows = list((await store.ctx.doc.query(audit_record_spec()).find_many()).hits)
+
+            updates = [
+                entry
+                for entry in seen
+                if entry[0] == "update" and entry[1] == "security_floor"
+            ]
+            assert updates, (
+                "a nested floor update must route through the command port; "
+                f"observed calls={[(op, route) for op, route, _ in seen]}"
+            )
+            assert updates[0][2] is outer, "the floor write must run in the caller's task"
+            assert written.epoch == 3
+            assert record is not None and record.epoch == 3
+            assert [(r.action, r.outcome, r.metadata["epoch"]) for r in rows] == [
+                ("crypto.security_floor.raise", AuditOutcome.ALLOWED, 3)
+            ]
+
+        finally:
+            await store.close()
+
     async def test_a_non_reporting_store_without_a_write_gateway_client_uses_the_manager_client(
         self, tmp_path: Path
     ) -> None:

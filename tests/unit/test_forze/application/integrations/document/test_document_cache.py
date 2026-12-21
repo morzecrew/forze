@@ -444,6 +444,104 @@ async def test_aclose_cancels_bg_tasks_and_releases_subscription() -> None:
 
 
 @pytest.mark.asyncio
+async def test_aclose_cancels_tracked_invalidation_tasks() -> None:
+    """A detached invalidation still running at close is cancelled before the cache closes."""
+
+    coord = _coord(cache=AsyncMock())
+
+    async def _stuck() -> None:
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(_stuck())
+    coord.track_invalidation(task)
+    await asyncio.sleep(0)
+
+    await coord.aclose()
+
+    assert task.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_read_through_bypasses_cache_while_invalidation_is_in_flight() -> None:
+    release = asyncio.Event()
+    both_started = asyncio.Event()
+    tasks: list[asyncio.Task[None]] = []
+    backend = AsyncMock()
+
+    async def _slow_delete(*args, **kwargs) -> None:
+        tasks.append(asyncio.current_task())  # type: ignore[arg-type]
+        if len(tasks) == 2:
+            both_started.set()
+        await release.wait()
+
+    backend.delete_many.side_effect = _slow_delete
+    coord = _coord(cache=backend)
+    fresh = DocModel(id=_pk, rev=2, payload="fresh")
+    miss = AsyncMock(return_value=fresh)
+
+    first = asyncio.create_task(coord.invalidate_keys_now(_pk))
+    second = asyncio.create_task(coord.invalidate_keys_now(_pk))
+    await both_started.wait()
+
+    try:
+        out = await coord.get_read_through(
+            _pk,
+            fetch_on_cache_fault=miss,
+            fetch_on_miss_without_lock=miss,
+        )
+
+        assert out == fresh
+        backend.get.assert_not_awaited()
+        miss.assert_awaited_once()
+        assert coord._pending_invalidations == {str(_pk): 2}  # pyright: ignore[reportPrivateUsage]
+    finally:
+        release.set()
+        await asyncio.gather(first, second)
+
+    assert coord._pending_invalidations == {}  # pyright: ignore[reportPrivateUsage]
+
+    backend.get.return_value = None
+    await coord.get_read_through(
+        _pk,
+        fetch_on_cache_fault=miss,
+        fetch_on_miss_without_lock=miss,
+    )
+    backend.get.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_many_read_through_bypasses_cache_while_invalidation_is_in_flight() -> None:
+    release = asyncio.Event()
+    started = asyncio.Event()
+    backend = AsyncMock()
+
+    async def _slow_delete(*args, **kwargs) -> None:
+        started.set()
+        await release.wait()
+
+    backend.delete_many.side_effect = _slow_delete
+    coord = _coord(cache=backend)
+    fresh = DocModel(id=_pk, rev=2, payload="fresh")
+    fault = AsyncMock(return_value=[fresh])
+    invalidation = asyncio.create_task(coord.invalidate_keys_now(_pk))
+    await started.wait()
+
+    try:
+        out = await coord.get_many_read_through(
+            [_pk],
+            fetch_many_on_cache_fault=fault,
+            fetch_misses_many=AsyncMock(),
+        )
+
+        assert out == [fresh]
+        backend.get_many.assert_not_awaited()
+        fault.assert_awaited_once()
+    finally:
+        release.set()
+        await invalidation
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "cached",
     [
