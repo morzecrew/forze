@@ -591,16 +591,7 @@ async def _write(
     else:
         payload = SecurityFloorUpdate(**fields)
         # merge=False: a stale rev is refused, never merged, so two writers cannot interleave.
-        gateway = getattr(backend_of(port), "write_gw", None)
-
-        if ctx.tx_ctx.depth() > 1 and gateway is not None:
-            # DocumentCommandMixin.update runs its write in an asyncio.gather child task,
-            # which SQLite's savepoint refuses once this task owns one. In a nested savepoint
-            # write through the adapter's gateway in this task instead.
-            await gateway.update(record.id, payload, rev=record.rev, merge=False)
-            written = await read_floor_record(ctx, name)
-        else:
-            written = await port.update(record.id, record.rev, payload, merge=False)
+        written = await port.update(record.id, record.rev, payload, merge=False)
 
     if written is None:  # pragma: no cover - return_new defaults to True
         raise exc.internal("The floor write returned no record")

@@ -182,6 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A strict direct leg whose driver cannot anchor its handshake to the guard's context is refused as unobservable,** even on a fresh pass, never validated against a retained retired-CA context (fail-closed anchoring). A tenant pool's own-CA leg still settles on its client's own admission.
 
+- **A nested savepoint update of the security floor record goes through its command port,** so command-port interceptors and tracing observe it and the write runs in the caller's task. Cache invalidation still runs concurrently, awaited for at most a second, and is never cancelled; its failure, cancellation or timeout is logged at error level without hiding the write's result, and overrunning invalidations are drained before cache shutdown. Reads bypass the cache while an invalidation for that key is in flight, so a timed-out delete no longer serves a stale document. CAS, audit and read-only guard behavior are unchanged.
+
 - **A Kafka consumer re-admitted under a later guard falls back across its bootstrap servers.** When the server the client opened on no longer passes a strict key-exchange check, consumer admission retries every configured server in the order listed under that guard, preserving the TLS floor and CA; a fallback refusal names each server's shortfall by position, never its host.
 
 - **An `HttpClient` refuses a late service lane when an environment proxy endpoint changed since it opened,** not only when the proxy schemes changed. The refusal is `configuration` before admitting the service, and the client's repr omits proxy credentials.
@@ -193,6 +195,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A Redis close cancelled mid-teardown clears the open client and pool before the guard forgets its leg,** so the next `initialize()` re-admits it instead of skipping as already open.
 
 - **A cancelled or failing Redis close still runs every teardown step.** The invalidation hub, client and pool each close shielded from one another, so a cancellation or failure in an earlier step no longer skips the rest and leaves live connections behind.
+
+- **A cancelled or failing DuckDB close still closes the connection after the executor drains.** Shutdown and connection close run in one shielded, ordered teardown task, so a cancellation or failure at shutdown no longer skips the connection close and closing cannot overtake an unfinished shutdown.
 
 - **A nested transport-evidence transaction that rolls back restores the enclosing transaction's record,** so an outer commit no longer invalidates a target whose source the rollback brought back.
 
