@@ -3,6 +3,8 @@
 from collections.abc import Awaitable
 from typing import Protocol, runtime_checkable
 
+from forze.base.primitives import StrKey
+
 from .value_objects import AuditEntry
 
 # ----------------------- #
@@ -21,3 +23,19 @@ class AuditPort(Protocol):  # pragma: no cover
     def record(self, entry: AuditEntry) -> Awaitable[None]:
         """Write *entry*."""
         ...
+
+
+# ....................... #
+
+
+@runtime_checkable
+class TxScopedAuditPort(AuditPort, Protocol):  # pragma: no cover
+    """An :class:`AuditPort` whose rows can join a named transaction route.
+
+    A port that writes through a document store knows the route its rows commit in; a caller
+    that must make its own write atomic with the audit row opens that route's scope around
+    both, so the two commit or roll back together.
+    """
+
+    tx_route: StrKey
+    """The transaction route whose open scope the port's writes join."""

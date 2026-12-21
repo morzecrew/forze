@@ -33,7 +33,7 @@ import asyncio
 import json
 import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from datetime import datetime
 from inspect import isawaitable
 from typing import Any, cast, final
@@ -584,7 +584,12 @@ def attach_realtime_ws_route(
             async with send_lock:
                 await websocket.send_text(payload)
 
-        async def _close_socket(code: int, reason: str) -> None:
+        async def _close_socket(
+            code: int,
+            reason: str,
+            *,
+            still_due: Callable[[], bool] | None = None,
+        ) -> bool:
             """A fail-loud close that cannot be defeated by a non-reading client.
 
             The close is a socket write, so it serializes with the sender — but only
@@ -596,6 +601,11 @@ def attach_realtime_ws_route(
             close itself is bounded too — its close frame goes into the same stuffed
             buffer; the task-group unwind and the server's transport teardown finish
             the job when the wire never drains.
+
+            When *still_due* is given, it is evaluated once the close has (or has
+            waited boundedly for) the send path: a reauth that landed while the close
+            waited — swapping in a fresh credential or a fresh floor revision — makes
+            it return ``False`` without closing. Returns whether the close ran.
             """
 
             acquired = False
@@ -608,13 +618,16 @@ def attach_realtime_ws_route(
                 pass
 
             try:
-                await asyncio.wait_for(
-                    websocket.close(code=code, reason=reason),
-                    timeout=_CLOSE_LOCK_TIMEOUT_SECONDS,
-                )
+                if still_due is not None and not still_due():
+                    return False
 
-            except TimeoutError:
-                pass
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        websocket.close(code=code, reason=reason),
+                        timeout=_CLOSE_LOCK_TIMEOUT_SECONDS,
+                    )
+
+                return True
 
             finally:
                 if acquired:
@@ -841,6 +854,19 @@ def attach_realtime_ws_route(
 
         receiver_done = asyncio.Event()
 
+        def _floor_change_is_due() -> bool:
+            if floor is None:
+                return False
+
+            floor.drop_expired()  # a grant's end that nothing else saw moves it here
+
+            return floor.revision != session.floor_revision
+
+        def _expiry_is_due() -> bool:
+            deadline = session.connection.expires_at
+
+            return deadline is not None and utcnow() >= deadline
+
         async def _expiry_guard() -> None:
             # The Socket.IO twin sweeps its connection registry on an interval; a
             # FastAPI socket has no registry, so each connection guards itself. The
@@ -850,13 +876,15 @@ def attach_realtime_ws_route(
             # sleep) so the ordinary teardown never has to cancel it — a live sibling
             # at TaskGroup exit races any external cancellation of the endpoint task.
             while True:
-                if floor is not None:
-                    floor.drop_expired()  # a grant's end that nothing else saw moves it here
-
-                if floor is not None and floor.revision != session.floor_revision:
+                if _floor_change_is_due():
                     # Verified under an older floor: reconnect, and be verified under this one.
-                    await _close_socket(WS_RECONNECT_CLOSE, _FLOOR_CHANGED_REASON)
-                    raise WebSocketDisconnect(WS_RECONNECT_CLOSE)
+                    if await _close_socket(
+                        WS_RECONNECT_CLOSE,
+                        _FLOOR_CHANGED_REASON,
+                        still_due=_floor_change_is_due,
+                    ):
+                        raise WebSocketDisconnect(WS_RECONNECT_CLOSE)
+                    continue
 
                 expires_at = session.connection.expires_at
                 now = utcnow()
@@ -866,13 +894,16 @@ def attach_realtime_ws_route(
                     # credential while this task slept must win — closing on the
                     # stale deadline would disconnect the client right after its
                     # successful reauth ack.
-                    refreshed = session.connection.expires_at
-
-                    if refreshed is None or utcnow() < refreshed:
+                    if not _expiry_is_due():
                         continue
 
-                    await _close_socket(WS_POLICY_CLOSE, "credential expired")
-                    raise WebSocketDisconnect(WS_POLICY_CLOSE)
+                    if await _close_socket(
+                        WS_POLICY_CLOSE,
+                        "credential expired",
+                        still_due=_expiry_is_due,
+                    ):
+                        raise WebSocketDisconnect(WS_POLICY_CLOSE)
+                    continue
 
                 remaining = (
                     _EXPIRY_CHECK_CEILING_SECONDS

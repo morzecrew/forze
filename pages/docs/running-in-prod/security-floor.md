@@ -183,6 +183,14 @@ it, the process is below the floor again: every operation refuses with
 keyring is revoked as on a raise, so in-flight streams stop at their next frame, and a realtime
 connection admitted before the grant ended is closed at its next check, as after a raise (below).
 
+When the record lives in a SQLite store sealed by the keyring, a process that is already below
+the floor cannot read the record on refresh: the store seals each row, and its own key, with the
+keyring, so decrypting the record is itself a gated operation and refuses with
+`core.crypto.policy_below_floor`. A grant written later does not reach that process live. Cold
+restart is the supported recovery: the restarted process reads the record at startup, before it
+holds the floor, and boots under the grant when the grant is still live and the declared floor
+permits that policy.
+
 ## What a raise does to a running process
 
 Without refresh, a process holds the floor it read at startup until it restarts. Turn refresh on

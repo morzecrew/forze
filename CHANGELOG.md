@@ -248,7 +248,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`forze schema` quotes the partition and trigger names it prints in a bookkeeping table's comments.**
 
+- **A realtime reauth that completes while an expiry or security-floor close is in flight keeps the connection open** on the WebSocket and Socket.IO transports, where the close used to disconnect it after the reauth succeeded.
+
 ### Security
+
+- **Security floor raise and grant require a transaction that can isolate their `ALLOWED` audit row.** Incompatible wiring raises `configuration` (`core.tx.not_enlisted`); nested writes without savepoints raise `precondition` (`tx_nested_rollback_unsupported`) before either write.
 
 - **`LocalAsymmetricSigner` refuses an RSA key under 2048 bits,** raising `configuration` when it is built.
 
@@ -265,6 +269,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A routed tenant client is cached only once the transport guard and target in force admit it,** however long its build takes. A client built while the guard or target changes is judged on the transport facts it actually opened, not on a fresh description under the new policy; one below the new floor is closed, and the access raises `core.transport.refused`.
 
 - **An `HttpClient` request under a service whose leg was not admitted is judged under that service's target,** even when an admitted base URL holds it too. An enforcing floor refuses it with `core.transport.refused` before it connects. A guard adoption refused inside the client leaves no service admitted under the weaker guard that stayed in force.
+
+- **A replacement transport policy with a different `ca_file` refuses re-admission of a tenant client still being built,** raising `core.transport.refused` and disposing it; cached tenant clients are evicted, so the next access builds and admits under the new policy.
+
+- **A tenant client that finishes building while the transport guard or target is replaced is published only under the guard in force.** A client re-admitted under the new guard stays cached when the replacement's eviction sweep runs; one confirmed under a superseded guard is rebuilt instead.
 
 ## [0.28.0] - 2026-12-05
 

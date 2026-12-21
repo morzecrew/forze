@@ -7,7 +7,8 @@ Nothing here raises a floor on its own. :func:`init_security_floor`,
 """
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, cast, final
 
@@ -20,6 +21,7 @@ from forze.application.contracts.audit import (
     AuditObjectRef,
     AuditOutcome,
     AuditScalar,
+    TxScopedAuditPort,
 )
 from forze.application.contracts.crypto.floor import (
     SECURITY_EPOCH,
@@ -38,12 +40,13 @@ from forze.application.contracts.crypto.floor import (
     suite_mapping,
     suite_pairs,
 )
-from forze.application.contracts.deps import implements
+from forze.application.contracts.deps import backend_of, implements
 from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.tenancy import require_tenant_global
+from forze.application.contracts.transaction import IsolationAware, TransactionallyEnlistable
 from forze.base.exceptions import CoreException, ExceptionKind, exc
-from forze.base.primitives import utcnow
+from forze.base.primitives import StrKey, utcnow
 
 from ..background import BackgroundLoopControl
 from ..context import InvocationSurface
@@ -218,17 +221,18 @@ async def raise_security_floor(
         "epoch": epoch,
         "withdraw": ",".join(f"{op}:{suite}" for op, suite in sorted(pairs)),
     }
-    await _audit(ctx, "crypto.security_floor.raise", metadata, required=False)
+    async with _audit_scope(ctx):
+        await _audit(ctx, "crypto.security_floor.raise", metadata, required=False)
 
-    return await _write(
-        ctx,
-        SECURITY_EPOCH,
-        record,
-        epoch=epoch,
-        reason=reason,
-        withdrawn=withdrawn | pairs,
-        grants=_live(record, state),
-    )
+        return await _write(
+            ctx,
+            SECURITY_EPOCH,
+            record,
+            epoch=epoch,
+            reason=reason,
+            withdrawn=withdrawn | pairs,
+            grants=_unexpired(record),
+        )
 
 
 async def grant_recovery(
@@ -308,23 +312,24 @@ async def grant_recovery(
         "expires_at": grant.expires_at.isoformat(),
     }
 
-    try:
-        await _audit(ctx, "crypto.security_floor.grant", metadata, required=True)
+    async with _audit_scope(ctx):
+        try:
+            await _audit(ctx, "crypto.security_floor.grant", metadata, required=True)
 
-    except Exception as error:  # whatever the sink raised, the grant is not written
-        raise _grant_refused("The grant's audit entry was not written") from error
+        except Exception as error:  # whatever the sink raised, the grant is not written
+            raise _grant_refused("The grant's audit entry was not written") from error
 
-    return await _write(
-        ctx,
-        SECURITY_EPOCH,
-        record,
-        epoch=epoch,
-        reason=record.reason,
-        raised_at=record.raised_at,
-        raised_by=record.raised_by,
-        withdrawn=withdrawn,
-        grants=(*_live(record, state), grant),
-    )
+        return await _write(
+            ctx,
+            SECURITY_EPOCH,
+            record,
+            epoch=epoch,
+            reason=record.reason,
+            raised_at=record.raised_at,
+            raised_by=record.raised_by,
+            withdrawn=withdrawn,
+            grants=(*_unexpired(record), grant),
+        )
 
 
 # ....................... #
@@ -359,10 +364,14 @@ async def _held(
     return max(state.epoch, record.epoch), stored | carried
 
 
-def _live(record: SecurityFloorRecord, state: SecurityFloorState) -> tuple[RecoveryGrant, ...]:
+def _unexpired(record: SecurityFloorRecord) -> tuple[RecoveryGrant, ...]:
+    """The stored grants not expired at write time: a writer prunes only those, keeping every
+    other grant (an over-span or future-``granted_at`` one included), since each reader filters
+    by its own ``max_grant`` ceiling."""
+
     now = utcnow()
 
-    return tuple(g for g in record.grants if g.live(now, state.max_grant))
+    return tuple(g for g in record.grants if g.expires_at > now)
 
 
 async def _store_needs(ctx: "ExecutionContext") -> frozenset[tuple[str, str]]:
@@ -424,6 +433,125 @@ async def _audit(
     await ctx.deps.resolve_simple(ctx, AuditDepKey).record(entry)
 
 
+@asynccontextmanager
+async def _audit_scope(ctx: "ExecutionContext") -> AsyncIterator[None]:
+    """Open the audit port's transaction route when it names one, so the audit row and the floor
+    write commit or roll back together. Refuses when the audit row or the floor write would
+    commit on another connection than that transaction."""
+    route = _audit_tx_route(ctx)
+
+    if route is None:
+        yield
+        return
+
+    manager = ctx.transaction(route)
+
+    if ctx.tx_ctx.depth() > 0:
+        backend = backend_of(manager)
+
+        if not (
+            isinstance(backend, TransactionallyEnlistable) and backend.is_transactionally_enlisted()
+        ):
+            raise exc.configuration(
+                f"Audit route {str(route)!r} is not enlisted in the active transaction: its "
+                "rows would commit on another connection than the transaction, so they could "
+                "outlive a rollback of the floor write. Wire the audit route to the active "
+                "transaction's client/route.",
+                code="core.tx.not_enlisted",
+            )
+
+        if not (isinstance(backend, IsolationAware) and backend.capabilities().savepoints):
+            raise exc.precondition(
+                f"The security floor write cannot run inside a nested transaction on audit route "
+                f"{str(route)!r}: the backend reports no savepoints, so a failed floor write "
+                "cannot roll back its ALLOWED audit row independently. Run the raise or grant "
+                "outside an open transaction.",
+                code="tx_nested_rollback_unsupported",
+            )
+
+    route_client = _client_of(manager)
+    audit_port = ctx.deps.resolve_simple(ctx, AuditDepKey)
+
+    async with ctx.tx_ctx.scope(route):
+        _assert_audit_enlisted(audit_port, route, route_client)
+        _assert_floor_enlisted(ctx, route_client)
+        yield
+
+
+def _client_of(resource: object) -> object | None:
+    target = backend_of(resource)
+
+    for name in ("write_gw", "read_gw"):
+        gateway = getattr(target, name, None)
+
+        if gateway is not None:
+            client = getattr(gateway, "client", None)
+
+            if client is not None:
+                return client
+
+    client = getattr(target, "client", None)
+
+    if client is not None:
+        return client
+
+    return getattr(target, "file", None)
+
+
+def _enlisted(resource: object, route_client: object | None) -> bool:
+    target = backend_of(resource)
+
+    if isinstance(target, TransactionallyEnlistable):
+        return target.is_transactionally_enlisted()
+
+    client = _client_of(target)
+
+    return client is not None and client is route_client
+
+
+def _assert_audit_enlisted(audit_port: object, route: StrKey, route_client: object | None) -> None:
+    backend = backend_of(audit_port)
+    command = getattr(backend, "command", None)
+    target = backend if command is None else command
+
+    if _enlisted(target, route_client):
+        return
+
+    raise exc.configuration(
+        f"Audit route {str(route)!r} is not enlisted in the active transaction: its ALLOWED row "
+        "would commit on another connection than the floor write, so it could outlive a "
+        "rollback of the floor write. Wire the audit route to the transaction's client/route.",
+        code="core.tx.not_enlisted",
+    )
+
+
+def _assert_floor_enlisted(ctx: "ExecutionContext", route_client: object | None) -> None:
+    # The floor write and its ALLOWED row stand or fall together; a floor store on another
+    # client would commit on its own beside the audit transaction. Fail closed instead.
+    if _enlisted(ctx.doc.command(security_floor_spec()), route_client):
+        return
+
+    raise exc.configuration(
+        f"Security floor route {SECURITY_FLOOR_SPEC_NAME!r} is not enlisted in the active "
+        "transaction: its write would commit on another connection than the audit row, "
+        "breaking their atomic commit. Wire the floor route and the audit route to the same "
+        "client/route.",
+        code="core.tx.not_enlisted",
+    )
+
+
+def _audit_tx_route(ctx: "ExecutionContext") -> StrKey | None:
+    if not ctx.deps.exists(AuditDepKey):
+        return None
+
+    port = ctx.deps.resolve_simple(ctx, AuditDepKey)
+
+    if not implements(port, TxScopedAuditPort):
+        return None
+
+    return cast(TxScopedAuditPort, backend_of(port)).tx_route
+
+
 async def _write(
     ctx: "ExecutionContext",
     name: str,
@@ -453,16 +581,26 @@ async def _write(
         "reason": reason,
     }
 
+    written: SecurityFloorRecord | None
+
     if record is None:
         written = await port.create(
             SecurityFloorCreate(name=name, **fields), id=floor_record_id(name)
         )
 
     else:
+        payload = SecurityFloorUpdate(**fields)
         # merge=False: a stale rev is refused, never merged, so two writers cannot interleave.
-        written = await port.update(
-            record.id, record.rev, SecurityFloorUpdate(**fields), merge=False
-        )
+        gateway = getattr(backend_of(port), "write_gw", None)
+
+        if ctx.tx_ctx.depth() > 1 and gateway is not None:
+            # DocumentCommandMixin.update runs its write in an asyncio.gather child task,
+            # which SQLite's savepoint refuses once this task owns one. In a nested savepoint
+            # write through the adapter's gateway in this task instead.
+            await gateway.update(record.id, payload, rev=record.rev, merge=False)
+            written = await read_floor_record(ctx, name)
+        else:
+            written = await port.update(record.id, record.rev, payload, merge=False)
 
     if written is None:  # pragma: no cover - return_new defaults to True
         raise exc.internal("The floor write returned no record")
