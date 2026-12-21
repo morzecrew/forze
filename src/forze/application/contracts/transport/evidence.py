@@ -880,6 +880,13 @@ class TransportEvidence:
             else:
                 target.sources[key] = cast(_Source, old)
 
+            restored = target.sources.get(key, _MISSING)
+
+            for enclosing in self._txn_stack():
+                if (name, key) in enclosing.sources:
+                    outer_old, _ = enclosing.sources[(name, key)]
+                    enclosing.sources[(name, key)] = (outer_old, restored)
+
         for name, before in txn.targets.items():
             target = self._targets.get(name)
 
@@ -919,7 +926,16 @@ class TransportEvidence:
 
         for name, record in txn.dirty.items():
             if not record:
-                self._ledger_invalidate(name)
+                target = self._targets.get(name)
+
+                if target is not None and self._ledger_epochs.get(name, 0) != txn.start_epochs.get(
+                    name, 0
+                ):
+                    self._refold(name, target)
+
+                else:
+                    self._ledger_invalidate(name)
+
                 continue
 
             target = self._targets.get(name)

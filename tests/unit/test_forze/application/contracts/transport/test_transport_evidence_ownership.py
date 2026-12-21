@@ -1311,6 +1311,49 @@ class TestTransactionIsolation:
         record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
         assert record is not None and "not_verified" not in record.limitations
 
+    def test_an_inner_rollback_keeps_the_outer_journal_consistent(self) -> None:
+        evidence, ledger = _evidence()
+        target = f"{TARGET}:nested-journal"
+
+        with pytest.raises(RuntimeError, match="outer"), evidence.transaction():
+            evidence.admitted(_leg(target), TransportPolicy(), owner="client")
+            assert _sources(evidence, target)
+
+            try:
+                with evidence.transaction():
+                    evidence.forget("client")
+                    raise RuntimeError("inner")
+            except RuntimeError:
+                pass
+
+            assert _sources(evidence, target)
+            raise RuntimeError("outer")
+
+        assert _sources(evidence, target) == {}
+        assert ledger.current(target, CryptoPurpose.TRANSPORT) is None
+
+    def test_a_deferred_invalidation_does_not_erase_a_newer_admission(self) -> None:
+        evidence, ledger = _evidence()
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="old")
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        admitted = threading.Event()
+
+        def admit_new_owner() -> None:
+            evidence.admitted(_leg(TARGET), TransportPolicy(), owner="new")
+            admitted.set()
+
+        with evidence.transaction():
+            evidence.forget("old")
+            worker = threading.Thread(target=admit_new_owner)
+            worker.start()
+            assert admitted.wait(2), "new admission did not finish during the transaction"
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+            assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+        assert _sources(evidence, TARGET)
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
 
 class TestRetainedConnectionEvidence:
     def test_expired_retained_observations_do_not_taint_a_new_report(self) -> None:
