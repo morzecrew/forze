@@ -558,6 +558,45 @@ class TestTheFold:
         assert "not_verified" in record.limitations
         assert sum(int(record.parameters[k]) for k in _COUNTS) == MAX_ORIGINS
 
+    def test_retiring_sources_below_the_cap_returns_capacity(self) -> None:
+        evidence, ledger, target = self._seeded()
+
+        for port in range(MAX_ORIGINS + 1):
+            evidence.observe(target, "client", ("h", port), _Tls())  # type: ignore[arg-type]
+
+        assert "not_verified" in _record(ledger, target).limitations
+
+        evidence.forget("client")
+        record = _record(ledger, target)
+
+        assert "not_verified" not in record.limitations
+        assert record.parameters["sources_limited"] == 1
+
+        evidence.admitted(
+            _leg(target, host="new.internal.example", accepts_context=False),
+            TransportPolicy(),
+        )
+        record = _record(ledger, target)
+
+        assert "not_verified" not in record.limitations
+        assert record.parameters["sources_limited"] == 2
+
+    def test_the_cap_is_still_enforced_after_capacity_returns(self) -> None:
+        evidence, ledger, target = self._seeded()
+
+        for port in range(MAX_ORIGINS + 1):
+            evidence.observe(target, "client", ("h", port), _Tls())  # type: ignore[arg-type]
+
+        evidence.forget("client")
+
+        for port in range(MAX_ORIGINS + 2):
+            evidence.observe(target, "other", ("h", port), _Tls())  # type: ignore[arg-type]
+
+        record = _record(ledger, target)
+
+        assert "not_verified" in record.limitations
+        assert sum(int(record.parameters[k]) for k in _COUNTS) == MAX_ORIGINS
+
     def test_a_known_origin_still_reports_past_the_cap(self) -> None:
         evidence, ledger, target = self._seeded()
 
