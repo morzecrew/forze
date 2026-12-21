@@ -238,6 +238,7 @@ class KafkaClient(KafkaClientPort):
             context=self.__ssl_context,
             owner=id(self),
             anchored=anchored,
+            skip={(self.__leg.host or "", self.__leg.port)},
         )
 
     # ....................... #

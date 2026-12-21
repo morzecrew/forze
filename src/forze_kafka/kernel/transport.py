@@ -1,7 +1,7 @@
 """The transport leg aiokafka opens for one cluster, read without network I/O."""
 
 import ssl
-from collections.abc import Hashable
+from collections.abc import Hashable, Set
 from functools import partial
 from typing import Final
 
@@ -122,6 +122,7 @@ def admit(
     context: ssl.SSLContext | None,
     owner: Hashable | None = None,
     anchored: bool = True,
+    skip: Set[tuple[str, int | None]] = frozenset(),
 ) -> TransportLeg:
     """Admit the leg to the cluster *bootstrap_servers* names on the first server *guard*
     admits, trying each in the order listed, and return that server's leg.
@@ -137,6 +138,8 @@ def admit(
     :param owner: The direct client that owns the admitted evidence, if any.
     :param anchored: Whether the guard's policy trusts the CA the driver's context was built
         with. ``False`` leaves each probe unable to vouch for that context.
+    :param skip: Bootstrap server origins already probed for this admission: each keeps its
+        place in the refusal's ``servers`` detail without being probed again.
     """
 
     legs = _legs(bootstrap_servers, config, target=target, policy=policy)
@@ -146,6 +149,17 @@ def admit(
     refusal: CoreException | None = None
 
     for each in legs:
+        origin = (each.host or "", each.port)
+
+        if origin in skip:
+            evidence = guard.evidence
+            shortfalls.append(
+                None
+                if evidence is None or context is None
+                else evidence.shortfall(each.target, origin, context) or "not_verified"
+            )
+            continue
+
         try:
             guard.admit(each, context=context, alternative=True, owner=owner)
             return each
@@ -161,8 +175,7 @@ def admit(
         shortfalls.append(
             None
             if evidence is None or context is None
-            else evidence.shortfall(each.target, (each.host or "", each.port), context)
-            or "not_verified"
+            else evidence.shortfall(each.target, origin, context) or "not_verified"
         )
 
     raise exc.configuration(

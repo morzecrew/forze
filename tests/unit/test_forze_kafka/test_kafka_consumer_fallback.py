@@ -174,9 +174,9 @@ async def test_a_consumer_falls_back_when_the_opened_bootstrap_server_no_longer_
 
     assert consumer is not None
     assert "_Consumer" in built
-    # The opened server is tried first, then every listed server in order until one passes.
+    # The opened server is tried first, then every other listed server in order until one passes.
     assert _hosts(guard, alternative=False) == ["a.example"]
-    assert _hosts(guard, alternative=True) == ["a.example", "b.example"]
+    assert _hosts(guard, alternative=True) == ["b.example"]
     # The producer/admin leg and the opened leg stay on the startup-passed server.
     assert client.transport_leg is opened
     assert client.transport_leg is not None and client.transport_leg.host == "a.example"
@@ -199,7 +199,26 @@ async def test_a_consumer_fallback_tries_all_listed_servers_in_order(
     await client.new_transient_consumer()
 
     assert _hosts(guard, alternative=False) == ["b.example"]
-    assert _hosts(guard, alternative=True) == ["a.example", "b.example", "c.example"]
+    assert _hosts(guard, alternative=True) == ["a.example", "c.example"]
+    await client.close()
+
+
+async def test_a_consumer_admission_probes_each_listed_server_at_most_once(
+    built: list[str],
+) -> None:
+    guard = _Guard(failures={"a.example": (KEX_UNMET,)})
+    client, guard = await _opened("a.example:9093,b.example:9093,c.example:9093", guard=guard)
+    assert client.transport_leg is not None and client.transport_leg.host == "b.example"
+    guard.failures = {
+        "a.example": (KEX_UNMET,),
+        "b.example": (KEX_UNMET,),
+    }
+    guard.calls.clear()
+
+    await client.new_transient_consumer()
+
+    # The opened server is probed once by the initial check, every other server once by fallback.
+    assert _hosts(guard) == ["b.example", "a.example", "c.example"]
     await client.close()
 
 
@@ -225,7 +244,7 @@ async def test_a_consumer_fallback_uses_the_latest_guard(
 
     assert old.calls == []
     assert _hosts(replacement, alternative=False) == ["a.example"]
-    assert _hosts(replacement, alternative=True) == ["a.example", "b.example"]
+    assert _hosts(replacement, alternative=True) == ["b.example"]
     assert {call.leg.target for call in replacement.calls} == {"forze_kafka:later"}
     await client.close()
 
@@ -254,8 +273,9 @@ async def test_a_fallback_consumer_refusal_names_each_shortfall_by_position(
     }
     rendered = f"{caught.value} {caught.value.details}"
     assert all(host not in rendered for host in ("a.example", "b.example", "c.example"))
+    assert _hosts(guard) == ["b.example", "a.example", "c.example"]
     assert _hosts(guard, alternative=False) == ["b.example"]
-    assert _hosts(guard, alternative=True) == ["a.example", "b.example", "c.example"]
+    assert _hosts(guard, alternative=True) == ["a.example", "c.example"]
     assert "_Consumer" not in built
     await client.close()
 
@@ -310,7 +330,7 @@ async def test_a_consumer_fallback_keeps_the_tls_floor_and_the_opening_context(
     await client.new_transient_consumer()
 
     fallback = [call for call in guard.calls if call.alternative]
-    assert [call.leg.host for call in fallback] == ["a.example", "b.example"]
+    assert [call.leg.host for call in fallback] == ["b.example"]
     assert all(call.leg.min_tls is TlsFloor.TLS1_3 for call in fallback)
     assert all(call.leg.policy_context for call in fallback)
     assert all(call.context is opened_context for call in fallback)
@@ -342,6 +362,6 @@ async def test_a_fallback_probe_trusts_the_opening_anchors_only(
     await client.new_transient_consumer()
 
     fallback = [call for call in replacement.calls if call.alternative]
-    assert [call.leg.host for call in fallback] == ["a.example", "b.example"]
+    assert [call.leg.host for call in fallback] == ["b.example"]
     assert all(call.leg.accepts_context is anchored for call in fallback)
     await client.close()
