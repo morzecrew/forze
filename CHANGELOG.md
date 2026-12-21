@@ -194,6 +194,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A cancelled or failing Redis close still runs every teardown step.** The invalidation hub, client and pool each close shielded from one another, so a cancellation or failure in an earlier step no longer skips the rest and leaves live connections behind.
 
+- **A cancelled or failing DuckDB close still closes the connection after the executor drains.** Shutdown and connection close run in one shielded, ordered teardown task, so a cancellation or failure at shutdown no longer skips the connection close and closing cannot overtake an unfinished shutdown.
+
 - **A nested transport-evidence transaction that rolls back restores the enclosing transaction's record,** so an outer commit no longer invalidates a target whose source the rollback brought back.
 
 - **Each direct transport client owns the key-exchange evidence it admitted.** Closing or failing to construct one releases its admitted legs, a refused guard change keeps the old evidence and ledger record, and a close cancelled before teardown no longer erases a still-opening client's evidence.

@@ -420,6 +420,40 @@ def _effective_limit(limit: int | None, max_rows: int | None) -> int | None:
 # ....................... #
 
 
+_TEARDOWN_TASKS: set[asyncio.Task[BaseException | None]] = set()
+"""Strong references to teardown tasks that outlive a cancelled ``close()``."""
+
+
+async def _shutdown_and_close(
+    executor: ThreadPoolExecutor | None, conn: Any
+) -> BaseException | None:
+    """Run the teardown steps in order, shielding each from cancellation.
+
+    Returns the first error instead of raising, so the caller can forget the guard
+    once and re-raise it after the remaining steps ran.
+    """
+
+    error: BaseException | None = None
+
+    if executor is not None:
+        try:
+            await asyncio.shield(asyncio.to_thread(executor.shutdown, wait=True))
+        except BaseException as exc:
+            error = exc
+
+    if conn is not None:
+        try:
+            await asyncio.shield(asyncio.to_thread(conn.close))
+        except BaseException as exc:
+            if error is None:
+                error = exc
+
+    return error
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True)
 class DuckDbClient(DuckDbDynamicReadClientPort):
@@ -622,15 +656,20 @@ class DuckDbClient(DuckDbDynamicReadClientPort):
             self.__config = None
             self.__admission = None
 
+            teardown = asyncio.create_task(_shutdown_and_close(executor, conn))
+            _TEARDOWN_TASKS.add(teardown)
+            teardown.add_done_callback(_TEARDOWN_TASKS.discard)
+
             try:
-                if executor is not None:
-                    await asyncio.to_thread(executor.shutdown, wait=True)
-
-                if conn is not None:
-                    await asyncio.to_thread(conn.close)
-
-            finally:
+                error = await asyncio.shield(teardown)
+            except asyncio.CancelledError:
                 self.__guard.forget(id(self))
+                raise
+
+            self.__guard.forget(id(self))
+
+            if error is not None:
+                raise error
 
             if executor is not None or conn is not None:
                 logger.trace("DuckDB connection closed")

@@ -342,10 +342,17 @@ class TestReworkFindings:
             transport_target=TARGET,
         )
         started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+        original = duckdb_module.asyncio.to_thread
 
-        async def block(*args: Any, **kwargs: Any) -> None:
-            started.set()
-            await asyncio.Event().wait()
+        async def block(func: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                started.set()
+                await release.wait()
+            return await original(func, *args, **kwargs)
 
         monkeypatch.setattr(duckdb_module.asyncio, "to_thread", block)
         task = asyncio.create_task(client.close())
@@ -355,6 +362,7 @@ class TestReworkFindings:
         with pytest.raises(asyncio.CancelledError):
             await task
 
+        release.set()
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
         assert _admitted(evidence) == []
 
