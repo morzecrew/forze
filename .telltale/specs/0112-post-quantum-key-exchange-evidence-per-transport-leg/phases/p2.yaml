@@ -625,3 +625,41 @@ entries:
   at: "2026-12-20T02:25:53Z"
   note: |-
     Round 5, CodeRabbit inline fixes: F8 stored the policy that built the shared context (__verify_policy) and used it for shared-context leg facts and shared group baseline, so adopting an open client under another target can no longer let the opening guard's strict policy for that target hide a TLS 1.2 shared context; F9 removed prior (url,target) admission entries before re-admission in __admit and admit_service's new-guard branch, recording again only on success. Architecture findings adjudicated read-only: Arch4 valid (RoutedTenantClientBase._create_client at routed_client_base.py:283-350 captures transport_guard, awaits initialize_client, confirms against it and returns while adopt_transport at 171-190 evicts cached entries only; SimpleLruRegistry.get_or_create at lru_registry.py:280-328 publishes the resumed value under the same fingerprint; minimal fix ~20-40 lines in routed_client_base.py plus registry/fence check and test, rows 11/16); Arch5 valid (client.py:458 snapshots only env_proxied_schemes, late-lane check at 824-827 compares schemes, new httpx client at 655 reads current proxy endpoints; p2#22 intended the open-time proxy environment; minimal fix ~10-20 lines in client.py to snapshot/compare proxy environment values plus test, p2#22).
+- n: 43
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-21T06:57:01Z"
+  attempt: 1
+  claim: |-
+    Owner's choice (2026-12-21) supersedes p2#25's proposal wording (issue #1184 §2, C2): when the bootstrap server a Kafka consumer was admitted on no longer passes under the latest guard, consumer admission falls back to retry ALL configured bootstrap servers under that guard, preserving the TLS floor and CA, with worst case one probe bound per listed server per consumer admission, while initial-build and tenant-pool confirmation semantics are unchanged; current code re-admits only the startup-passed leg (src/forze_kafka/kernel/client/client.py __admit_consumer :206-210, __leg :133), transport.admit tries all legs at build (src/forze_kafka/kernel/transport.py :139-145), and RoutedKafkaClient._admitted_legs confirms only the first passed server (src/forze_kafka/kernel/client/routed_client.py :62-68).
+  evidence: src/forze_kafka/kernel/client/client.py:206-210
+  action: decided
+  proposal: |-
+    ASSUMED: (supersedes p2#25's wording) A strict Kafka client probes its bootstrap servers in the order listed and is admitted on the first that passes; it is refused only when none passes, the refusal's `servers` detail naming each one's shortfall by position, never by host, and its creation waits for at most one probe bound per listed server. A refusal other than key exchange holds for every server and is raised on the first. A consumer is re-admitted by retrying ALL configured bootstrap servers under the latest guard when the server it was admitted on no longer passes, preserving the TLS floor and CA, with worst case one probe bound per listed server per consumer admission; a tenant pool confirms the server its tenant's client was admitted on, and every server that client tried while it was built belongs to that build.
+  options:
+  - |-
+    keep the startup-passed server only for consumer re-admission: a down or failed server refuses the consumer even when another configured server would pass
+  - |-
+    refuse a multi-server bootstrap list under strict: one probe bound only, but a down first server still refuses
+  lean: |-
+    consumer admission retries ALL configured bootstrap servers under the latest guard when the startup-passed server no longer passes: availability, TLS floor/CA preserved, at most one probe bound per listed server per consumer admission
+- n: 44
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-21T06:57:06Z"
+  attempt: 1
+  claim: |-
+    Owner's choice (2026-12-21) supersedes p2#22's proposal wording (issue #1184 §5, C7): a later service client is refused when the FULL open-time proxy-environment snapshot (schemes AND endpoints) differs from the environment now, so a same-scheme proxy endpoint swap also refuses, while the refusal mechanism (a configuration error before admitting) is unchanged and services joining an open client and open-time builds are unaffected; current code keeps and compares only proxy schemes (src/forze_http/kernel/client/client.py admit_service :1195-1206, compare :1200; __proxied :600 set at :742).
+  evidence: src/forze_http/kernel/client/client.py:1195-1206
+  action: decided
+  proposal: |-
+    ASSUMED: (supersedes p2#22's wording) An HttpClient builds a service's own client after it opened only under the proxy environment it opened with: where the full proxy-environment snapshot kept at open (schemes and endpoints) differs from the environment now, admit_service refuses with a configuration error, before admitting, rather than build a client that routes differently from its admitted leg. A service joining an open client and every client built as the HttpClient opens are unaffected.
+  options:
+  - |-
+    compare only proxy schemes as built: a same-scheme proxy endpoint swap admits a client routing differently from its admitted leg
+  - |-
+    build later service clients from a snapshot taken at open: routes match exactly, but rebuilding httpx's proxy mounts needs its private helpers
+  lean: |-
+    compare the full open-time proxy-environment snapshot (schemes and endpoints) in admit_service and refuse a later service client on any difference

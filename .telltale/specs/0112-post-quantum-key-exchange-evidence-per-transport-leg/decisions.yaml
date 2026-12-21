@@ -157,3 +157,13 @@ decisions:
     A later phase moves strict admission off the event loop. Each driver that admits a strict leg (httpx, aiohttp, aio-pika, aiokafka, the identity provider client) gains an async admission that runs the probe in a worker thread and awaits it within the same `probe_timeout`, so the loop keeps serving while a probe runs; the synchronous admission stays for synchronous callers. Until that phase ships, row 36's bounded wait on the calling thread holds.
   paths:
   - src/forze/application/contracts/transport/evidence.py
+- id: 38
+  grade: ASSUMED
+  text: |-
+    (supersedes p2#25's wording) A strict Kafka client probes its bootstrap servers in the order listed and is admitted on the first that passes; it is refused only when none passes, the refusal's `servers` detail naming each one's shortfall by position, never by host, and its creation waits for at most one probe bound per listed server. A refusal other than key exchange holds for every server and is raised on the first. A consumer is re-admitted by retrying ALL configured bootstrap servers under the latest guard when the server it was admitted on no longer passes, preserving the TLS floor and CA, with worst case one probe bound per listed server per consumer admission; a tenant pool confirms the server its tenant's client was admitted on, and every server that client tried while it was built belongs to that build.
+  from: p2#43
+- id: 39
+  grade: ASSUMED
+  text: |-
+    (supersedes p2#22's wording) An HttpClient builds a service's own client after it opened only under the proxy environment it opened with: where the full proxy-environment snapshot kept at open (schemes and endpoints) differs from the environment now, admit_service refuses with a configuration error, before admitting, rather than build a client that routes differently from its admitted leg. A service joining an open client and every client built as the HttpClient opens are unaffected.
+  from: p2#44
