@@ -877,12 +877,13 @@ class HttpClient(HttpClientPort):
             context = self.__service_context(leg_target)
             prepared.append((url, leg_target, context, self.__leg(url, leg_target, context)))
 
+        refusal_legs = len(prepared)
+
         for url, leg_target, context in self.__destinations:
             adopted_target = target if leg_target == previous_target else leg_target
             prepared.append(
                 (url, adopted_target, context, self.__leg(url, adopted_target, context))
             )
-            legs.append((url, adopted_target))
 
         previous = self.__guard
 
@@ -899,7 +900,7 @@ class HttpClient(HttpClientPort):
 
         except BaseException as error:
             if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
-                for index, (url, leg_target, _, _) in enumerate(prepared):
+                for index, (url, leg_target, _, _) in enumerate(prepared[:refusal_legs]):
                     if any(
                         each[:2] == (url, leg_target) and each[2] is guard
                         for each in self.__refused

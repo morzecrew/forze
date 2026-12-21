@@ -66,7 +66,7 @@ from forze_neo4j.kernel.client import Neo4jClient
 from forze_neo4j.kernel.client import client as neo4j_module
 from forze_postgres.kernel.client import PostgresClient
 from forze_postgres.kernel.client import client as postgres_module
-from forze_rabbitmq.kernel.client import RabbitMQClient
+from forze_rabbitmq.kernel.client import RabbitMQClient, RabbitMQConfig
 from forze_rabbitmq.kernel.client import client as rabbitmq_module
 from forze_redis.kernel.client import RedisClient
 from forze_redis.kernel.client import client as redis_module
@@ -1648,6 +1648,44 @@ class TestAdapterOwnershipFindings:
         finally:
             await client.aclose()
 
+    async def test_an_http_refused_destination_does_not_block_an_exempt_service(self) -> None:
+        sent: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            sent.append(str(request.url))
+
+            return httpx.Response(200)
+
+        client = HttpClient()
+        await client.initialize(
+            "http://api.example/v1",
+            transport=httpx.MockTransport(handler),
+        )
+
+        try:
+            await client.request("GET", "http://api.example/other")
+            client.admit_service("http://api.example/v2", target="http_service:exempt")
+            refusing = TransportGuard(
+                policy=TransportPolicy(enforce=True),
+                production=True,
+                exempt=frozenset({"http_service:exempt"}),
+            )
+
+            with pytest.raises(CoreException) as caught:
+                await client.initialize(
+                    "http://api.example/v1",
+                    transport_guard=refusing,
+                    transport_target=TARGET,
+                )
+
+            assert caught.value.code == "core.transport.refused"
+            await client.request("GET", "http://api.example/v2/x")
+
+        finally:
+            await client.aclose()
+
+        assert sent == ["http://api.example/other", "http://api.example/v2/x"]
+
     async def test_kafka_cancelled_consumer_stop_still_readmits(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1792,6 +1830,57 @@ class TestAdapterOwnershipFindings:
         await client.close()
         assert _admitted(evidence) == []
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+    async def test_rabbitmq_cancelled_connection_close_resets_dead_letter_state(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence, _ = _evidence()
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        gate = asyncio.Event()
+        connection = _BlockingConnection(gate)
+
+        async def connect(*args: Any, **kwargs: Any) -> _BlockingConnection:
+            return connection
+
+        monkeypatch.setattr(rabbitmq_module, "connect_robust", connect)
+        client = RabbitMQClient()
+        await client.initialize(
+            "amqps://broker.example:5671/old",
+            config=RabbitMQConfig(dead_letter_exchange="old.dlx"),
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        old_channel = MagicMock()
+        old_channel.declare_exchange = AsyncMock()
+        old_dlq = MagicMock()
+        old_dlq.bind = AsyncMock()
+        old_channel.declare_queue = AsyncMock(return_value=old_dlq)
+        await client._RabbitMQClient__ensure_dead_letter(old_channel)  # type: ignore[attr-defined]
+        assert client._RabbitMQClient__dead_letter_ready is True  # type: ignore[attr-defined]
+        closing = asyncio.create_task(client.close())
+        await asyncio.wait_for(connection.close_started.wait(), 1)
+        closing.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        await client.initialize(
+            "amqps://broker.example:5671/new",
+            config=RabbitMQConfig(dead_letter_exchange="new.dlx"),
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 5671))]
+        new_channel = MagicMock()
+        new_channel.declare_exchange = AsyncMock()
+        new_dlq = MagicMock()
+        new_dlq.bind = AsyncMock()
+        new_channel.declare_queue = AsyncMock(return_value=new_dlq)
+        await client._RabbitMQClient__ensure_dead_letter(new_channel)  # type: ignore[attr-defined]
+
+        assert new_channel.declare_exchange.await_count == 1
+        gate.set()
+        await client.close()
 
 
 class _FakeClientCM:

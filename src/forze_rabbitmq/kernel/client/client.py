@@ -289,14 +289,14 @@ class RabbitMQClient(RabbitMQClientPort):
                     self.__connection = None
                     logger.trace("RabbitMQ connection closed")
 
-                    async with self.__pending_lock:
-                        self.__pending.clear()
-                        self.__pending_watermark_warned = False
+                # A fresh connection must re-declare the DLX topology, and a fresh run
+                # should surface the no-poison-sink warning again.
+                self.__dead_letter_ready = False
+                self.__poison_drop_warned_queues.clear()
+                self.__pending_watermark_warned = False
 
-                    # A fresh connection must re-declare the DLX topology, and a fresh run
-                    # should surface the no-poison-sink warning again.
-                    self.__dead_letter_ready = False
-                    self.__poison_drop_warned_queues.clear()
+                async with self.__pending_lock:
+                    self.__pending.clear()
 
         finally:
             if forget:
