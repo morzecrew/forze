@@ -1837,7 +1837,7 @@ async def test_oversized_decompressed_index_row_rejected_before_decode(
             archive,
             tenant=tenant,
             trust=ArchiveTrust(keyset=keyset),
-            bounds=ArchiveBounds(max_string_bytes=1024),
+            bounds=ArchiveBounds(max_index_row_bytes=1024),
         )
     assert refused.value.code == "archive_rejected"
     assert decoded == []
@@ -1931,3 +1931,96 @@ async def test_signed_export_enforces_0700_on_preexisting_destination(tmp_path: 
     await _export(source, archive, tenant, signers=signers, keyset=keyset)
 
     assert stat.S_IMODE(archive.stat().st_mode) == 0o700
+
+
+@pytest.mark.asyncio
+async def test_failed_signed_replacement_preserves_prior_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import forze_kits.integrations.portability.export as export_module
+
+    source = _fresh(with_blobs=True)
+    await _seed(source, None, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+
+    await _export(source, archive, None, signers=signers, keyset=keyset)
+    assert (await verify_archive(archive, ArchiveTrust(keyset=keyset))).ok
+
+    async def boom(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("replacement failed")
+
+    monkeypatch.setattr(export_module.ArchiveExporter, "_export_document", boom)
+
+    with pytest.raises(RuntimeError):
+        await _export(source, archive, None, signers=signers, keyset=keyset)
+
+    verdict = await verify_archive(archive, ArchiveTrust(keyset=keyset))
+    assert verdict.ok, verdict.failures
+
+
+@pytest.mark.asyncio
+async def test_index_row_bound_is_distinct_from_string_bound(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    await _seed(source, tenant, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    index = archive / "blobs" / "attachments" / "index.jsonl.gz"
+    rows = [json.loads(line) for line in gzip.decompress(index.read_bytes()).splitlines()]
+    rows[0]["key"] = "k" * 100
+    raw = _rewrite_index(archive, rows)
+    await _edit_and_resign(
+        archive,
+        lambda m: _update_index_manifest(m, index_bytes=raw, rows=len(rows)),
+        signers,
+        keyset,
+    )
+
+    verdict = await verify_archive(
+        archive,
+        ArchiveTrust(keyset=keyset),
+        bounds=ArchiveBounds(max_string_bytes=128),
+    )
+    assert verdict.ok, verdict.failures
+
+
+@pytest.mark.asyncio
+async def test_v3_index_preflight_validates_metadata(tmp_path: Path) -> None:
+    import shutil
+
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    await _seed(source, tenant, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    base = tmp_path / "base"
+    await _export(source, base, tenant, signers=signers, keyset=keyset)
+
+    for name, mutation in (
+        ("tags", {"tags": ["not", "a", "mapping"]}),
+        ("content-type", {"content_type": 123}),
+    ):
+        archive = tmp_path / name
+        shutil.copytree(base, archive)
+
+        index = archive / "blobs" / "attachments" / "index.jsonl.gz"
+        rows = [json.loads(line) for line in gzip.decompress(index.read_bytes()).splitlines()]
+        rows[0].update(mutation)
+        raw = _rewrite_index(archive, rows)
+        row_count = len(rows)
+        await _edit_and_resign(
+            archive,
+            lambda m, raw=raw, count=row_count: _update_index_manifest(
+                m, index_bytes=raw, rows=count
+            ),
+            signers,
+            keyset,
+        )
+
+        target = _fresh(with_blobs=True)
+        with pytest.raises(CoreException) as refused:
+            await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
+        assert refused.value.code == "archive_rejected"
+        await _assert_no_blobs(target)

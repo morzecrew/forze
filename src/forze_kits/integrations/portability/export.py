@@ -6,6 +6,7 @@ import base64
 import os
 import shutil
 import stat
+import tempfile
 from pathlib import Path
 from typing import Any, cast
 
@@ -243,8 +244,58 @@ class ArchiveExporter:
             else None
         )
 
+        staging: Path | None = None
+        work_dest = dest
+
         if signed:
-            _prepare_signed_destination(dest)
+            staging = _prepare_signed_staging(dest)
+            work_dest = staging
+
+        try:
+            report = await self._export_into(
+                ctx,
+                registry,
+                work_dest,
+                plan=plan,
+                resolved=resolved,
+                sections=sections,
+                cipher=cipher,
+                encryption=encryption,
+                signed_encryption=signed_encryption,
+                signed=signed,
+                exclude_identity=exclude_identity,
+                progress=progress,
+            )
+
+            if staging is not None:
+                _publish_signed_staging(staging, dest)
+                staging = None
+
+            return report
+
+        finally:
+            if staging is not None:
+                _discard_staging(staging)
+
+    # ....................... #
+
+    async def _export_into(
+        self,
+        ctx: ExecutionContext,
+        registry: FrozenSpecRegistry,
+        dest: Path,
+        *,
+        plan: ExportPlan,
+        resolved: _ResolvedScope,
+        sections: tuple[ScopeSection, ...],
+        cipher: ArchiveCipher | None,
+        encryption: ArchiveEncryption | None,
+        signed_encryption: SignedArchiveEncryption | None,
+        signed: bool,
+        exclude_identity: bool,
+        progress: ProgressReporter | None,
+    ) -> ExportReport:
+        """Walk the plan into *dest* and write its manifest — the export body."""
 
         logger.info(
             "Exporting",
@@ -1031,20 +1082,50 @@ def _collect_signed_cleanup(dest: Path) -> tuple[list[Path], list[Path]]:
     return dirs, files
 
 
-def _prepare_signed_destination(dest: Path) -> None:
-    """Create or check the signed root as 0700 and clean stale objects from a prior run."""
+def _prepare_signed_staging(dest: Path) -> Path:
+    """Validate an existing destination and create a 0700 staging sibling for replacement."""
 
-    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
-    assert_archive_root(dest)
-    os.chmod(dest, 0o700)
+    parent = dest.parent
+    parent.mkdir(parents=True, exist_ok=True)
 
-    dirs, files = _collect_signed_cleanup(dest)
+    if os.path.lexists(dest):
+        assert_archive_root(dest)
+        _collect_signed_cleanup(dest)
 
-    for objects_dir in dirs:
-        shutil.rmtree(objects_dir)
+    staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}.staging-", dir=parent))
+    assert_archive_root(staging)
+    return staging
 
-    for path in files:
-        path.unlink()
+
+def _discard_staging(staging: Path) -> None:
+    try:
+        info = os.lstat(staging)
+    except FileNotFoundError:
+        return
+
+    if stat.S_ISLNK(info.st_mode):
+        staging.unlink()
+    elif stat.S_ISDIR(info.st_mode):
+        shutil.rmtree(staging)
+
+
+def _publish_signed_staging(staging: Path, dest: Path) -> None:
+    """Replace *dest* with the completed *staging* archive, preserving the old until swap."""
+
+    if not os.path.lexists(dest):
+        os.replace(staging, dest)
+        return
+
+    backup = staging.with_name(f".{dest.name}.old-{uuid4().hex}")
+    os.replace(dest, backup)
+
+    try:
+        os.replace(staging, dest)
+    except BaseException:
+        os.replace(backup, dest)
+        raise
+
+    shutil.rmtree(backup)
 
 
 def _clear_format2_stale(dest: Path) -> None:

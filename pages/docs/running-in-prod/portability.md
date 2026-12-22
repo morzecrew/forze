@@ -287,7 +287,8 @@ parsing, claims, the existing tenant and fingerprint anchors, paths, every file 
 the encryption suite and the storage indexes have passed; no data key is unwrapped before every
 byte verified. That costs one extra read pass over the blobs, by design. Bounds are importer
 configuration (`ArchiveImporter(bounds=ArchiveBounds(...))`): a manifest of 16 MiB, a signature
-file of 256 KiB, a 100,000-entry file cap and a 16 MiB object list by default.
+file of 256 KiB, a 100,000-entry file cap, a 16 MiB object list and a 4 MiB decompressed
+index-row bound by default.
 
 For a check with no database, KMS or network, use `verify_archive` with keys provisioned outside
 the deployment. It verifies every byte of a format-3 archive (sealed or not), reports the export

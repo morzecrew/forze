@@ -150,6 +150,7 @@ class ArchiveBounds:
     max_signature_bytes: int = 256 * 1024
     max_files: int = 100_000
     max_object_list_bytes: int = 16 * 1024 * 1024
+    max_index_row_bytes: int = 4 * 1024 * 1024
     max_signature_count: int = 16
     max_string_bytes: int = 1024 * 1024
 
@@ -159,6 +160,7 @@ class ArchiveBounds:
             "max_signature_bytes",
             "max_files",
             "max_object_list_bytes",
+            "max_index_row_bytes",
             "max_signature_count",
             "max_string_bytes",
         ):
@@ -1912,7 +1914,7 @@ async def _check_v3_indexes(
             compression=manifest.compression,
             cipher=cipher,
             base_aad=section.file_aad(archive_file.path),
-            max_line_bytes=bounds.max_string_bytes,
+            max_line_bytes=bounds.max_index_row_bytes,
             path_label=archive_file.path,
         ):
             row_count += 1
@@ -1934,6 +1936,28 @@ async def _check_v3_indexes(
             if not isinstance(row.get("key"), str):
                 raise archive_rejected(
                     "index row is missing its string key",
+                    check="index",
+                    path=archive_file.path,
+                )
+
+            content_type = row.get("content_type")
+            if content_type is not None and not isinstance(content_type, str):
+                raise archive_rejected(
+                    "index row content_type must be a string or null",
+                    check="index",
+                    path=archive_file.path,
+                )
+
+            tags = row.get("tags")
+            if tags is not None and (
+                not isinstance(tags, dict)
+                or not all(
+                    isinstance(tag_key, str) and isinstance(tag_value, str)
+                    for tag_key, tag_value in tags.items()
+                )
+            ):
+                raise archive_rejected(
+                    "index row tags must be a string-to-string mapping",
                     check="index",
                     path=archive_file.path,
                 )
