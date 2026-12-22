@@ -2,7 +2,77 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
 import attrs
+
+from .manifest import ScopeManifest
+
+# ----------------------- #
+
+Authenticity = Literal["verified", "unverified", "legacy_unsigned"]
+"""How an import's authenticity was established (RFC 0113 §5.7)."""
+
+VerificationStatus = Literal["pass", "fail", "unknown"]
+"""The outcome of one offline verification check."""
+
+
+@attrs.frozen(kw_only=True)
+class SignerIdentity:
+    """A signature's claimed key identity, in JSON-native form for reports."""
+
+    suite: str
+    provider: str
+    key_id: str
+    key_version: str
+
+
+@attrs.frozen(kw_only=True)
+class VerificationFailure:
+    """One failed offline verification check, naming its check and path, never content."""
+
+    check: str
+    summary: str
+    path: str | None = None
+    code: str | None = None
+
+
+@attrs.frozen(kw_only=True)
+class ArchiveVerification:
+    """What :func:`verify_archive` reports for one archive, offline."""
+
+    authenticity: Authenticity | None
+    export_id: UUID | None = None
+    created_at: datetime | None = None
+    signers: tuple[SignerIdentity, ...] = ()
+    scope: ScopeManifest | None = None
+    registry_fingerprint: str | None = None
+    file_count: int = 0
+    blob_count: int = 0
+    failures: tuple[VerificationFailure, ...] = ()
+    target_match: VerificationStatus = "unknown"
+    index_check: VerificationStatus = "unknown"
+    blob_completeness: VerificationStatus = "unknown"
+
+    def __attrs_post_init__(self) -> None:
+        allowed = ("pass", "fail", "unknown")
+        if self.target_match not in allowed:
+            raise ValueError(f"target_match must be one of {allowed}")
+        if self.index_check not in allowed:
+            raise ValueError(f"index_check must be one of {allowed}")
+        if self.blob_completeness not in allowed:
+            raise ValueError(f"blob_completeness must be one of {allowed}")
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures
+
+    @property
+    def passed(self) -> bool:
+        return not self.failures
+
 
 # ----------------------- #
 
@@ -144,6 +214,16 @@ class ImportReport:
     """Derived planes the caller must now rebuild on the target (search indexes, projected
     analytics). Import does not rebuild them itself in P1; it reports what the manifest declared so
     nothing is silently missing."""
+
+    authenticity: Authenticity = "legacy_unsigned"
+    """Which authenticity column the import fell in: ``verified``, ``unverified`` or
+    ``legacy_unsigned`` (RFC 0113 §5.7)."""
+
+    export_id: UUID | None = None
+    """The signed manifest's export id, when the archive carries one."""
+
+    signed_by: tuple[SignerIdentity, ...] = ()
+    """The claimed signer keys from ``manifest.sig``, empty for an unsigned archive."""
 
     # ....................... #
 

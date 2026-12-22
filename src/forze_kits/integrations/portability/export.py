@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 from pathlib import Path
 from typing import Any, cast
 
@@ -11,6 +12,8 @@ import orjson
 
 from forze._version import __version__
 from forze.application.contracts.counter import CounterSpec
+from forze.application.contracts.crypto import CryptoPolicy, CryptoPurpose, CryptoScope
+from forze.application.contracts.crypto.signing import DigitalSigningPort, Keyset
 from forze.application.contracts.deps import implements
 from forze.application.contracts.document import DocumentSpec
 from forze.application.contracts.graph import GraphEdgeExportAware, GraphModuleSpec
@@ -22,7 +25,10 @@ from forze.application.contracts.inventory import (
 from forze.application.contracts.storage import StorageSpec
 from forze.application.execution import ExecutionRuntime
 from forze.application.execution.context import ExecutionContext
+from forze.application.integrations.crypto.signing import sign_payload
+from forze.base.crypto import v1_suite
 from forze.base.exceptions import exc
+from forze.base.primitives import utcnow, uuid4
 from forze.base.validators import require_bool_flags
 from forze_kits.integrations._logger import logger
 from forze_kits.integrations.progress import ProgressReporter
@@ -42,8 +48,23 @@ from ._core import (
 )
 from ._crypt import ArchiveCipher, ArchiveSealer
 from ._graph import edge_file, exported_edge_row, node_file
-from .format import Compression, JsonlWriter, data_suffix, write_blob
-from .manifest import ArchiveEncryption, ArchiveFile, Consistency, Manifest, ScopeManifest
+from .format import Compression, JsonlWriter, data_suffix, write_blob, write_blob_v3
+from .manifest import (
+    MANIFEST_SIGNING_DOMAIN,
+    ArchiveEncryption,
+    ArchiveFile,
+    Consistency,
+    Manifest,
+    ScopeManifest,
+    SignaturePolicyClaim,
+    SignedArchiveEncryption,
+    SignedArchiveFile,
+    SignedManifest,
+    SignedScopeManifest,
+    SupportFile,
+    serialize_signature_file,
+    sha384_digest,
+)
 from .planes import ExportPlan, plan_export
 from .report import CounterExport, DocumentExport, ExportReport, GraphExport, StorageExport
 from .scope import ExportScope, TenantScope
@@ -137,10 +158,22 @@ class ArchiveExporter:
     an export writes every session token and sealed field as plaintext JSONL, so producing one
     without a :attr:`sealer` must be a stated decision, never a default."""
 
+    signers: tuple[DigitalSigningPort, ...] = ()
+    """Signatures to write into format 3. Empty means format 2, byte for byte as before."""
+
+    keyset: Keyset | None = None
+    """The keyset the signers' keys are in; required with :attr:`signers`."""
+
+    policy: CryptoPolicy | None = None
+    """Optional crypto policy: signed-archive and encryption-suite requirements are enforced."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "allow_fuzzy", "include_identity", "acknowledge_plaintext")
+
+        if self.signers and self.keyset is None:
+            raise exc.configuration("Signed export needs a keyset with its signers.")
 
     # ....................... #
 
@@ -171,6 +204,14 @@ class ArchiveExporter:
         under one job.
         """
 
+        signed = bool(self.signers)
+
+        if self.policy is not None and _requires_signed_archives(self.policy) and not signed:
+            raise exc.validation(
+                "Crypto policy requires signed archives, but this export has no signers.",
+                code="core.crypto.policy_denied",
+            )
+
         # A per-tenant export omits identity/credential specs unless the caller opts in; a
         # full-system export always carries them (a live system needs its sessions).
         exclude_identity = isinstance(scope, TenantScope) and not self.include_identity
@@ -179,7 +220,18 @@ class ArchiveExporter:
         self._refuse_unacknowledged_plaintext(plan, identity_included=not exclude_identity)
         resolved = self._resolve_scope(scope)
         sections = scope_sections(scope)
-        cipher, encryption = await self._prepare_encryption()
+        cipher, encryption, encryption_suite = await self._prepare_encryption()
+        signed_encryption = (
+            SignedArchiveEncryption(
+                suite=encryption_suite,
+                key_id=encryption.key_id,
+                key_version=encryption.key_version,
+                wrapped_dek=encryption.wrapped_dek,
+                chunk_size=encryption.chunk_size,
+            )
+            if signed and encryption is not None and encryption_suite is not None
+            else None
+        )
 
         logger.info(
             "Exporting",
@@ -190,9 +242,11 @@ class ArchiveExporter:
             sections=len(sections),
             identity_included=not exclude_identity,
             encrypted=encryption is not None,
+            signed=signed,
         )
 
-        files: list[ArchiveFile] = []
+        files: list[ArchiveFile | SignedArchiveFile] = []
+        support_files: list[SupportFile] = []
         docs: list[DocumentExport] = []
         blobs: list[StorageExport] = []
         graphs: list[GraphExport] = []
@@ -207,8 +261,10 @@ class ArchiveExporter:
         for section in sections:
             with section_binding(ctx, section):
                 for entry in plan.documents:
-                    archive_file, outcome = await self._export_document(
-                        ctx, dest, entry, cipher, section
+                    archive_file, outcome = (
+                        await self._export_document(ctx, dest, entry, cipher, section, signed=True)
+                        if signed
+                        else await self._export_document(ctx, dest, entry, cipher, section)
                     )
                     files.append(archive_file)
                     docs.append(outcome)
@@ -216,7 +272,13 @@ class ArchiveExporter:
 
                 for entry in plan.storage:
                     index_file, blob_outcome = await self._export_storage(
-                        ctx, dest, entry, cipher, section
+                        ctx,
+                        dest,
+                        entry,
+                        cipher,
+                        section,
+                        signed=signed,
+                        support_files=support_files,
                     )
                     files.append(index_file)
                     blobs.append(blob_outcome)
@@ -224,7 +286,7 @@ class ArchiveExporter:
 
                 for entry in plan.graph:
                     graph_files, graph_outcome = await self._export_graph(
-                        ctx, dest, entry, cipher, section
+                        ctx, dest, entry, cipher, section, signed=signed
                     )
                     files.extend(graph_files)
                     graphs.append(graph_outcome)
@@ -232,25 +294,42 @@ class ArchiveExporter:
 
                 for entry in plan.counters:
                     counter_file, counter_outcome = await self._export_counter(
-                        ctx, dest, entry, cipher, section
+                        ctx, dest, entry, cipher, section, signed=signed
                     )
                     files.append(counter_file)
                     counters.append(counter_outcome)
                     done = await _report(progress, done, units, section, entry.name)
 
         for entry in (*plan.documents, *plan.storage, *plan.graph, *plan.counters):
-            _write_spec_shape(dest, entry)
+            support = _write_spec_shape(dest, entry, signed=signed)
+            if support is not None:
+                support_files.append(support)
 
-        _write_manifest(
-            dest,
-            registry.fingerprint(),
-            resolved,
-            plan,
-            files,
-            self.compression,
-            identity_included=not exclude_identity,
-            encryption=encryption,
-        )
+        if signed:
+            await _write_signed_manifest(
+                dest,
+                registry.fingerprint(),
+                resolved,
+                plan,
+                sorted(files, key=lambda item: item.path),
+                self.compression,
+                identity_included=not exclude_identity,
+                encryption=signed_encryption,
+                support_files=sorted(support_files, key=lambda item: item.path),
+                signers=self.signers,
+                keyset=cast("Keyset", self.keyset),
+            )
+        else:
+            _write_manifest(
+                dest,
+                registry.fingerprint(),
+                resolved,
+                plan,
+                cast("list[ArchiveFile]", files),
+                self.compression,
+                identity_included=not exclude_identity,
+                encryption=encryption,
+            )
 
         if progress is not None:
             await progress.advance(units, units, "manifest written")
@@ -344,15 +423,21 @@ class ArchiveExporter:
 
     async def _prepare_encryption(
         self,
-    ) -> tuple[ArchiveCipher | None, ArchiveEncryption | None]:
-        """Mint the per-archive data key and its manifest record, or ``(None, None)`` for plaintext.
+    ) -> tuple[ArchiveCipher | None, ArchiveEncryption | None, str | None]:
+        """Mint the per-archive data key and its manifest record, or ``(None, None, None)``.
 
         One KMS call (``generate_data_key``) mints and wraps the key together; the plaintext half
-        drives the cipher, the wrapped half rides in the manifest for import to unwrap.
+        drives the cipher, the wrapped half rides in the manifest for import to unwrap. The suite
+        id is checked against :attr:`policy` before the KMS is asked for a key.
         """
 
         if self.sealer is None:
-            return None, None
+            return None, None, None
+
+        suite = v1_suite(self.sealer.aead.algorithm, chunked=True).id
+
+        if self.policy is not None and not self.policy.permits("issue", suite):
+            raise exc.validation("Crypto suite not permitted", code="core.crypto.policy_denied")
 
         dek = await self.sealer.mint()
 
@@ -364,7 +449,7 @@ class ArchiveExporter:
             chunk_size=self.sealer.chunk_size,
         )
 
-        return self.sealer.cipher(dek.plaintext), encryption
+        return self.sealer.cipher(dek.plaintext), encryption, suite
 
     # ....................... #
 
@@ -375,7 +460,9 @@ class ArchiveExporter:
         entry: SpecRegistryEntry,
         cipher: ArchiveCipher | None,
         section: ScopeSection,
-    ) -> tuple[ArchiveFile, DocumentExport]:
+        *,
+        signed: bool = False,
+    ) -> tuple[ArchiveFile | SignedArchiveFile, DocumentExport]:
         """Stream one document spec's rows into ``[tenants/<t>/]documents/<name>.jsonl.gz``."""
 
         # ``plan_export`` admits only document specs with a write model; narrow to that here
@@ -393,9 +480,7 @@ class ArchiveExporter:
                     sink.write(portable_row(doc))
 
         return (
-            ArchiveFile(
-                path=rel, sha256=sink.sha256, rows=sink.rows, content_digest=sink.content_digest
-            ),
+            _archive_file(rel, sink, signed=signed),
             DocumentExport(name=section_label(section, entry.name), rows=sink.rows),
         )
 
@@ -408,27 +493,28 @@ class ArchiveExporter:
         entry: SpecRegistryEntry,
         cipher: ArchiveCipher | None,
         section: ScopeSection,
-    ) -> tuple[ArchiveFile, StorageExport]:
+        *,
+        signed: bool = False,
+        support_files: list[SupportFile] | None = None,
+    ) -> tuple[ArchiveFile | SignedArchiveFile, StorageExport]:
         """Stream one storage route's objects — raw bytes under ``objects/``, one index row each.
 
-        The blob counterpart of ``reencrypt_objects``: keys are enumerated up front (one string
-        each, so a listing that reorders under a concurrent write cannot make an advancing offset
-        skip an object), then each object is ``head``-ed for its metadata and streamed down —
-        decrypting on read — straight to a content-addressed file, one chunk in memory. The index
-        is the integrity anchor: it carries every object's sha256, and the manifest checksums the
-        index, so a corrupt blob is caught on import before it is re-uploaded. Under a sealer, each
-        object is re-sealed (bound to its ``blobs/<route>|<key>`` identity) and the index is sealed
-        too — the key and tags it carries are not left in the clear.
+        Format 3 also writes the route's plaintext, never-sealed ``objects.jsonl`` (one row per
+        stored object: ``sha256``, ``size``, ``sha384``), sorted and unique, and commits it in
+        ``support_files``. Sealed or not, this is what lets an importer verify every blob before
+        any key is unwrapped.
         """
 
         spec = cast("StorageSpec", entry.spec)
         route = entry.name
         query = ctx.storage.query(spec)
 
-        objects_dir = dest / section.prefix / "blobs" / route / "objects"
-        index_rel = f"{section.prefix}blobs/{route}/index{data_suffix(self.compression)}"
+        prefix = f"{section.prefix}blobs/{route}/"
+        objects_dir = dest / prefix / "objects"
+        index_rel = f"{prefix}index{data_suffix(self.compression)}"
 
         keys = await list_keys(query)
+        stored: dict[str, tuple[int, str]] = {}
 
         with JsonlWriter(
             dest / index_rel,
@@ -439,12 +525,22 @@ class ArchiveExporter:
             for key in keys:
                 head = await query.head(key, include_tags=True)
                 streamed = await query.download_stream(key)
-                sha256, size = await write_blob(
-                    streamed.chunks,
-                    objects_dir,
-                    cipher=cipher,
-                    base_aad=section.blob_aad(route, key),
-                )
+
+                if signed:
+                    sha256, size, digest = await write_blob_v3(
+                        streamed.chunks,
+                        objects_dir,
+                        cipher=cipher,
+                        base_aad=section.blob_aad(route, key),
+                    )
+                    stored[sha256] = (size, digest)
+                else:
+                    sha256, size = await write_blob(
+                        streamed.chunks,
+                        objects_dir,
+                        cipher=cipher,
+                        base_aad=section.blob_aad(route, key),
+                    )
 
                 index.write(
                     {
@@ -456,13 +552,26 @@ class ArchiveExporter:
                     }
                 )
 
+        if signed:
+            object_list_rel = f"{prefix}objects.jsonl"
+            raw = b"".join(
+                orjson.dumps(
+                    {"sha256": sha256, "size": size, "sha384": digest},
+                    option=orjson.OPT_SORT_KEYS | orjson.OPT_APPEND_NEWLINE,
+                )
+                for sha256, (size, digest) in sorted(stored.items())
+            )
+            object_list = dest / object_list_rel
+            object_list.parent.mkdir(parents=True, exist_ok=True)
+            object_list.write_bytes(raw)
+
+            if support_files is not None:
+                support_files.append(
+                    SupportFile(path=object_list_rel, size=len(raw), digest=sha384_digest(raw))
+                )
+
         return (
-            ArchiveFile(
-                path=index_rel,
-                sha256=index.sha256,
-                rows=index.rows,
-                content_digest=index.content_digest,
-            ),
+            _archive_file(index_rel, index, signed=signed),
             StorageExport(name=section_label(section, route), blobs=index.rows),
         )
 
@@ -475,7 +584,9 @@ class ArchiveExporter:
         entry: SpecRegistryEntry,
         cipher: ArchiveCipher | None,
         section: ScopeSection,
-    ) -> tuple[list[ArchiveFile], GraphExport]:
+        *,
+        signed: bool = False,
+    ) -> tuple[list[ArchiveFile | SignedArchiveFile], GraphExport]:
         """Stream one graph module — one file per node and edge kind, vertices then edges.
 
         Vertices walk via ``find_vertices_stream`` (their key field is in the read model, so a
@@ -498,7 +609,7 @@ class ArchiveExporter:
                 f"be re-created on import. This backend does not support the graph export plane."
             )
 
-        files: list[ArchiveFile] = []
+        files: list[ArchiveFile | SignedArchiveFile] = []
         vertices = 0
         edges = 0
 
@@ -517,11 +628,7 @@ class ArchiveExporter:
                     for vertex in batch:
                         sink.write(portable_row(vertex))
 
-            files.append(
-                ArchiveFile(
-                    path=rel, sha256=sink.sha256, rows=sink.rows, content_digest=sink.content_digest
-                )
-            )
+            files.append(_archive_file(rel, sink, signed=signed))
             vertices += sink.rows
 
         export_query = cast("GraphEdgeExportAware", query)
@@ -541,11 +648,7 @@ class ArchiveExporter:
                     for exported in edge_batch:
                         sink.write(exported_edge_row(exported))
 
-            files.append(
-                ArchiveFile(
-                    path=rel, sha256=sink.sha256, rows=sink.rows, content_digest=sink.content_digest
-                )
-            )
+            files.append(_archive_file(rel, sink, signed=signed))
             edges += sink.rows
 
         return files, GraphExport(
@@ -561,7 +664,9 @@ class ArchiveExporter:
         entry: SpecRegistryEntry,
         cipher: ArchiveCipher | None,
         section: ScopeSection,
-    ) -> tuple[ArchiveFile, CounterExport]:
+        *,
+        signed: bool = False,
+    ) -> tuple[ArchiveFile | SignedArchiveFile, CounterExport]:
         """Enumerate one counter spec's partitions into ``counters/<name>`` — one row per suffix.
 
         A counter is durable state — *the* state behind every invoice, order and ticket number an
@@ -585,9 +690,7 @@ class ArchiveExporter:
                 sink.write(counter_row(counter))
 
         return (
-            ArchiveFile(
-                path=rel, sha256=sink.sha256, rows=sink.rows, content_digest=sink.content_digest
-            ),
+            _archive_file(rel, sink, signed=signed),
             CounterExport(name=section_label(section, entry.name), partitions=sink.rows),
         )
 
@@ -606,6 +709,9 @@ async def export_archive(
     include_identity: bool = False,
     sealer: ArchiveSealer | None = None,
     acknowledge_plaintext: bool = False,
+    signers: tuple[DigitalSigningPort, ...] = (),
+    keyset: Keyset | None = None,
+    policy: CryptoPolicy | None = None,
     progress: ProgressReporter | None = None,
 ) -> ExportReport:
     """Convenience over :class:`ArchiveExporter`: pull the registry and the active context off
@@ -633,6 +739,9 @@ async def export_archive(
         include_identity=include_identity,
         sealer=sealer,
         acknowledge_plaintext=acknowledge_plaintext,
+        signers=signers,
+        keyset=keyset,
+        policy=policy,
     )(runtime.get_context(), registry, dest, scope=scope, progress=progress)
 
 
@@ -662,16 +771,53 @@ def _declares_sealed_fields(spec: Any) -> bool:
 # ....................... #
 
 
-def _write_spec_shape(dest: Path, entry: SpecRegistryEntry) -> None:
+def _archive_file(rel: str, sink: JsonlWriter, *, signed: bool) -> ArchiveFile | SignedArchiveFile:
+    """Build the manifest file entry for a finished writer — format 2 or format 3."""
+
+    if not signed:
+        return ArchiveFile(
+            path=rel, sha256=sink.sha256, rows=sink.rows, content_digest=sink.content_digest
+        )
+
+    return SignedArchiveFile(
+        path=rel,
+        sha256=sink.sha256,
+        rows=sink.rows,
+        content_digest=sink.content_digest,
+        size=sink.size,
+        digest=sink.sha384,
+    )
+
+
+def _requires_signed_archives(policy: CryptoPolicy) -> bool:
+    """Whether *policy* has a signature requirement covering archives."""
+
+    return any(
+        requirement.purpose == CryptoPurpose.SIGNATURE
+        and requirement.scope in (CryptoScope.ARCHIVE, None)
+        for requirement in policy.requirements
+    )
+
+
+def _write_spec_shape(
+    dest: Path, entry: SpecRegistryEntry, *, signed: bool = False
+) -> SupportFile | None:
     """Write the portable spec shape the registry fingerprint hashes, for human/debug inspection.
 
-    Not checksummed in the manifest's data-file list: it is derived from the same fingerprint the
-    manifest already carries, so it is a convenience, not an integrity anchor.
+    Format 2 leaves it outside the manifest (derived from the same fingerprint); format 3 commits
+    to its size and SHA-384 in ``support_files``.
     """
 
-    path = dest / f"specs/{entry.plane.value}.{entry.name}.json"
+    rel = f"specs/{entry.plane.value}.{entry.name}.json"
+    path = dest / rel
+    raw = orjson.dumps(entry_shape(entry), option=orjson.OPT_SORT_KEYS)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(orjson.dumps(entry_shape(entry), option=orjson.OPT_SORT_KEYS))
+    path.write_bytes(raw)
+
+    if not signed:
+        return None
+
+    return SupportFile(path=rel, size=len(raw), digest=sha384_digest(raw))
 
 
 # ....................... #
@@ -729,3 +875,62 @@ def _write_manifest(
         quiesce_attestation=resolved.attestation,
     )
     (dest / "manifest.json").write_text(manifest.model_dump_json(indent=2))
+
+
+async def _write_signed_manifest(
+    dest: Path,
+    fingerprint: str,
+    resolved: _ResolvedScope,
+    plan: ExportPlan,
+    files: list[ArchiveFile | SignedArchiveFile],
+    compression: Compression,
+    *,
+    identity_included: bool,
+    encryption: SignedArchiveEncryption | None,
+    support_files: list[SupportFile],
+    signers: tuple[DigitalSigningPort, ...],
+    keyset: Keyset,
+) -> None:
+    """Sign the exact manifest bytes, write ``manifest.sig``, then ``manifest.json`` last."""
+
+    manifest = SignedManifest(
+        forze_version=__version__,
+        registry_fingerprint=fingerprint,
+        compression=compression,
+        scope=SignedScopeManifest(
+            kind=resolved.manifest.kind,
+            tenant_id=resolved.manifest.tenant_id,
+            tenants=resolved.manifest.tenants,
+        ),
+        consistency=resolved.consistency,
+        encryption=encryption,
+        identity_included=identity_included,
+        files=cast("list[SignedArchiveFile]", files),
+        rebuild=list(plan.rebuild),
+        quiesce_attestation=resolved.attestation,
+        export_id=uuid4(),
+        created_at=utcnow(),
+        signature_policy=SignaturePolicyClaim(trust_domain=keyset.trust_domain, epoch=keyset.epoch),
+        support_files=support_files,
+    )
+    raw = manifest.model_dump_json(indent=2).encode("utf-8")
+
+    signatures = await sign_payload(
+        list(signers), keyset=keyset, domain=MANIFEST_SIGNING_DOMAIN, payload=raw
+    )
+
+    _write_signed_manifest_files(dest, raw, serialize_signature_file(signatures))
+
+
+def _write_signed_manifest_files(dest: Path, raw_manifest: bytes, raw_signature: bytes) -> None:
+    """Write ``manifest.sig`` then ``manifest.json`` last, each atomically."""
+
+    dest.mkdir(parents=True, exist_ok=True)
+
+    sig_tmp = dest / f".manifest.sig.{os.getpid()}.tmp"
+    sig_tmp.write_bytes(raw_signature)
+    os.replace(sig_tmp, dest / "manifest.sig")
+
+    manifest_tmp = dest / f".manifest.json.{os.getpid()}.tmp"
+    manifest_tmp.write_bytes(raw_manifest)
+    os.replace(manifest_tmp, dest / "manifest.json")

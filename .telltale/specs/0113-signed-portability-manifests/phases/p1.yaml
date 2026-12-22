@@ -1,0 +1,22 @@
+# telltale: the log of phase 1 of spec 0113: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 113
+phase: 1
+entries:
+- n: 1
+  at: "2026-12-22T16:02:18Z"
+  plan: |-
+    Files: src/forze_kits/integrations/portability/{manifest.py,export.py,import_.py,format.py,report.py,__init__.py}; docs pages/docs/running-in-prod/portability.md, pages/docs/reference/errors.md, pages/docs/identity-tenancy-enc/signing.md (link), CHANGELOG.md; tests under tests/unit/test_forze_kits/. Format 3 models separate from Manifest/ArchiveFile/ArchiveEncryption so format-2 JSON stays byte-identical (row 1, row 18: format 2 remains default). Row 2: sign_payload over manifest.json bytes, domain forze.portability.manifest/v3, detached manifest.sig format forze.portability.signatures/v1. Row 4/5/6: strict v3 models, sha384:<hex>, support_files with specs/ plus plaintext objects.jsonl object lists. Row 7: import pipeline bounds->auth->strict parse->claims->anchors->paths->bytes->suite check->unwrap->index check->writes, verify_archive reuses the same helpers without KMS/context. Row 8: lstat/O_NOFOLLOW path confinement and unlisted-file sweep. Row 16 OPEN choice: default bounds as ArchiveBounds config on importer/verify (manifest 16 MiB, signature 256 KiB, file count 100000, object list 16 MiB); format-3 files and support_files sorted by path so a re-signed reorder is refused. Row 11: crypto policy passed as optional policy= CryptoPolicy; a requirement with purpose SIGNATURE and scope ARCHIVE (or scope None) marks signed archives required; suite permissions use policy.permits. Row 19: verify under trust.pinned else trust.keyset, and refuse any signature key trust.keyset marks revoked under either.
+- n: 2
+  at: "2026-12-22T16:12:06Z"
+  note: |-
+    P1 built: separate v3 manifest/signature models preserve format-2 bytes; ArchiveTrust/ArchiveBounds; export signs exact manifest bytes under forze.portability.manifest/v3; import enforces bounds->auth->strict parse->claims->anchors->paths->bytes->suite->unwrap->index->write; verify_archive offline. Choices: row 16 default bounds in ArchiveBounds (16 MiB manifest, 256 KiB sig, 100000 files, 16 MiB object list); policy passed as optional policy=; a requirement purpose=SIGNATURE scope=ARCHIVE (or None) requires signed archives; format-3 files/support_files sorted by path. Tests: tests/unit/test_forze_kits/test_portability_signed.py (25 tests).
+- n: 3
+  at: "2026-12-22T16:16:50Z"
+  note: |-
+    Fresh review of p1.diff (14 findings): fixed stripped-signature sealed v3 now archive_signature_missing (loader probes format_version before format-2 validation), format-2 manifest loading restored to archive_path/read_text, index rows bounded (row count + string length), created_at requires UTC, verify_archive failures carry path and unlisted sweep no longer skipped, run_manifest only stringifies UUID. Decisions already logged in plan: path-sorted files/support_files (reorder refusal), policy= convention (SIGNATURE+scope ARCHIVE/None), ArchiveBounds defaults. Kept: object list without route index refused as tampering; at-use re-verifies before reading (swap between verification and import caught by test_a_file_swapped_after_verification_aborts_before_write). Tests: 25 in test_portability_signed.py, 81 targeted pass.
+- n: 4
+  at: "2026-12-22T16:16:50Z"
+  review: |-
+    14 findings: 8 fixed, 3 already logged in plan (rows 16/18 choices + policy convention), 3 kept as noted (object-list-without-index guard, pre-read at-use recheck, unlisted sweep placement)

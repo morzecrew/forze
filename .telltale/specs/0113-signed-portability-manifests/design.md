@@ -1,7 +1,9 @@
 # RFC 0113 — Signed portability manifests
 
-- **Status:** 📝 Draft — P1 is execution-ready once [RFC 0107](../0107-digital-signing-and-verification-ports-with-keysets-and-policy-epochs/design.md)'s
-  P1 ships the signing ports. Format 3's field list is coordinated with
+- **Status:** 🚧 In progress — P1 implemented (format-3 signed export/import,
+  `ArchiveTrust` and report fields, `verify_archive`, docs and tests); awaiting merge.
+  [RFC 0107](../0107-digital-signing-and-verification-ports-with-keysets-and-policy-epochs/design.md)'s
+  P1 signing ports shipped (#1145). Format 3's field list is coordinated with
   [RFC 0065](../0065-snapshot-consistent-export-verification/design.md), also a Draft (§5.10). Recipient
   encryption waits for [RFC 0106](../0106-public-key-recipient-encryption/design.md).
 - **Scope:** An opt-in signed manifest format, `"3"`, for the portability plane's archives:

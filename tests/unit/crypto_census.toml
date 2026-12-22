@@ -1805,26 +1805,26 @@ note = "Order-independent content digest, documented as no integrity check and n
 [[site]]
 path = "src/forze_kits/integrations/portability/format.py"
 function = "_BlobSink"
-primitives = ["hashlib.sha256"]
+primitives = ["hashlib.sha256", "hashlib.sha384"]
 purpose = "commitment"
-algorithm = "SHA-256 of the blob bytes, used as its file name"
-strength = "SHA-256"
+algorithm = "SHA-256 of the blob bytes as its file name; SHA-384 as the format-3 security digest"
+strength = "SHA-256 and SHA-384"
 protocol_fixed = false
 findings = ["unauthenticated-digest"]
 owner = "RFC 0113"
-note = "Import checks each blob against this digest; the manifest that lists it carries no signature."
+note = "Format 3 commits the SHA-384 digest through the signed manifest's object list; SHA-256 stays the content address and is never the format-3 security decision."
 
 [[site]]
 path = "src/forze_kits/integrations/portability/format.py"
 function = "_HashingSink"
-primitives = ["hashlib.sha256"]
+primitives = ["hashlib.sha256", "hashlib.sha384"]
 purpose = "commitment"
-algorithm = "SHA-256 over a data file's bytes as written"
-strength = "SHA-256"
+algorithm = "SHA-256 and SHA-384 over a data file's bytes as written"
+strength = "SHA-256 and SHA-384"
 protocol_fixed = false
 findings = ["unauthenticated-digest"]
 owner = "RFC 0113"
-note = "Recorded in the manifest, which is plaintext and carries no signature."
+note = "Format 3's signed manifest carries the SHA-384 digest; SHA-256 stays for format 2 and comparison tooling."
 
 [[site]]
 path = "src/forze_kits/integrations/portability/format.py"
@@ -1837,6 +1837,28 @@ protocol_fixed = false
 findings = ["unauthenticated-digest"]
 owner = "RFC 0113"
 note = "Import verifies each file against the manifest's digest."
+
+[[site]]
+path = "src/forze_kits/integrations/portability/format.py"
+function = "hash_file_sha384"
+primitives = ["hashlib.sha384"]
+purpose = "commitment"
+algorithm = "SHA-384 over a file's stored bytes"
+strength = "SHA-384"
+protocol_fixed = false
+owner = "RFC 0113"
+note = "Format-3 security digest, checked against the signed manifest and object lists before any key unwrap."
+
+[[site]]
+path = "src/forze_kits/integrations/portability/manifest.py"
+function = "sha384_digest"
+primitives = ["hashlib.sha384"]
+purpose = "commitment"
+algorithm = "SHA-384 over support-file bytes"
+strength = "SHA-384"
+protocol_fixed = false
+owner = "RFC 0113"
+note = "Format-3 support_files digest for spec shapes and plaintext object lists."
 
 [[site]]
 path = "src/forze_kits/integrations/realtime/mailbox.py"

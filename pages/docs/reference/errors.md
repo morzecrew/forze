@@ -143,7 +143,7 @@ primitives:
 |------|------|-----------|
 | `core.crypto.unknown_suite` | `validation` | `suite()`, `suite_by_code()`, `v1_suite()` and `CryptoPolicy.require`, for a suite id, wire code or label outside the catalogue |
 | `core.crypto.aead_uncatalogued` | `configuration` | building a `Keyring` or an `EnvelopeCipher`, or calling a `CryptoDepsModule`, over an AEAD whose name no catalogued suite carries; the message names the class and says to wire `AesGcmAead` or `ChaCha20Poly1305Aead` ([Reading more than one AEAD](../identity-tenancy-enc/encryption.md#reading-more-than-one-aead)) |
-| `core.crypto.policy_denied` | `validation`; `configuration` at wiring | `CryptoPolicy.require`, when the policy does not let the operation use the suite; `ensure_evidence()` in enforce mode, when the component's current evidence fails a requirement; the keyring or the deterministic cipher, sealing or opening under a suite the security floor withdrew from that operation; as `configuration`, freezing deps whose policy's `suites` do not permit a suite a component uses, such as an access-token signer's |
+| `core.crypto.policy_denied` | `validation`; `configuration` at wiring | `CryptoPolicy.require`, when the policy does not let the operation use the suite; an unsigned portability export, trust-less import or format-2 import under a policy requiring signed archives, and an archive encryption suite the policy forbids; `ensure_evidence()` in enforce mode, when the component's current evidence fails a requirement; the keyring or the deterministic cipher, sealing or opening under a suite the security floor withdrew from that operation; as `configuration`, freezing deps whose policy's `suites` do not permit a suite a component uses, such as an access-token signer's |
 | `core.crypto.key_purpose_mismatch` | `validation` | `CryptoPolicy.require(..., key=...)`, when the key's purpose, or its algorithm where known, does not match the suite |
 | `core.crypto.evidence_unknown` | `unavailable` | `ensure_evidence()` in enforce mode, when the component's current evidence is absent, expired or `unknown` under a requirement |
 | `core.crypto.policy_declaration` | `configuration` | building a `CryptoRequirement`, `CryptoPolicy` or `CryptoEvidence` that is malformed (an uncatalogued suite, repeated requirement ids, a legacy allowance without a date and an owner, a suite both permitted and legacy, a naive `legacy_allowed_until`, `observed_at` or `expires_at`, an unknown mode or limitation), calling `assess()` with a naive `now`, freezing deps that register something other than a `CryptoPolicy` under `CryptoPolicyDepKey`, a `CryptoDepsModule(security_floor=...)` that is not an `int` of at least `0`, or a `max_grant` or `floor_refresh` that is not positive, or a `floor_refresh` without `floor_record` |
@@ -156,7 +156,7 @@ primitives:
 | `core.crypto.floor_grant_refused` | `authorization` | a recovery grant from an unverified identity, with no audit sink bound, over `max_grant`, or whose audit entry failed |
 | `core.crypto.floor_input_invalid` | `validation` | a malformed suite pair, reason, epoch or record name; a raise naming nothing; a grant naming both or neither of an epoch and pairs, or re-admitting a pair not withdrawn |
 | `core.crypto.native_unsupported` | `configuration` | a key is built for a primitive the installed `cryptography` build did not pass the self-test for |
-| `core.crypto.signature_invalid` | `authentication` | an ML-DSA signature does not verify, a signature, context or mu of the wrong length included; a signature set is refused (below) |
+| `core.crypto.signature_invalid` | `authentication` | an ML-DSA signature does not verify, a signature, context or mu of the wrong length included; a signature set is refused (below); a signed portability archive's manifest signature or key is refused |
 | `core.crypto.key_invalid` | `validation` | a public key or seed has the wrong length, the backend refuses it, the parameter set is unknown, or a key is wrapped under another parameter set |
 | `core.crypto.pq_argument_invalid` | `validation` | a context over 255 bytes is passed for signing or to `mu_hasher()`, or a mu that is not 64 bytes is passed for signing |
 
@@ -186,3 +186,16 @@ A locked `LocalSigner` raises the existing `core.crypto.locked` (`unavailable`).
 `VerificationKey`, `SignatureRequirement`, `SignaturePolicy`, `KeysetEntry` or `Keyset` that is
 malformed raises `core.crypto.policy_declaration`, and a public key of the wrong length
 `core.crypto.key_invalid`.
+
+## Portability archive codes
+
+Signed portability archives ([Signed archives](../running-in-prod/portability.md#signed-archives))
+raise these `precondition` codes, naming the failing check and path and never file contents, plus
+`core.crypto.signature_invalid` for a signature set that does not verify and
+`core.crypto.policy_denied` for a policy refusal:
+
+| Code | Kind | Raised for |
+|------|------|------------|
+| `archive_signature_missing` | `precondition` | a format-3 manifest with no `manifest.sig` |
+| `archive_unsigned_refused` | `precondition` | a format-2 archive imported with trust settings and `allow_legacy_unsigned` off |
+| `archive_rejected` | `precondition` | a format-3 bounds, parse, path, duplicate, symlink, unlisted-file, size, digest, index, claim or encryption-record check failed |

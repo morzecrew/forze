@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import UUID
 
 import attrs
 import orjson
@@ -196,6 +197,12 @@ class RunManifest(BaseModel):
         return self
 
 
+def _json_default(value: Any) -> str:
+    if isinstance(value, UUID):
+        return str(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def run_manifest(
     report: ExportReport | ImportReport | MigrateReport,
     *,
@@ -254,7 +261,7 @@ def run_manifest(
         counts=counts,
         # JSON-native from the start (tuples become lists), so the persisted document
         # and the in-memory one are the same value.
-        detail=orjson.loads(orjson.dumps(attrs.asdict(report))),
+        detail=orjson.loads(orjson.dumps(attrs.asdict(report), default=_json_default)),
         app_version=app_version,
         git_sha=git_sha,
         build_id=build_id,
