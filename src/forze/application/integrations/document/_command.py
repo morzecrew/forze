@@ -1,8 +1,8 @@
 """Document command port methods."""
 
 import asyncio
-from collections.abc import Mapping, Sequence
-from typing import Any, Final, Generic, Literal, overload
+from collections.abc import Awaitable, Mapping, Sequence
+from typing import Any, Final, Generic, Literal, TypeVar, overload
 from uuid import UUID
 
 from forze.application.contracts.document import (
@@ -24,6 +24,7 @@ from ..._logger import logger
 from ._base import DocumentAdapterMixinBase, DocumentQueryDelegateMixin, as_uuid_pk, as_uuid_pks
 from ._limits import check_page_limit
 from ._types import C, D, R, U
+from .cache import DocumentCache
 
 # ----------------------- #
 
@@ -47,6 +48,55 @@ def _detach_invalidation(task: asyncio.Task[None], document_name: str) -> None:
         _log_invalidation(finished, document_name)
 
     task.add_done_callback(_done)
+
+
+# ....................... #
+
+
+_WriteResult = TypeVar("_WriteResult")
+
+
+async def _write_with_invalidation(
+    write: Awaitable[_WriteResult],
+    *,
+    cache: DocumentCache[Any],
+    keys: Sequence[UUID],
+    document_name: str,
+) -> _WriteResult:
+    """Await *write* in the caller's task while invalidating *keys* concurrently.
+
+    The write stays in the current task so a savepoint the caller owns accepts it and port
+    interceptors/tracing observe the caller; invalidation runs as its own task, tracked by
+    the cache for its read-side guard and shutdown drain, and is awaited for at most
+    :data:`_INVALIDATE_WAIT_SECONDS` without ever being cancelled.
+    """
+
+    invalidate = asyncio.create_task(cache.invalidate_keys_now(*keys))
+    cache.track_invalidation(invalidate)
+
+    try:
+        return await write
+
+    finally:
+        # Keep invalidation concurrent with the write, but bound the wait so a cancelled
+        # or overrun deadline does not hold transaction locks; never cancel it, as a write
+        # that still commits needs its keys cleared.
+        try:
+            await asyncio.wait({invalidate}, timeout=_INVALIDATE_WAIT_SECONDS)
+        except asyncio.CancelledError:
+            _detach_invalidation(invalidate, document_name)
+            raise
+
+        if invalidate.done():
+            _log_invalidation(invalidate, document_name)
+        else:
+            logger.error(
+                "Cache invalidation for document '%s' still running after %.1fs; "
+                "leaving it to complete",
+                document_name,
+                _INVALIDATE_WAIT_SECONDS,
+            )
+            _detach_invalidation(invalidate, document_name)
 
 
 # ....................... #
@@ -404,32 +454,12 @@ class DocumentCommandMixin(
         # every other call, and refuses a strict one rather than merging it.
         write = w.update(pk, dto, rev=rev) if merge else w.update(pk, dto, rev=rev, merge=False)
 
-        invalidate = asyncio.create_task(self.document_cache.invalidate_keys_now(pk))
-        self.document_cache.track_invalidation(invalidate)
-
-        try:
-            domain, diff = await write
-
-        finally:
-            # Keep invalidation concurrent with the write, but bound the wait so a cancelled
-            # or overrun deadline does not hold transaction locks; never cancel it, as a write
-            # that still commits needs its keys cleared.
-            try:
-                await asyncio.wait({invalidate}, timeout=_INVALIDATE_WAIT_SECONDS)
-            except asyncio.CancelledError:
-                _detach_invalidation(invalidate, self.spec.name)
-                raise
-
-            if invalidate.done():
-                _log_invalidation(invalidate, self.spec.name)
-            else:
-                logger.error(
-                    "Cache invalidation for document '%s' still running after %.1fs; "
-                    "leaving it to complete",
-                    self.spec.name,
-                    _INVALIDATE_WAIT_SECONDS,
-                )
-                _detach_invalidation(invalidate, self.spec.name)
+        domain, diff = await _write_with_invalidation(
+            write,
+            cache=self.document_cache,
+            keys=(pk,),
+            document_name=self.spec.name,
+        )
 
         await drain_domain_events(
             [domain],
@@ -535,9 +565,11 @@ class DocumentCommandMixin(
             else w.update_many(pks, dtos, revs=revs, merge=False, batch_size=self.eff_batch_size)
         )
 
-        (domains, diffs), _ = await asyncio.gather(
+        domains, diffs = await _write_with_invalidation(
             write,
-            self.document_cache.invalidate_keys_now(*pks),
+            cache=self.document_cache,
+            keys=pks,
+            document_name=self.spec.name,
         )
 
         await drain_domain_events(
@@ -744,9 +776,12 @@ class DocumentCommandMixin(
         w = self._require_write()
         pk = as_uuid_pk(pk)
 
-        domain, _ = await asyncio.gather(
-            w.touch(pk) if rev is None else w.touch(pk, rev=rev),
-            self.document_cache.invalidate_keys_now(pk),
+        write = w.touch(pk) if rev is None else w.touch(pk, rev=rev)
+        domain = await _write_with_invalidation(
+            write,
+            cache=self.document_cache,
+            keys=(pk,),
+            document_name=self.spec.name,
         )
 
         return await self._finalize_single_write(domain, return_new=return_new, pk=pk)
@@ -796,11 +831,16 @@ class DocumentCommandMixin(
             return []
 
         pks = as_uuid_pks(pks)
-        domains, _ = await asyncio.gather(
+        write = (
             w.touch_many(pks, batch_size=self.eff_batch_size)
             if revs is None
-            else w.touch_many(pks, revs=revs, batch_size=self.eff_batch_size),
-            self.document_cache.invalidate_keys_now(*pks),
+            else w.touch_many(pks, revs=revs, batch_size=self.eff_batch_size)
+        )
+        domains = await _write_with_invalidation(
+            write,
+            cache=self.document_cache,
+            keys=pks,
+            document_name=self.spec.name,
         )
 
         return await self._finalize_bulk_write(domains, return_new=return_new)
@@ -848,9 +888,11 @@ class DocumentCommandMixin(
         w = self._require_write()
         pk = as_uuid_pk(pk)
 
-        await asyncio.gather(
+        await _write_with_invalidation(
             w.kill(pk),
-            self.document_cache.invalidate_keys_now(pk),
+            cache=self.document_cache,
+            keys=(pk,),
+            document_name=self.spec.name,
         )
 
     # ....................... #
@@ -870,7 +912,9 @@ class DocumentCommandMixin(
             return
 
         pks = as_uuid_pks(pks)
-        await asyncio.gather(
+        await _write_with_invalidation(
             w.kill_many(pks, batch_size=self.eff_batch_size),
-            self.document_cache.invalidate_keys_now(*pks),
+            cache=self.document_cache,
+            keys=pks,
+            document_name=self.spec.name,
         )

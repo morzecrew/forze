@@ -708,9 +708,7 @@ async def test_a_set_based_upsert_takes_the_gateway_statement_and_reads_nothing_
     write_gw = _SetBasedWriteGateway()
     cache = FakeCache()
 
-    res = await CommandHarness(write_gw, cache).upsert_many(
-        _PAIR, return_new=False, set_based=True
-    )
+    res = await CommandHarness(write_gw, cache).upsert_many(_PAIR, return_new=False, set_based=True)
 
     assert res is None
     assert write_gw.calls == ["upsert_many_set_based"]
@@ -1019,6 +1017,154 @@ async def test_update_does_not_serve_a_stale_entry_while_invalidation_runs() -> 
         assert "get_calls" not in seen
     finally:
         release.set()
+        invalidate_task = seen.get("task")
+        if invalidate_task is not None:
+            await asyncio.gather(invalidate_task, return_exceptions=True)
+            await asyncio.sleep(0)
+
+
+# ....................... #
+
+
+_GATHER_SITES = ["update_many", "touch", "touch_many", "kill", "kill_many"]
+
+
+def _call_gather_site(harness: CommandHarness, site: str) -> Any:
+    if site == "update_many":
+        return harness.update_many([KeyedUpdate(id=_UID_A, rev=1, dto=_Dto())], return_new=False)
+
+    if site == "touch":
+        return harness.touch(_UID_A, return_new=False)
+
+    if site == "touch_many":
+        return harness.touch_many([_UID_A], return_new=False)
+
+    if site == "kill":
+        return harness.kill(_UID_A)
+
+    return harness.kill_many([_UID_A])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site", _GATHER_SITES)
+async def test_command_gather_sites_write_in_the_caller_task(site: str) -> None:
+    """A command write stays in the caller's task while its cache keys invalidate concurrently.
+
+    SQLite's savepoint refuses a write issued from another task, and command-port
+    interceptors/tracing observe the caller's task, so the write must not run in a child.
+    """
+
+    outer = asyncio.current_task()
+    invalidate_started = asyncio.Event()
+    seen: dict[str, Any] = {}
+
+    def _guard_savepoint() -> None:
+        if asyncio.current_task() is not outer:
+            raise exc.precondition(
+                "Another task is writing inside this transaction",
+                code="sqlite_transaction_concurrent_write",
+            )
+
+        seen["write_task"] = asyncio.current_task()
+
+    class _GuardedGateway(FakeWriteGateway):
+        async def update_many(
+            self, pks: Any, dtos: Any, *, revs: Any, batch_size: int
+        ) -> tuple[Sequence[Any], Sequence[Any]]:
+            _guard_savepoint()
+            await invalidate_started.wait()
+            return await super().update_many(pks, dtos, revs=revs, batch_size=batch_size)
+
+        async def touch(self, pk: Any, *, rev: int | None = None) -> Any:
+            _guard_savepoint()
+            await invalidate_started.wait()
+            return _Domain(id=pk, rev=(1 if rev is None else rev) + 1)
+
+        async def touch_many(self, pks: Any, *, revs: Any = None, batch_size: int) -> Sequence[Any]:
+            _guard_savepoint()
+            await invalidate_started.wait()
+            return [_Domain(id=p, rev=2) for p in pks]
+
+        async def kill(self, pk: Any) -> None:
+            _guard_savepoint()
+            await invalidate_started.wait()
+
+        async def kill_many(self, pks: Any, *, batch_size: int) -> None:
+            _guard_savepoint()
+            await invalidate_started.wait()
+
+    class _SlowCache(FakeCache):
+        async def invalidate_keys_now(self, *pks: UUID) -> None:
+            seen["invalidate_task"] = asyncio.current_task()
+            invalidate_started.set()
+            await super().invalidate_keys_now(*pks)
+
+    harness = CommandHarness(_GuardedGateway(), _SlowCache())
+
+    await _call_gather_site(harness, site)
+
+    assert seen["write_task"] is outer
+    assert seen["invalidate_task"] is not outer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site", _GATHER_SITES)
+async def test_command_gather_sites_do_not_serve_a_stale_entry_while_invalidation_runs(
+    site: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bounded invalidation wait must not expose a stale read while the delete is running."""
+
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.05, raising=False)
+    release = asyncio.Event()
+    invalidate_started = asyncio.Event()
+    old_payload = codec_for(_Row).encode_mapping(_Row(id=str(_UID_A), rev=1))
+    seen: dict[str, Any] = {}
+
+    class _SlowDeleteCache:
+        async def get(self, key: str) -> Any:
+            seen["get_calls"] = seen.get("get_calls", 0) + 1
+            return old_payload
+
+        async def delete_many(self, keys: list[str], *, hard: bool) -> None:
+            seen["task"] = asyncio.current_task()
+            invalidate_started.set()
+            await release.wait()
+
+    coord = DocumentCache[_Row](
+        read_model_type=_Row,
+        read_codec=codec_for(_Row),
+        document_name="thing",
+        cache=_SlowDeleteCache(),  # type: ignore[arg-type]
+        after_commit=None,
+    )
+    harness = CommandHarness(FakeWriteGateway(), coord)
+    fresh = _Row(id=str(_UID_A), rev=2)
+
+    async def _fetch_fault() -> _Row:
+        return fresh
+
+    task = asyncio.create_task(_call_gather_site(harness, site))
+    await invalidate_started.wait()
+
+    try:
+        await asyncio.wait_for(task, timeout=0.5)
+
+        invalidate_task = seen["task"]
+        assert invalidate_task in coord._invalidation_tasks  # pyright: ignore[reportPrivateUsage]
+
+        out = await coord.get_read_through(
+            _UID_A,
+            fetch_on_cache_fault=_fetch_fault,
+            fetch_on_miss_without_lock=_fetch_fault,
+        )
+
+        assert out == fresh, "a stale entry was served while invalidation was in flight"
+        assert "get_calls" not in seen
+
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
         invalidate_task = seen.get("task")
         if invalidate_task is not None:
             await asyncio.gather(invalidate_task, return_exceptions=True)
