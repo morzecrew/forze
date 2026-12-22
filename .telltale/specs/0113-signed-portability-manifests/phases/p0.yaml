@@ -8,3 +8,7 @@ entries:
 - n: 1
   at: "2026-12-13T19:25:53Z"
   audit: "3 LOCKED rows: 0 hold, 3 not built, 0 superseded, 0 contradict"
+- n: 2
+  at: "2026-12-22T17:28:37Z"
+  note: |-
+    PR #1220 review round at head 874a0e4: fixed 4 genuine threads in 9c9e1d6 (doc anchors wording; sealed verify blob_completeness tied to bytes_ok; tenant v2 blob counts + unsealed index count; unknown unsigned format_version refused) plus CodeAnt nitpicks (ArchiveVerification.scope union type, errors.md wording). Added 3 repro tests red-at-base then green.
