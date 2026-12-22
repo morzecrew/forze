@@ -188,6 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Document `update_many`, `touch`, `touch_many`, `kill` and `kill_many` writes run in the caller's task while cache invalidation runs concurrently,** so a savepoint the caller owns accepts them and command-port interceptors observe them; reads bypass the cache while that invalidation is in flight and shutdown drains it.
 
+- **A document hard delete now beats a cache fill queued before it, and shutdown finishes an unfinished delete eviction instead of cancelling it.** A miss queued before `kill`/`kill_many` cannot publish the deleted document after commit, and a timed-out eviction completes during runtime shutdown.
+
 - **A Kafka consumer re-admitted under a later guard falls back across its bootstrap servers.** When the server the client opened on no longer passes a strict key-exchange check, consumer admission retries every configured server in the order listed under that guard, preserving the TLS floor and CA; a fallback refusal names each server's shortfall by position, never its host.
 
 - **An `HttpClient` refuses a late service lane when an environment proxy endpoint changed since it opened,** not only when the proxy schemes changed. The refusal is `configuration` before admitting the service, and the client's repr omits proxy credentials.
