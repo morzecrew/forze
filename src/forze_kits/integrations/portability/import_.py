@@ -1547,17 +1547,26 @@ def _assert_plan_coverage(
     sections: list[tuple[ScopeSection, list[ArchiveFile | SignedArchiveFile]]],
 ) -> None:
     listed = {archive_file.path for archive_file in manifest.files}
-    missing = [
+    expected = {
         path
         for section, _files in sections
         for path in _expected_section_paths(section, plan, manifest.compression)
-        if path not in listed
-    ]
+    }
+    missing = sorted(expected - listed)
+    extra = sorted(listed - expected)
 
     if missing:
         raise archive_rejected(
             "archive is incomplete: the target's spec inventory expects data files the manifest "
-            "never lists: " + ", ".join(sorted(missing)),
+            "never lists: " + ", ".join(missing),
+            check="coverage",
+            path="manifest.json",
+        )
+
+    if extra:
+        raise archive_rejected(
+            "archive lists data files the target's spec inventory does not plan: "
+            + ", ".join(extra),
             check="coverage",
             path="manifest.json",
         )

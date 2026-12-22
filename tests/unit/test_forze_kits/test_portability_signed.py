@@ -1456,3 +1456,31 @@ async def test_verify_archive_refuses_unknown_unsigned_format_version(tmp_path: 
         verdict = await verify_archive(archive, trust)
         assert not verdict.ok, verdict
         assert any(f.check == "format_version" for f in verdict.failures)
+
+
+@pytest.mark.asyncio
+async def test_signed_format3_extra_manifest_data_entry_refused_before_write(
+    tmp_path: Path,
+) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    seeded = await _seed(source, tenant, 1)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    extra_rel = "documents/zzz.jsonl.gz"
+    (archive / extra_rel).write_bytes((archive / "documents" / "orders.jsonl.gz").read_bytes())
+
+    def add_extra(manifest: dict[str, Any]) -> None:
+        extra = dict(manifest["files"][0])
+        extra["path"] = extra_rel
+        manifest["files"].append(extra)
+
+    await _edit_and_resign(archive, add_extra, signers, keyset)
+
+    target = _fresh()
+    with pytest.raises(CoreException) as refused:
+        await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
+    assert refused.value.code == "archive_rejected"
+    await _assert_empty(target, tenant, list(seeded))
