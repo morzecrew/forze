@@ -1146,3 +1146,39 @@ def test_passkeys_report_each_relying_party_s_algorithms() -> None:
         for r in _evidence(_module(webauthn_config=config))
         if r.component.startswith("authn.webauthn.")
     ]
+
+
+def test_passkey_records_carry_not_enforced_and_never_pass() -> None:
+    # A passkey registered under -7 still logs in after -7 leaves the configuration; the
+    # records report only new passkeys' configured algorithms, so they can never pass.
+    config = WebAuthnConfig(
+        rp_id="example.com",
+        rp_name="Example",
+        origins={"https://app.example.com"},
+        algorithms=(-8,),
+    )
+    passkeys = AuthnDepsModule(
+        kernel=_kernel(),
+        authn={"main": frozenset({"token", "webauthn"})},
+        eligibility=_gate,
+        webauthn_config=config,
+    )
+    stub: dict[str, Any] = dict.fromkeys(
+        ("authn_challenges", "authn_webauthn_credentials"), lambda ctx, spec: None
+    )
+    documents = Deps.routed({DocumentQueryDepKey: stub, DocumentCommandDepKey: stub})
+    records = [
+        r for r in _evidence(passkeys, documents) if r.component.startswith("authn.webauthn.")
+    ]
+
+    assert [r.limitations for r in records] == [frozenset({"not_enforced"})]
+    requirement = CryptoRequirement(
+        id="passkey_signature",
+        purpose=SIGNATURE,
+        permitted_suites=frozenset({SuiteId("cose/eddsa")}),
+    )
+    findings = _findings(tuple(records), requirement)
+    assert list(findings) == ["authn.webauthn.example.com"]
+    status, reason = findings["authn.webauthn.example.com"]
+    assert status == "unknown"
+    assert reason == "not_enforced"

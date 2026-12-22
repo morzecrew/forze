@@ -8,3 +8,13 @@ entries:
 - n: 1
   at: "2026-12-13T19:26:12Z"
   audit: "4 LOCKED rows: 4 hold, 0 not built, 0 superseded, 0 contradict"
+- n: 2
+  decision: 17
+  grade: ASSUMED
+  kind: resolved
+  at: "2026-12-22T16:05:18Z"
+  attempt: 1
+  claim: |-
+    D-1761 built: passkey crypto evidence records carry not_enforced (cap at unknown, never pass), a stored passkey on an algorithm removed from WebAuthnConfig.algorithms still logs in, not_enforced's docstring now covers an unenforced guard leaving a path unbounded, and authn docs name the cause; no new Limitation/FindingReason code.
+  evidence: tests/unit/test_forze_identity/authn/test_crypto_evidence.py:1151-1172
+  action: decided

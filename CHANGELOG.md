@@ -115,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Passkey crypto evidence never passes.** Each `authn.webauthn.<rp_id>` record carries `not_enforced`: it reads configuration only and covers new passkeys, while a stored passkey keeps its algorithm and still logs in after it is removed from `WebAuthnConfig.algorithms`, so a finding that would pass reads `unknown`. The `not_enforced` limitation now covers any unenforced guard that leaves a path unbounded.
+
 - **Under `reject_plaintext`, a searchable value shaped like ciphertext that fails to authenticate raises `core.crypto.deterministic_auth_failed`, as it does without strict mode, and is not counted as refused plaintext.** **Breaking** for code matching `core.crypto.plaintext_rejected` on such a value.
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.

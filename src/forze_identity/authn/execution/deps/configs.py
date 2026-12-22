@@ -533,6 +533,12 @@ def webauthn_crypto_evidence(config: WebAuthnConfig) -> tuple[CryptoEvidence, ..
     party and COSE algorithm accepted for new passkeys, ``authn.webauthn.<rp_id>``, with its
     ``cose/`` suite and the COSE id. The authenticator holds the key, so custody is not known.
 
+    Each record carries ``not_enforced``: configuration guards new passkeys only, while a
+    stored passkey keeps the algorithm it was registered with and still logs in after that
+    algorithm leaves :attr:`WebAuthnConfig.algorithms`, since login verifies the stored key
+    and its stored algorithm. A listing's ``alg`` names stored credentials beyond the
+    configured set.
+
     :param config: The passkey configuration.
     :returns: The records, relying party by relying party, in the configured order.
     """
@@ -544,6 +550,7 @@ def webauthn_crypto_evidence(config: WebAuthnConfig) -> tuple[CryptoEvidence, ..
             implementation="fido2",
             configured_suite=SuiteId(suite) if (suite := _COSE_SUITES.get(alg)) else None,
             parameters={"cose_alg": alg},
+            limitations=frozenset({"not_enforced"}),
         )
         for rp in config.relying_parties
         for alg in config.algorithms

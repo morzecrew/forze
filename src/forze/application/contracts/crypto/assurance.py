@@ -104,8 +104,10 @@ _CUSTODY_RANK: Final[Mapping[KeyCustody, int]] = MappingProxyType(
 Limitation = Literal["not_enforced", "not_verified", "unobservable"]
 """Why a record cannot back a pass. Closed: evidence carrying any other code is refused.
 
-- ``not_enforced``: what was observed holds for a probe or an exchange forze did not
-  constrain, not for the path's own traffic.
+- ``not_enforced``: a guard the path relies on is not enforced, leaving the path unbounded:
+  what was observed holds for a probe or an exchange forze did not constrain, not for the
+  path's own traffic, or the record covers only the configured set while stored credentials
+  may exceed it, as a passkey whose algorithm left configuration still logs in.
 - ``not_verified``: the component could not check what it reports.
 - ``unobservable``: the component cannot see the property on this path, such as another
   stack, a runtime without the API, or a proxy hop.

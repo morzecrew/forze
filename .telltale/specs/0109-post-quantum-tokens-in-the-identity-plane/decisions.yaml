@@ -71,7 +71,14 @@ decisions:
 - id: 17
   grade: ASSUMED
   text: |-
-    Evidence (P3): the authn module reports RFC 0100 `CryptoEvidence` per issuing signer, per verifier, per passkey algorithm set and per OIDC verifier. The issue and verify suites are checked against the policy at wiring (`core.crypto.policy_denied`). HS256 is classified as a symmetric MAC in one trust domain (RFC 0110), classical public-key suites as legacy, and external IdPs as legacy or `unknown`. The evidence records configuration, not what remote verifiers accept.
+    Evidence (P3): the authn module reports RFC 0100 `CryptoEvidence` per issuing signer, per verifier, per passkey algorithm set and per OIDC verifier. The issue and verify suites are checked against the policy at wiring (`core.crypto.policy_denied`). HS256 is classified as a symmetric MAC in one trust domain (RFC 0110), classical public-key suites as legacy, and external IdPs as legacy or `unknown`. The evidence records configuration, not what remote verifiers accept. A passkey whose stored algorithm is no longer listed in `WebAuthnConfig.algorithms` still logs in (login verifies the stored key and its stored `alg`); the passkey records carry `not_enforced` under RFC 0100 row 37, capping a finding that would pass at `unknown`, never `pass` — the records cover new passkeys only and the listing's `alg` finds the rest. No new Limitation code and no RFC 0100 row 37 amendment.
+  history:
+  - at: "2026-12-22T16:05:03Z"
+    field: text
+    was: |-
+      Evidence (P3): the authn module reports RFC 0100 `CryptoEvidence` per issuing signer, per verifier, per passkey algorithm set and per OIDC verifier. The issue and verify suites are checked against the policy at wiring (`core.crypto.policy_denied`). HS256 is classified as a symmetric MAC in one trust domain (RFC 0110), classical public-key suites as legacy, and external IdPs as legacy or `unknown`. The evidence records configuration, not what remote verifiers accept.
+    why: |-
+      Owner settled choice D-1761 (p3#19) via dialogue 2026-12-22: a limitation on the passkey records (RFC 0100 row 37) capping a removed-algorithm passkey finding at unknown; not refuse-at-login, not keep-documented-only. Research 2026-12-22: existing not_enforced suffices by the OIDC precedent; docstring widened, no new Limitation code; built in the D-1761 change.
 - id: 18
   grade: ASSUMED
   text: |-

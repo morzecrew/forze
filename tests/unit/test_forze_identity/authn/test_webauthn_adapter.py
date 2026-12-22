@@ -397,6 +397,16 @@ class TestAssertion:
 
         assert await _refused_at(login(adapter, device)) == "signature"
 
+    async def test_a_passkey_whose_algorithm_was_removed_from_config_still_logs_in(self) -> None:
+        ctx = _context()
+        _, device, principal, _ = await _enrolled(ctx)
+        assert device.algorithm == -7
+        removed = webauthn_adapter(ctx, config=attrs.evolve(CONFIG, algorithms=(-8,)))
+
+        verified = await login(removed, device)
+
+        assert verified.subject == str(principal)
+
     async def test_an_unknown_credential_is_refused(self) -> None:
         adapter, _, _, _ = await _enrolled()
         stranger = authenticator()
