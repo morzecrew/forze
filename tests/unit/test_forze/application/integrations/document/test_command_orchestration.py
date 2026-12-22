@@ -708,7 +708,9 @@ async def test_a_set_based_upsert_takes_the_gateway_statement_and_reads_nothing_
     write_gw = _SetBasedWriteGateway()
     cache = FakeCache()
 
-    res = await CommandHarness(write_gw, cache).upsert_many(_PAIR, return_new=False, set_based=True)
+    res = await CommandHarness(write_gw, cache).upsert_many(
+        _PAIR, return_new=False, set_based=True
+    )
 
     assert res is None
     assert write_gw.calls == ["upsert_many_set_based"]
