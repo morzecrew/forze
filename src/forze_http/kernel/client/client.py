@@ -874,7 +874,8 @@ class HttpClient(HttpClientPort):
         every open leg is held to *guard* for later requests until it is admitted again."""
 
         # A close or another adoption since the caller began makes this adoption stale.
-        if generation != self.__generation:
+        # A closed client has no legs to adopt onto.
+        if generation != self.__generation or self.__client is None:
             return
 
         legs = list(self.__services)
@@ -1313,6 +1314,8 @@ class HttpClient(HttpClientPort):
                 self.__seen = WeakKeyDictionary()
                 # Opened again, it holds no guard but one a call then brings.
                 self.__guard = DEFAULT_TRANSPORT_GUARD
+                # An adoption that began during the close captured the opening bump.
+                self.__generation += 1
                 logger.trace("HTTP client closed")
 
             for outcome in closed:

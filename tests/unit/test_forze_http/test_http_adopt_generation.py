@@ -129,3 +129,50 @@ async def test_a_delayed_adopt_does_not_admit_services_on_a_closed_client() -> N
             await task
 
         await client.close()
+
+
+async def test_a_delayed_adopt_started_during_aclose_does_not_admit_on_the_closed_client() -> (
+    None
+):
+    client = HttpClient()
+    await client.initialize("http://first.example")
+    client.admit_service("http://svc.example", target="http_service:svc")
+    close_entered, close_release = asyncio.Event(), asyncio.Event()
+    client._require_client()._transport = _BlockingTransport(close_entered, close_release)
+    closing = asyncio.create_task(client.aclose())
+    adopt_entered, adopt_release = asyncio.Event(), asyncio.Event()
+    evidence = _RecordingEvidence()
+    guard = TransportGuard(evidence=evidence)
+    adopter: asyncio.Task[None] | None = None
+
+    try:
+        await close_entered.wait()
+
+        # Starts after aclose bumped its generation but before it clears the client.
+        adopter = asyncio.create_task(
+            client.initialize(
+                transport=_BlockingTransport(adopt_entered, adopt_release),
+                transport_guard=guard,
+            )
+        )
+        await adopt_entered.wait()
+        close_release.set()
+        await closing
+        adopt_release.set()
+        await adopter
+
+        assert client._HttpClient__client is None
+        assert evidence.admitted_targets == []
+        assert client._HttpClient__guard is DEFAULT_TRANSPORT_GUARD
+
+    finally:
+        close_release.set()
+        adopt_release.set()
+
+        if not closing.done():
+            await closing
+
+        if adopter is not None and not adopter.done():
+            await adopter
+
+        await client.aclose()
