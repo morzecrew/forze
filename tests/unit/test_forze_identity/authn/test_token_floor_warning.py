@@ -112,3 +112,30 @@ def test_minting_at_32_does_not_warn(warnings: MagicMock) -> None:
     ApiKeyService(pepper=b"a" * 32).generate_key()
 
     warnings.warning.assert_not_called()
+
+
+class _CustomConfig:
+    def __init__(self, length: int) -> None:
+        self.length = length
+        self.prefix = None
+
+
+@pytest.mark.parametrize("length", [8, 15, 0])
+def test_a_custom_config_under_the_floor_is_refused_when_minting(
+    length: int, warnings: MagicMock
+) -> None:
+    with pytest.raises(CoreException, match="must be at least 16"):
+        RefreshTokenService(pepper=b"p" * 32, config=_CustomConfig(length)).generate_token()
+
+    with pytest.raises(CoreException, match="must be at least 16"):
+        ApiKeyService(pepper=b"a" * 32, config=_CustomConfig(length)).generate_key()
+
+    warnings.warning.assert_not_called()
+
+
+def test_a_custom_config_at_16_still_mints_and_warns(warnings: MagicMock) -> None:
+    token = RefreshTokenService(pepper=b"p" * 32, config=_CustomConfig(16)).generate_token()
+    key = ApiKeyService(pepper=b"a" * 32, config=_CustomConfig(16)).generate_key()
+
+    assert token and key
+    assert warnings.warning.call_count == 2

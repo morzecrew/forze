@@ -34,7 +34,7 @@ _PEPPER_ID: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,15}")
 def _warn_short_token_length(config: str, length: int) -> None:
     """Warn that *length* is under the floor a later release raises ``MIN_TOKEN_BYTES`` to."""
 
-    if length >= _NEXT_MIN_TOKEN_BYTES:
+    if not MIN_TOKEN_BYTES <= length < _NEXT_MIN_TOKEN_BYTES:
         return
 
     logger.warning(
@@ -247,7 +247,7 @@ class HmacTokenService:
 
     def generate_token(self) -> str:
         length = self.config.length
-        _warn_short_token_length(f"{type(self.config).__name__}.length", length)
+        check_token_length(f"{type(self.config).__name__}.length", length)
         raw = secure_random_bytes(length)
 
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")

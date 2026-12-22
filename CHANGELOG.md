@@ -186,6 +186,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A token or API-key config under `MIN_TOKEN_BYTES` is refused when minting,** with `configuration`, even for a custom config that skips the shipped constructor checks; a length of 16 is still accepted and warns below 32.
+
+- **A production posture exemption no longer lets authn secrets be shared across purposes:** an exempted shared record is refused at runtime construction with `core.crypto.shared_secret_reused`, as uncovered records already are.
+
 - **An `HttpClient` guard adoption delayed behind closing an unused transport no longer retires a successor guard's evidence or admits services on a closed client.** A stale adoption is dropped when a close or later adoption has happened since it began.
 
 - **A strict direct leg whose driver cannot anchor its handshake to the guard's context is refused as unobservable,** even on a fresh pass, never validated against a retained retired-CA context (fail-closed anchoring). A tenant pool's own-CA leg still settles on its client's own admission.

@@ -16,6 +16,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidenceDepKey,
     CryptoPolicy,
     CryptoPolicyDepKey,
+    CryptoScope,
 )
 from forze.application.contracts.inventory import (
     FrozenSpecRegistry,
@@ -68,6 +69,7 @@ def _shared_record_judged(
     record: CryptoEvidence,
     policy: CryptoPolicy,
     assessment: CryptoAssessment,
+    exempted: frozenset[str],
 ) -> bool:
     """Whether an enforcing requirement asking ``shared_with: none`` judges and rejects *record*."""
 
@@ -78,6 +80,10 @@ def _shared_record_judged(
         and finding.status in ("fail", "unknown")
         and (requirement := requirements.get(finding.requirement)) is not None
         and requirement.purpose == record.purpose
+        and (
+            requirement.scope is None or record.scope in (requirement.scope, CryptoScope.DEPLOYMENT)
+        )
+        and f"crypto:{finding.requirement}:{record.component}" not in exempted
         and requirement.required_parameters.get("shared_with") == "none"
         for finding in assessment.findings
     )
@@ -109,13 +115,19 @@ def _refuse_shared_crypto_secrets(
         and posture.is_production
         else None
     )
+    exempted = (
+        frozenset(entry.target for entry in posture.exempt) if posture is not None else frozenset()
+    )
 
     shared = sorted(
         {
             (record.component, str(record.parameters["shared_with"]))
             for record in assessment.evidence
             if record.parameters.get("shared_with") not in (None, "none")
-            and not (delegate is not None and _shared_record_judged(record, delegate, assessment))
+            and not (
+                delegate is not None
+                and _shared_record_judged(record, delegate, assessment, exempted)
+            )
         }
     )
 

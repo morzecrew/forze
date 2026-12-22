@@ -9,13 +9,17 @@ from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
     COMPATIBLE,
+    CryptoEvidence,
     CryptoPolicy,
+    CryptoPolicyDepKey,
     CryptoPurpose,
     CryptoRequirement,
+    CryptoScope,
     KeyRef,
     StaticKeyDirectory,
 )
-from forze.application.execution import CryptoDepsModule, ProductionPosture, build_runtime
+from forze.application.contracts.deps import DepKey, Deps
+from forze.application.execution import CryptoDepsModule, Exempt, ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig, Pepper, PepperRing
 from forze_identity.authn.services import Hs256Signer
@@ -81,6 +85,14 @@ _DEV = ProductionPosture(
     environment="env",
     non_production=frozenset({"dev"}),
 )
+
+
+class _Reporter:
+    def __init__(self, *records: CryptoEvidence) -> None:
+        self.records = records
+
+    def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
+        return self.records
 
 
 # ....................... #
@@ -160,6 +172,77 @@ def test_a_requirement_covering_the_shared_records_still_owns_the_refusal() -> N
 
     assert caught.value.code == "production_posture_refused"
     assert "crypto:mac:authn.refresh_token: fail: parameter_mismatch" in caught.value.summary
+
+
+def test_exempting_a_shared_finding_does_not_disable_the_default_refusal() -> None:
+    policy = CryptoPolicy(
+        name="app/1",
+        requirements=(
+            CryptoRequirement(
+                id="separate",
+                purpose=CryptoPurpose.MAC,
+                component_prefix="authn.",
+                required_parameters={"shared_with": "none"},
+            ),
+        ),
+    )
+    posture = ProductionPosture(
+        settings=_Settings(env="production"),
+        environment="env",
+        exempt=(
+            Exempt(target="crypto:separate:authn.refresh_token", reason="test"),
+            Exempt(target="crypto:separate:authn.invite_token", reason="test"),
+        ),
+    )
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime((_module(invite_token_pepper=REFRESH), _crypto(policy)), posture=posture)
+
+    assert caught.value.code == "core.crypto.shared_secret_reused"
+    assert "authn.refresh_token" in caught.value.summary
+    assert "authn.invite_token" in caught.value.summary
+
+
+def test_a_requirement_scope_does_not_delegate_an_uncovered_scope_record() -> None:
+    policy = CryptoPolicy(
+        name="app/1",
+        requirements=(
+            CryptoRequirement(
+                id="mac",
+                purpose=CryptoPurpose.MAC,
+                scope=CryptoScope.EXTERNAL_API,
+                required_parameters={"shared_with": "none"},
+            ),
+        ),
+    )
+    reporter = _Reporter(
+        CryptoEvidence(
+            component="shared",
+            purpose=CryptoPurpose.MAC,
+            implementation="app",
+            scope=CryptoScope.EXTERNAL_API,
+            parameters={"shared_with": "other"},
+        ),
+        CryptoEvidence(
+            component="shared",
+            purpose=CryptoPurpose.MAC,
+            implementation="app",
+            scope=CryptoScope.TENANT_STORAGE,
+            parameters={"shared_with": "other"},
+        ),
+    )
+    deps = Deps.plain(
+        {
+            DepKey[object]("app.reporter"): reporter,
+            CryptoPolicyDepKey: policy,
+        }
+    )
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime(deps=deps, posture=_PRODUCTION)
+
+    assert caught.value.code == "core.crypto.shared_secret_reused"
+    assert "shared" in caught.value.summary
 
 
 @pytest.mark.parametrize("posture", [None, _DEV], ids=["no-posture", "non-production"])

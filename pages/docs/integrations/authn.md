@@ -1576,7 +1576,8 @@ length from 16 to 31, and warns when such a config is built or a token or key is
 it, naming the move and the cadence: one release warns, then a later release raises the floor
 and refuses lengths under 32 with `configuration`. Configure a length of at least 32 now; the
 defaults already are. Verification never checks a token's length, so tokens minted under the
-old floor keep verifying until they expire or are revoked.
+old floor keep verifying until they expire or are revoked. Minting enforces the 16-byte floor
+too: a custom config under 16 is refused with `configuration` at token or API-key mint.
 
 ## Password costs
 
@@ -1657,7 +1658,8 @@ runtime raises `configuration` (`core.crypto.shared_secret_reused`) naming the c
 a value. Give each purpose its own secret. An enforcing policy whose requirements judge
 `shared_with` (the strict presets), under a production posture that enforces its findings, owns
 that refusal for the records it covers and rejects, so its findings keep their shape; uncovered
-shared records are still refused here.
+shared records are still refused here. An `Exempt` for an exempted shared finding does not lift
+this refusal: that record falls back to `core.crypto.shared_secret_reused`.
 
 **Under a strict preset** (`PQ_STANDARD`, `PQ_HIGH` or `PQ_DIVERSE`), `bearer_secret` asks for
 `key_256` as above, `password_hash` for `memory_hard`, and `mac` for `key_256` and three
