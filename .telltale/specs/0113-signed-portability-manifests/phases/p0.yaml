@@ -20,3 +20,7 @@ entries:
   at: "2026-12-22T18:51:29Z"
   note: |-
     PR #1220 round 4 (CodeRabbit full review at 3244d0d91): fixed inline in a2529e6 all 13 code findings/refinements (A1 index key preflight; A2 legacy format-2 read-suite policy diagnosis: policy field is head-introduced, base 333d14421 had no policy input, so enforced in _prepare_cipher before unwrap preserving format-2 export bytes; A3 sealed index inventory check; A4 sanitized parse errors; A5 stale format-3 selector/inventory clearing on format-2 export; A6 export signature-set policy validation; A7 signed root 0700 + stale blob cleanup; A8 object-list bound before hashing; A9 blob SHA-256 name preflight; A10 shared read_rows gains optional max_line_bytes/path_label used only by v3 index, default format-2 path unchanged; A11 stored-object blob_count on all verify paths + doc note; A12 strict JSON rejects non-finite constants). 13 repro tests red at 3244d0d91 then green; A13 invariant re-verified at final head.
+- n: 5
+  at: "2026-12-22T19:04:34Z"
+  note: |-
+    PR #1220 round 5 at b4afdb3f3: fixed symlinked-parent cleanup data-loss risk (safe component lstat walk for signed cleanup and format-2 stale cleanup; refuse links, never follow) and enforced chmod 0700 on pre-existing signed destination in bef4509; 2 repro tests red at b4afdb3f3 then green.
