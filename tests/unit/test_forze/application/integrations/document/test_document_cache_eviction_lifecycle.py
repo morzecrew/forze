@@ -18,6 +18,7 @@ from uuid import UUID
 import pytest
 from pydantic import BaseModel
 
+from forze.application.contracts.document import KeyedUpdate
 from forze.application.execution.context.background import BackgroundOwners
 from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.document import _command as command_mod
@@ -104,10 +105,15 @@ class _SlowDeleteCache(_DictCache):
         self._delay = delay
         self.delete_started = asyncio.Event()
         self.delete_finished = asyncio.Event()
+        self.delete_cancelled = asyncio.Event()
 
     async def delete_many(self, keys: Sequence[str], *, hard: bool) -> None:
         self.delete_started.set()
-        await asyncio.sleep(self._delay)
+        try:
+            await asyncio.sleep(self._delay)
+        except asyncio.CancelledError:
+            self.delete_cancelled.set()
+            raise
         await super().delete_many(keys, hard=hard)
         self.delete_finished.set()
 
@@ -221,3 +227,142 @@ async def test_f2_shutdown_finishes_an_unfinished_committed_write_eviction(
     # The eviction finished, so no surviving reader can get the deleted document.
     assert backend.delete_finished.is_set()
     assert str(pk) not in backend.entries
+
+
+class _GatedDeleteCache(_DictCache):
+    """Cache whose hard delete waits for an explicit release, for race control."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.delete_started = asyncio.Event()
+        self.delete_release = asyncio.Event()
+        self.delete_finished = asyncio.Event()
+        self.delete_cancelled = asyncio.Event()
+
+    async def delete_many(self, keys: Sequence[str], *, hard: bool) -> None:
+        self.delete_started.set()
+        try:
+            await self.delete_release.wait()
+        except asyncio.CancelledError:
+            self.delete_cancelled.set()
+            raise
+        await super().delete_many(keys, hard=hard)
+        self.delete_finished.set()
+
+
+class _Payload:
+    """Bare DTO for command tests."""
+
+
+class _FailingUpdateGateway(FakeWriteGateway):
+    async def update(self, pk: Any, dto: Any, *, rev: int) -> tuple[Any, Any]:
+        raise RuntimeError("write failed")
+
+
+# ----------------------- #
+# Inline review fixes
+
+
+@pytest.mark.asyncio
+async def test_failed_write_eviction_is_not_awaited_at_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed write must not leave its invalidation tracked as a committed eviction."""
+
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.01, raising=False)
+    backend = _SlowDeleteCache(delay=0.2)
+    coord = _coord(backend)
+    harness = CommandHarness(_FailingUpdateGateway(), coord)
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        await harness.update(_PK, 1, _Payload(), return_new=False)
+
+    await backend.delete_started.wait()
+    assert not backend.delete_finished.is_set()
+
+    owners = BackgroundOwners()
+    owners.register(coord)
+    await owners.close(grace=1.0)
+
+    assert backend.delete_cancelled.is_set()
+    assert not backend.delete_finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_fill_queued_during_delete_is_superseded_after_the_await() -> None:
+    """A fill queued while hard-delete awaits the backend is still superseded."""
+
+    pk = _PK
+    old = _Doc(id=pk, rev=1)
+    backend = _GatedDeleteCache()
+    deferred: list[Callable[[], Awaitable[None]]] = []
+
+    async def after_commit(fn: Callable[[], Awaitable[None]]) -> None:
+        deferred.append(fn)
+
+    coord = _coord(backend, after_commit=after_commit)
+    fetch_started = asyncio.Event()
+    fetch_release = asyncio.Event()
+
+    async def fetch_store() -> _Doc:
+        fetch_started.set()
+        await fetch_release.wait()
+        return old
+
+    read_task = asyncio.create_task(
+        coord.get_read_through(
+            pk,
+            fetch_on_cache_fault=fetch_store,
+            fetch_on_miss_without_lock=fetch_store,
+        )
+    )
+    await fetch_started.wait()
+
+    clear_task = asyncio.create_task(coord.invalidate_keys_now(pk))
+    await backend.delete_started.wait()
+
+    fetch_release.set()
+    assert await read_task == old
+    assert len(deferred) == 1
+
+    backend.delete_release.set()
+    await clear_task
+
+    for fn in list(deferred):
+        await fn()
+
+    assert str(pk) not in backend.entries
+
+
+@pytest.mark.asyncio
+async def test_update_many_then_kill_keeps_the_undelleted_key_refresh() -> None:
+    """A bulk fill drops only the deleted key, keeping its sibling's refresh."""
+
+    backend = _DictCache()
+    deferred: list[Callable[[], Awaitable[None]]] = []
+
+    async def after_commit(fn: Callable[[], Awaitable[None]]) -> None:
+        deferred.append(fn)
+
+    coord = _coord(backend, after_commit=after_commit)
+    harness = CommandHarness(FakeWriteGateway(), coord)
+
+    async def _to_read_many(domains: Any, *, pks: Any = None) -> list[_Doc]:
+        return [_Doc(id=d.id, rev=d.rev) for d in domains]
+
+    harness._to_read_many = _to_read_many  # type: ignore[method-assign]
+
+    await harness.update_many(
+        [
+            KeyedUpdate(id=_PK, rev=1, dto=_Payload()),
+            KeyedUpdate(id=_OTHER, rev=1, dto=_Payload()),
+        ],
+        return_new=True,
+    )
+    await harness.kill(_PK)
+
+    for fn in list(deferred):
+        await fn()
+
+    assert str(_PK) not in backend.entries
+    assert str(_OTHER) in backend.entries

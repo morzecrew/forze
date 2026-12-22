@@ -293,7 +293,7 @@ class DocumentAdapter(
         await defer_cache_fill(
             self.document_cache,
             (getattr(res, "id", ""),),
-            lambda: self.document_cache.set_one(res),
+            lambda _kept: self.document_cache.set_one(res),
         )
 
         return res
@@ -320,7 +320,7 @@ class DocumentAdapter(
         await defer_cache_fill(
             self.document_cache,
             [getattr(x, "id", "") for x in res],
-            lambda: self.document_cache.set_many(res),
+            lambda kept: self.document_cache.set_many([res[i] for i in kept]),
         )
 
         return res

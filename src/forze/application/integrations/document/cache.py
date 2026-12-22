@@ -802,16 +802,24 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    def _mark_fills_superseded(self, keys: set[str]) -> None:
+        for ticket in list(self._queued_fills):
+            if ticket.key in keys:
+                ticket.superseded = True
+
+    # ....................... #
+
     async def defer_fill(
         self,
         keys: Sequence[UUID | str],
-        fill: Callable[[], Awaitable[None]],
+        fill: Callable[[list[int]], Awaitable[None]],
     ) -> None:
         """Queue *fill* after commit unless a hard delete supersedes its *keys* first.
 
         A cache miss can queue its fill before the enclosing transaction commits while a
         hard delete in that transaction evicts immediately. Marking the fill superseded
         lets the committed delete win instead of the payload landing back in the cache.
+        *fill* receives the indices of keys not superseded by a delete.
         """
 
         tickets = [_QueuedFill(str(key)) for key in keys]
@@ -820,7 +828,9 @@ class DocumentCache[R: BaseModel]:
             self._queued_fills.add(ticket)
 
         async def _guarded() -> None:
-            if any(ticket.superseded for ticket in tickets):
+            kept = [i for i, ticket in enumerate(tickets) if not ticket.superseded]
+
+            if not kept:
                 logger.debug(
                     "Skipping queued cache fill for %s '%s' document(s) superseded by delete",
                     len(tickets),
@@ -828,7 +838,7 @@ class DocumentCache[R: BaseModel]:
                 )
                 return
 
-            await fill()
+            await fill(kept)
 
         await self.after_commit_or_now(_guarded)
 
@@ -940,10 +950,7 @@ class DocumentCache[R: BaseModel]:
             return
 
         keys = {str(pk) for pk in pks}
-
-        for ticket in list(self._queued_fills):
-            if ticket.key in keys:
-                ticket.superseded = True
+        self._mark_fills_superseded(keys)
 
         for pk in pks:
             key = str(pk)
@@ -975,6 +982,10 @@ class DocumentCache[R: BaseModel]:
                 )
 
         finally:
+            # Re-mark after the backend await: a miss that started before this delete can
+            # finish and queue its fill while delete_many is in flight.
+            self._mark_fills_superseded(keys)
+
             for pk in pks:
                 key = str(pk)
                 remaining = self._pending_invalidations.get(key, 0) - 1
@@ -1090,7 +1101,7 @@ class DocumentCache[R: BaseModel]:
         async def _warm(res: R) -> None:
             await self.defer_fill(
                 (key,),
-                lambda: self.set_one(res, delta=timing["delta"]),
+                lambda _kept: self.set_one(res, delta=timing["delta"]),
             )
 
         return cast(R, await self._inflight.run(key, _load, on_result=_warm))
@@ -1195,7 +1206,7 @@ class DocumentCache[R: BaseModel]:
 
             await self.defer_fill(
                 [str(cast(_ReadModelWithIdAndRev, x).id) for x in miss_res],
-                lambda: self.set_many(miss_res, delta=delta),
+                lambda kept: self.set_many([miss_res[i] for i in kept], delta=delta),
             )
 
         hits_validated_cast = [cast(_ReadModelWithIdAndRev, x) for x in hits_validated]
@@ -1218,7 +1229,7 @@ class DocumentCache[R: BaseModel]:
 async def defer_cache_fill(
     cache: DocumentCache[Any],
     keys: Sequence[UUID | str],
-    fill: Callable[[], Awaitable[None]],
+    fill: Callable[[list[int]], Awaitable[None]],
 ) -> None:
     """Queue a cache fill for the document cache, or a cache stand-in without tickets."""
 
@@ -1228,4 +1239,4 @@ async def defer_cache_fill(
         await defer(keys, fill)
         return
 
-    await cache.after_commit_or_now(fill)
+    await cache.after_commit_or_now(lambda: fill(list(range(len(keys)))))

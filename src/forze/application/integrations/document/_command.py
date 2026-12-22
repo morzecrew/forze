@@ -72,17 +72,23 @@ async def _write_with_invalidation(
     """
 
     invalidate = asyncio.create_task(cache.invalidate_keys_now(*keys))
-    track_eviction = getattr(cache, "track_eviction", None)
-
-    if track_eviction is not None:
-        track_eviction(invalidate)
-    else:
-        cache.track_invalidation(invalidate)
+    write_succeeded = False
 
     try:
-        return await write
+        result = await write
+        write_succeeded = True
+        return result
 
     finally:
+        # Only a write that returned successfully was handed off as a committed-write
+        # eviction; a failed write's invalidation stays a generic task (cancelled at close).
+        track_eviction = getattr(cache, "track_eviction", None)
+
+        if write_succeeded and track_eviction is not None:
+            track_eviction(invalidate)
+        else:
+            cache.track_invalidation(invalidate)
+
         # Keep invalidation concurrent with the write, but bound the wait so a cancelled
         # or overrun deadline does not hold transaction locks; never cancel it, as a write
         # that still commits needs its keys cleared.
@@ -482,7 +488,7 @@ class DocumentCommandMixin(
         await defer_cache_fill(
             self.document_cache,
             (pk,),
-            lambda: self.document_cache.set_one(res),
+            lambda _kept: self.document_cache.set_one(res),
         )
 
         if return_diff:
@@ -597,7 +603,7 @@ class DocumentCommandMixin(
         await defer_cache_fill(
             self.document_cache,
             pks,
-            lambda: self.document_cache.set_many(res),
+            lambda kept: self.document_cache.set_many([res[i] for i in kept]),
         )
 
         if return_diff:
