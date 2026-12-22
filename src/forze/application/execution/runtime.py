@@ -11,6 +11,8 @@ import attrs
 
 from forze.application._logger import logger
 from forze.application.contracts.crypto import (
+    CryptoAssessment,
+    CryptoEvidence,
     CryptoEvidenceDepKey,
     CryptoPolicy,
     CryptoPolicyDepKey,
@@ -62,11 +64,34 @@ from .posture import ProductionPosture, WiringFinding
 # ----------------------- #
 
 
-def _refuse_shared_crypto_secrets(deps: FrozenDepsRegistry) -> None:
+def _shared_record_judged(
+    record: CryptoEvidence,
+    policy: CryptoPolicy,
+    assessment: CryptoAssessment,
+) -> bool:
+    """Whether an enforcing requirement asking ``shared_with: none`` judges and rejects *record*."""
+
+    requirements = {requirement.id: requirement for requirement in policy.requirements}
+
+    return any(
+        finding.component == record.component
+        and finding.status in ("fail", "unknown")
+        and (requirement := requirements.get(finding.requirement)) is not None
+        and requirement.purpose == record.purpose
+        and requirement.required_parameters.get("shared_with") == "none"
+        for finding in assessment.findings
+    )
+
+
+def _refuse_shared_crypto_secrets(
+    deps: FrozenDepsRegistry,
+    posture: ProductionPosture | None,
+) -> None:
     """Refuse evidence reporting a secret shared across purposes, unless a policy judges it.
 
-    A policy that asks for ``shared_with: none`` (the strict presets) owns that judgement, so
-    its findings keep their shape; otherwise a shared secret is a configuration error here.
+    A record is delegated only when an enforcing policy judges and rejects it for
+    ``shared_with: none`` and a production posture will enforce that finding. Every other
+    shared record is a configuration error here.
     """
 
     assessment = deps.crypto_assessment
@@ -74,23 +99,26 @@ def _refuse_shared_crypto_secrets(deps: FrozenDepsRegistry) -> None:
     if assessment is None:
         return
 
-    policy = deps.store.plain_deps.get(CryptoPolicyDepKey)
+    raw_policy = deps.store.plain_deps.get(CryptoPolicyDepKey)
 
-    if (
-        isinstance(policy, CryptoPolicy)
-        and policy.mode == "enforce"
-        and any(
-            requirement.required_parameters.get("shared_with") == "none"
-            for requirement in policy.requirements
-        )
-    ):
-        return
+    delegate = (
+        raw_policy
+        if isinstance(raw_policy, CryptoPolicy)
+        and raw_policy.mode == "enforce"
+        and posture is not None
+        and posture.is_production
+        else None
+    )
 
     shared = sorted(
         {
             (record.component, str(record.parameters["shared_with"]))
             for record in assessment.evidence
             if record.parameters.get("shared_with") not in (None, "none")
+            and not (
+                delegate is not None
+                and _shared_record_judged(record, delegate, assessment)
+            )
         }
     )
 
@@ -434,7 +462,7 @@ class ExecutionRuntime:
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "allow_unregistered")
 
-        _refuse_shared_crypto_secrets(self.deps)
+        _refuse_shared_crypto_secrets(self.deps, self.posture)
 
         findings = (*self.deps.posture_findings, *self.__unmet)
 

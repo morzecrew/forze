@@ -12,3 +12,7 @@ entries:
   at: "2026-12-22T16:12:21Z"
   note: |-
     Row 1 settled defaults built (base 333d14421): MIN_TOKEN_BYTES stays 16 this release and check_token_length plus token/key minting log authn.token_length.min_token_bytes_raising for lengths 16..31, naming the warn-then-raise 16->32 move; secrets shared across purposes are refused when the runtime is built via core.crypto.shared_secret_reused, reusing the authn_crypto_evidence shared_with detection, while a policy that judges shared_with (strict presets) keeps its findings shape.
+- n: 3
+  at: "2026-12-22T17:34:26Z"
+  note: |-
+    Greptile PR #1219 fix: _refuse_shared_crypto_secrets now delegates only shared records that an enforcing shared_with=none requirement actually matches and rejects AND that a production posture will enforce; narrow component_prefix/purpose requirements no longer disable default refusal for uncovered shared records, and an enforcing policy without a production posture no longer silently delegates (default configuration refusal applies). Repro tests added (narrow prefix uncovered record; no-posture and non-production delegation hole).

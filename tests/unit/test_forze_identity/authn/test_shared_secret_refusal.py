@@ -5,9 +5,17 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
-from forze.application.contracts.crypto import COMPATIBLE, KeyRef, StaticKeyDirectory
-from forze.application.execution import CryptoDepsModule, build_runtime
+from forze.application.contracts.crypto import (
+    COMPATIBLE,
+    CryptoPolicy,
+    CryptoPurpose,
+    CryptoRequirement,
+    KeyRef,
+    StaticKeyDirectory,
+)
+from forze.application.execution import CryptoDepsModule, ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig, Pepper, PepperRing
 from forze_identity.authn.services import Hs256Signer
@@ -55,6 +63,26 @@ def _refused(*modules: Any) -> CoreException:
     return caught.value
 
 
+class _Settings(BaseModel):
+    env: str | None = None
+
+
+def _crypto(policy: CryptoPolicy) -> CryptoDepsModule:
+    return CryptoDepsModule(
+        kms=LocalKeyManagement(keys={"k1": b"m" * 32}),
+        directory=StaticKeyDirectory(KeyRef(key_id="k1")),
+        required_crypto=policy,
+    )
+
+
+_PRODUCTION = ProductionPosture(settings=_Settings(env="production"), environment="env")
+_DEV = ProductionPosture(
+    settings=_Settings(env="dev"),
+    environment="env",
+    non_production=frozenset({"dev"}),
+)
+
+
 # ....................... #
 
 
@@ -88,11 +116,7 @@ def test_an_hs256_verifier_sharing_a_pepper_is_refused_by_default() -> None:
 @pytest.mark.parametrize("policy", [None, COMPATIBLE], ids=["no_policy", "compatible"])
 def test_a_non_strict_deployment_is_refused_too(policy: Any) -> None:
     crypto = (
-        CryptoDepsModule(
-            kms=LocalKeyManagement(keys={"k1": b"m" * 32}),
-            directory=StaticKeyDirectory(KeyRef(key_id="k1")),
-            required_crypto=policy,
-        )
+        _crypto(policy)
         if policy is not None
         else None
     )
@@ -101,6 +125,69 @@ def test_a_non_strict_deployment_is_refused_too(policy: Any) -> None:
     refused = _refused(*modules)
 
     assert refused.code == "core.crypto.shared_secret_reused"
+
+
+def test_a_narrow_requirement_does_not_leave_uncovered_shared_records_unrefused() -> None:
+    policy = CryptoPolicy(
+        name="app/1",
+        requirements=(
+            CryptoRequirement(
+                id="api-key-mac",
+                purpose=CryptoPurpose.MAC,
+                component_prefix="authn.api_key",
+                required_parameters={"shared_with": "none"},
+            ),
+        ),
+    )
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime((_module(invite_token_pepper=REFRESH), _crypto(policy)), posture=_PRODUCTION)
+
+    assert caught.value.code == "core.crypto.shared_secret_reused"
+    assert "authn.refresh_token" in caught.value.summary
+    assert "authn.invite_token" in caught.value.summary
+
+
+def test_a_requirement_covering_the_shared_records_still_owns_the_refusal() -> None:
+    policy = CryptoPolicy(
+        name="app/1",
+        requirements=(
+            CryptoRequirement(
+                id="mac",
+                purpose=CryptoPurpose.MAC,
+                component_prefix="authn.",
+                required_parameters={"shared_with": "none"},
+            ),
+        ),
+    )
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime((_module(invite_token_pepper=REFRESH), _crypto(policy)), posture=_PRODUCTION)
+
+    assert caught.value.code == "production_posture_refused"
+    assert "crypto:mac:authn.refresh_token: fail: parameter_mismatch" in caught.value.summary
+
+
+@pytest.mark.parametrize("posture", [None, _DEV], ids=["no-posture", "non-production"])
+def test_an_enforcing_policy_without_an_enforcing_posture_still_refuses_shared_secrets(
+    posture: ProductionPosture | None,
+) -> None:
+    policy = CryptoPolicy(
+        name="app/1",
+        requirements=(
+            CryptoRequirement(
+                id="mac",
+                purpose=CryptoPurpose.MAC,
+                required_parameters={"shared_with": "none"},
+            ),
+        ),
+    )
+
+    with pytest.raises(CoreException) as caught:
+        build_runtime((_module(invite_token_pepper=REFRESH), _crypto(policy)), posture=posture)
+
+    assert caught.value.code == "core.crypto.shared_secret_reused"
+    assert "authn.refresh_token" in caught.value.summary
 
 
 def test_sharing_within_one_purpose_or_with_the_handle_key_is_allowed() -> None:

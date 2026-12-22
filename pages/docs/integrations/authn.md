@@ -1655,7 +1655,9 @@ compared with each other, nor are the access token's own signers, and neither is
 **A secret shared across purposes is refused by default**, strict presets or not: building the
 runtime raises `configuration` (`core.crypto.shared_secret_reused`) naming the components, never
 a value. Give each purpose its own secret. An enforcing policy whose requirements judge
-`shared_with` (the strict presets) owns that refusal instead, so its findings keep their shape.
+`shared_with` (the strict presets), under a production posture that enforces its findings, owns
+that refusal for the records it covers and rejects, so its findings keep their shape; uncovered
+shared records are still refused here.
 
 **Under a strict preset** (`PQ_STANDARD`, `PQ_HIGH` or `PQ_DIVERSE`), `bearer_secret` asks for
 `key_256` as above, `password_hash` for `memory_hard`, and `mac` for `key_256` and three
