@@ -1620,7 +1620,7 @@ its built `Deps`, as `local_identity_deps` returns.
 | the same, and `authn.recovery_codes` | `mac` | `hmac-sha256`; whether the active pepper is named; how many previous peppers the ring keeps; `shared_with`, the other components holding one of its secrets, or `none` |
 | `authn.access_token.issue`, and `authn.access_token.verify` per signer in `access_token_verifiers` | `mac` | for an HMAC signer, its algorithm and whether it has a `kid`; for an `Hs256Signer`, `shared_with` too |
 | the same | `signature` | for an asymmetric signer, its `jws/` suite when catalogued, its algorithm and whether it has a `kid`; custody `software` for a `LocalAsymmetricSigner` or an `MlDsaSigner` |
-| `authn.webauthn.<rp_id>`, per relying party and per entry in `WebAuthnConfig.algorithms`, when a route verifies passkeys | `signature` | its `cose/` suite when catalogued and the COSE id; the authenticator holds the key, so custody is not reported |
+| `authn.webauthn.<rp_id>`, per relying party and per entry in `WebAuthnConfig.algorithms`, when a route verifies passkeys | `signature` | its `cose/` suite when catalogued, the COSE id and `not_enforced`, since the record covers new passkeys while stored ones keep their algorithm; the authenticator holds the key, so custody is not reported |
 | `authn.password` | `password_hash` | `argon2id`, its three costs, and `memory_hard` |
 
 **A token under 32 random bytes never passes** a requirement that asks for `key_256`:
@@ -1667,11 +1667,13 @@ access-token signer has a `kid`. A record that reports otherwise fails with
 `crypto:mac:authn.refresh_token` for an unnamed refresh pepper. See
 [the strict presets](../running-in-prod/production-posture.md#crypto-assurance).
 
-**Signatures are judged by suite.** An `MlDsaSigner`, and a passkey on an ML-DSA algorithm,
-pass `PQ_STANDARD`'s `signature` requirement, which asks for `pq_signature`. `PQ_HIGH` also asks
-for `remote` custody and `verified` evidence, which neither reports. RS256, ES256 and EdDSA fail
-the requirement with `property_missing`, and a `legacy_suites` entry does not change that. To
-accept a classical suite for a while, name the suites in the requirement instead:
+**Signatures are judged by suite.** An `MlDsaSigner` passes `PQ_STANDARD`'s `signature`
+requirement, which asks for `pq_signature`. `PQ_HIGH` also asks for `remote` custody and
+`verified` evidence, which an `MlDsaSigner` does not report. A passkey on an ML-DSA algorithm
+has the suite, but its record carries `not_enforced` and so reads `unknown`, never `pass`;
+classical RS256, ES256 and EdDSA passkey records fail with `property_missing`, and a
+`legacy_suites` entry does not change that. To accept a classical suite for a while, name the
+suites in the requirement instead:
 
 ```python
 from datetime import UTC, datetime
@@ -1691,11 +1693,13 @@ signature = CryptoRequirement(
 Under it an ES256 signer passes with `legacy_until` until the date, then fails with
 `legacy_expired`.
 
-**The passkey records cover the algorithms a new passkey may use.** A passkey keeps the one it
-was registered with, so a passkey on an algorithm since removed from `WebAuthnConfig.algorithms`
-still logs in, and no record reports it. A passing `signature` finding speaks for every passkey
-only once none is left on a removed algorithm; the listing reports each passkey's `alg`
-([passkeys](#passkeys)).
+**Passkey records carry `not_enforced`, so they never pass.** They read configuration only and
+cover the algorithms a new passkey may use. A stored passkey keeps the algorithm it was
+registered with and still logs in after that algorithm is removed from
+`WebAuthnConfig.algorithms`: login verifies the stored key and its stored `alg`, which the
+listing reports ([passkeys](#passkeys)), and no record reports the removed algorithm. A
+requirement that would otherwise pass reads `unknown`, never `pass`; one that fails a record
+still fails it.
 
 **A crypto policy's `suites` must permit the access token's.** With a policy registered, the
 registry refuses to freeze with `configuration` (`core.crypto.policy_denied`) when its `suites`

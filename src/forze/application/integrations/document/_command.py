@@ -24,7 +24,7 @@ from ..._logger import logger
 from ._base import DocumentAdapterMixinBase, DocumentQueryDelegateMixin, as_uuid_pk, as_uuid_pks
 from ._limits import check_page_limit
 from ._types import C, D, R, U
-from .cache import DocumentCache
+from .cache import DocumentCache, defer_cache_fill
 
 # ----------------------- #
 
@@ -72,12 +72,30 @@ async def _write_with_invalidation(
     """
 
     invalidate = asyncio.create_task(cache.invalidate_keys_now(*keys))
-    cache.track_invalidation(invalidate)
+    track_eviction = getattr(cache, "track_eviction", None)
+
+    if track_eviction is not None:
+        track_eviction(invalidate)
+    else:
+        cache.track_invalidation(invalidate)
+
+    write_succeeded = False
 
     try:
-        return await write
+        result = await write
+        write_succeeded = True
+        return result
 
     finally:
+        # Track from the start so shutdown cannot miss an eviction whose write is still
+        # in flight; a failed write is demoted back to a generic invalidation (cancelled
+        # at close) before this command returns.
+        if not write_succeeded:
+            demote_eviction = getattr(cache, "demote_eviction", None)
+
+            if demote_eviction is not None:
+                demote_eviction(invalidate)
+
         # Keep invalidation concurrent with the write, but bound the wait so a cancelled
         # or overrun deadline does not hold transaction locks; never cancel it, as a write
         # that still commits needs its keys cleared.
@@ -474,7 +492,11 @@ class DocumentCommandMixin(
             return None
 
         res = await self._to_read(domain, pk=pk)
-        await self.document_cache.after_commit_or_now(lambda: self.document_cache.set_one(res))
+        await defer_cache_fill(
+            self.document_cache,
+            (pk,),
+            lambda _kept: self.document_cache.set_one(res),
+        )
 
         if return_diff:
             return res, diff
@@ -585,7 +607,11 @@ class DocumentCommandMixin(
             return None
 
         res = await self._to_read_many(domains, pks=pks)
-        await self.document_cache.after_commit_or_now(lambda: self.document_cache.set_many(res))
+        await defer_cache_fill(
+            self.document_cache,
+            pks,
+            lambda kept: self.document_cache.set_many([res[i] for i in kept]),
+        )
 
         if return_diff:
             return list(zip(res, diffs, strict=True))

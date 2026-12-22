@@ -117,6 +117,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Secrets shared across purposes are refused when the runtime is built,** raising `configuration` (`core.crypto.shared_secret_reused`) naming the components and no value; enforcing strict presets keep their own findings. **Breaking** for a deployment sharing one secret across authn fields: give each purpose its own.
 
+- **Passkey crypto evidence never passes.** Each `authn.webauthn.<rp_id>` record carries `not_enforced`: it reads configuration only and covers new passkeys, while a stored passkey keeps its algorithm and still logs in after it is removed from `WebAuthnConfig.algorithms`, so a finding that would pass reads `unknown`. The `not_enforced` limitation now covers any unenforced guard that leaves a path unbounded.
+
 - **Under `reject_plaintext`, a searchable value shaped like ciphertext that fails to authenticate raises `core.crypto.deterministic_auth_failed`, as it does without strict mode, and is not counted as refused plaintext.** **Breaking** for code matching `core.crypto.plaintext_rejected` on such a value.
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
@@ -191,6 +193,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A nested savepoint update of the security floor record goes through its command port,** so command-port interceptors and tracing observe it and the write runs in the caller's task. Cache invalidation still runs concurrently, awaited for at most a second, and is never cancelled; its failure, cancellation or timeout is logged at error level without hiding the write's result, and overrunning invalidations are drained before cache shutdown. Reads bypass the cache while an invalidation for that key is in flight, so a timed-out delete no longer serves a stale document. CAS, audit and read-only guard behavior are unchanged.
 
 - **Document `update_many`, `touch`, `touch_many`, `kill` and `kill_many` writes run in the caller's task while cache invalidation runs concurrently,** so a savepoint the caller owns accepts them and command-port interceptors observe them; reads bypass the cache while that invalidation is in flight and shutdown drains it.
+
+- **A document hard delete now beats a cache fill queued before it, and shutdown finishes an unfinished delete eviction instead of cancelling it.** A miss queued before `kill`/`kill_many` cannot publish the deleted document after commit, and a timed-out eviction completes during runtime shutdown.
 
 - **A Kafka consumer re-admitted under a later guard falls back across its bootstrap servers.** When the server the client opened on no longer passes a strict key-exchange check, consumer admission retries every configured server in the order listed under that guard, preserving the TLS floor and CA; a fallback refusal names each server's shortfall by position, never its host.
 
