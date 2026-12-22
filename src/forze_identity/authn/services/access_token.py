@@ -585,6 +585,9 @@ class AccessTokenService:
 
         ttl = self.config.verify_cache_ttl.total_seconds()
         began = monotonic()
+        if floor is not None:
+            floor.drop_expired()
+
         revision = floor.revision if floor is not None else 0
         digest = hashlib.sha256(token.encode()).digest() if ttl else b""
         hit = self._recall(digest, now=began) if ttl else None

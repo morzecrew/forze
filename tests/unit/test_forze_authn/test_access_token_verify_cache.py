@@ -25,6 +25,7 @@ from forze.application.contracts.authn import (
 from forze.application.contracts.crypto import (
     CryptoPolicy,
     CryptoPolicyDepKey,
+    RecoveryGrant,
     SecurityFloorDepKey,
     SecurityFloorState,
     SuiteId,
@@ -727,6 +728,44 @@ async def test_a_verify_suite_withdrawn_at_unchanged_epoch_refuses_and_is_not_ca
     # Both refusals read the token again: neither the stale claims nor a failure was cached.
     assert len(decodes) == 1
     assert len(parses) == 3
+
+
+async def test_an_expired_grant_stops_admitting_and_invalidates_the_cache(
+    clock: _Clock,
+    decodes: list[str],
+) -> None:
+    secret = secrets.token_bytes(32)
+    policy = _hs256_policy(epoch=1)
+    floor = SecurityFloorState(declared=0, policy_epoch=1)
+    grant = RecoveryGrant(
+        readmit={"verify": ["jws/hs256"]},
+        granted_at=clock.wall,
+        expires_at=clock.wall + timedelta(seconds=10),
+        granted_by=uuid4(),
+        reason="restore",
+    )
+    floor.apply(
+        floor_record(1, withdrawn={"verify": ["jws/hs256"]}, grants=(grant,)),
+        now=clock.wall,
+    )
+    svc, verifier, session_qry = _wired_verifier(secret, floor, policy)
+    pid, sid = uuid4(), uuid4()
+    session_qry.find = AsyncMock(
+        return_value=MagicMock(principal_id=pid, tenant_id=None, revoked_at=None, rotated_at=None)
+    )
+    token = await svc.issue_token(principal_id=pid, session_id=sid)
+
+    await verifier.verify_token(AccessTokenCredentials(token=token))
+    assert len(decodes) == 1
+
+    clock.advance(10)
+    with pytest.raises(CoreException) as caught:
+        await verifier.verify_token(AccessTokenCredentials(token=token))
+
+    assert caught.value.code == "invalid_access_token"
+    assert len(decodes) == 1, (
+        "the expired grant invalidated the cached verification before decoding"
+    )
 
 
 async def test_the_cache_inputs_are_the_row_7_tuple(clock: _Clock) -> None:
