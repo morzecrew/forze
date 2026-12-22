@@ -9474,7 +9474,7 @@ its built <code>Deps</code>, as <code>local_identity_deps</code> returns.</p>
 <tr>
 <td><code>authn.webauthn.&lt;rp_id&gt;</code>, per relying party and per entry in <code>WebAuthnConfig.algorithms</code>, when a route verifies passkeys</td>
 <td><code>signature</code></td>
-<td>its <code>cose/</code> suite when catalogued and the COSE id; the authenticator holds the key, so custody is not reported</td>
+<td>its <code>cose/</code> suite when catalogued, the COSE id and <code>not_enforced</code>, since the record covers new passkeys while stored ones keep their algorithm; the authenticator holds the key, so custody is not reported</td>
 </tr>
 <tr>
 <td><code>authn.password</code></td>
@@ -9514,11 +9514,13 @@ access-token signer has a <code>kid</code>. A record that reports otherwise fail
 <code>parameter_mismatch</code>, and enforcing refuses it as <code>crypto:mac:&lt;component&gt;</code>, such as
 <code>crypto:mac:authn.refresh_token</code> for an unnamed refresh pepper. See
 <a href="../../running-in-prod/production-posture/#crypto-assurance">the strict presets</a>.</p>
-<p><strong>Signatures are judged by suite.</strong> An <code>MlDsaSigner</code>, and a passkey on an ML-DSA algorithm,
-pass <code>PQ_STANDARD</code>'s <code>signature</code> requirement, which asks for <code>pq_signature</code>. <code>PQ_HIGH</code> also asks
-for <code>remote</code> custody and <code>verified</code> evidence, which neither reports. RS256, ES256 and EdDSA fail
-the requirement with <code>property_missing</code>, and a <code>legacy_suites</code> entry does not change that. To
-accept a classical suite for a while, name the suites in the requirement instead:</p>
+<p><strong>Signatures are judged by suite.</strong> An <code>MlDsaSigner</code> passes <code>PQ_STANDARD</code>'s <code>signature</code>
+requirement, which asks for <code>pq_signature</code>. <code>PQ_HIGH</code> also asks for <code>remote</code> custody and
+<code>verified</code> evidence, which an <code>MlDsaSigner</code> does not report. A passkey on an ML-DSA algorithm
+has the suite, but its record carries <code>not_enforced</code> and so reads <code>unknown</code>, never <code>pass</code>;
+classical RS256, ES256 and EdDSA passkey records fail with <code>property_missing</code>, and a
+<code>legacy_suites</code> entry does not change that. To accept a classical suite for a while, name the
+suites in the requirement instead:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">UTC</span><span class="p">,</span> <span class="n">datetime</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoPurpose</span><span class="p">,</span> <span class="n">CryptoRequirement</span><span class="p">,</span> <span class="n">SuiteId</span>
@@ -9534,11 +9536,13 @@ accept a classical suite for a while, name the suites in the requirement instead
 </code></pre></div>
 <p>Under it an ES256 signer passes with <code>legacy_until</code> until the date, then fails with
 <code>legacy_expired</code>.</p>
-<p><strong>The passkey records cover the algorithms a new passkey may use.</strong> A passkey keeps the one it
-was registered with, so a passkey on an algorithm since removed from <code>WebAuthnConfig.algorithms</code>
-still logs in, and no record reports it. A passing <code>signature</code> finding speaks for every passkey
-only once none is left on a removed algorithm; the listing reports each passkey's <code>alg</code>
-(<a href="#passkeys">passkeys</a>).</p>
+<p><strong>Passkey records carry <code>not_enforced</code>, so they never pass.</strong> They read configuration only and
+cover the algorithms a new passkey may use. A stored passkey keeps the algorithm it was
+registered with and still logs in after that algorithm is removed from
+<code>WebAuthnConfig.algorithms</code>: login verifies the stored key and its stored <code>alg</code>, which the
+listing reports (<a href="#passkeys">passkeys</a>), and no record reports the removed algorithm. A
+requirement that would otherwise pass reads <code>unknown</code>, never <code>pass</code>; one that fails a record
+still fails it.</p>
 <p><strong>A crypto policy's <code>suites</code> must permit the access token's.</strong> With a policy registered, the
 registry refuses to freeze with <code>configuration</code> (<code>core.crypto.policy_denied</code>) when its <code>suites</code>
 do not permit the issuing signer's suite for <code>issue</code> and <code>verify</code>, or a verifier's for <code>verify</code>.

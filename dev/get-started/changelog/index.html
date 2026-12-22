@@ -12309,6 +12309,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Passkey crypto evidence never passes.</strong> Each <code>authn.webauthn.&lt;rp_id&gt;</code> record carries <code>not_enforced</code>: it reads configuration only and covers new passkeys, while a stored passkey keeps its algorithm and still logs in after it is removed from <code>WebAuthnConfig.algorithms</code>, so a finding that would pass reads <code>unknown</code>. The <code>not_enforced</code> limitation now covers any unenforced guard that leaves a path unbounded.</p>
+</li>
+<li>
 <p><strong>Under <code>reject_plaintext</code>, a searchable value shaped like ciphertext that fails to authenticate raises <code>core.crypto.deterministic_auth_failed</code>, as it does without strict mode, and is not counted as refused plaintext.</strong> <strong>Breaking</strong> for code matching <code>core.crypto.plaintext_rejected</code> on such a value.</p>
 </li>
 <li>
@@ -12407,6 +12410,63 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>An <code>HttpClient</code> guard adoption delayed behind closing an unused transport no longer retires a successor guard's evidence or admits services on a closed client.</strong> A stale adoption is dropped when a close or later adoption has happened since it began.</p>
+</li>
+<li>
+<p><strong>A strict direct leg whose driver cannot anchor its handshake to the guard's context is refused as unobservable,</strong> even on a fresh pass, never validated against a retained retired-CA context (fail-closed anchoring). A tenant pool's own-CA leg still settles on its client's own admission.</p>
+</li>
+<li>
+<p><strong>A nested savepoint update of the security floor record goes through its command port,</strong> so command-port interceptors and tracing observe it and the write runs in the caller's task. Cache invalidation still runs concurrently, awaited for at most a second, and is never cancelled; its failure, cancellation or timeout is logged at error level without hiding the write's result, and overrunning invalidations are drained before cache shutdown. Reads bypass the cache while an invalidation for that key is in flight, so a timed-out delete no longer serves a stale document. CAS, audit and read-only guard behavior are unchanged.</p>
+</li>
+<li>
+<p><strong>Document <code>update_many</code>, <code>touch</code>, <code>touch_many</code>, <code>kill</code> and <code>kill_many</code> writes run in the caller's task while cache invalidation runs concurrently,</strong> so a savepoint the caller owns accepts them and command-port interceptors observe them; reads bypass the cache while that invalidation is in flight and shutdown drains it.</p>
+</li>
+<li>
+<p><strong>A document hard delete now beats a cache fill queued before it, and shutdown finishes an unfinished delete eviction instead of cancelling it.</strong> A miss queued before <code>kill</code>/<code>kill_many</code> cannot publish the deleted document after commit, and a timed-out eviction completes during runtime shutdown.</p>
+</li>
+<li>
+<p><strong>A Kafka consumer re-admitted under a later guard falls back across its bootstrap servers.</strong> When the server the client opened on no longer passes a strict key-exchange check, consumer admission retries every configured server in the order listed under that guard, preserving the TLS floor and CA; a fallback refusal names each server's shortfall by position, never its host.</p>
+</li>
+<li>
+<p><strong>An <code>HttpClient</code> refuses a late service lane when an environment proxy endpoint changed since it opened,</strong> not only when the proxy schemes changed. The refusal is <code>configuration</code> before admitting the service, and the client's repr omits proxy credentials.</p>
+</li>
+<li>
+<p><strong>A transport target's origin cap returns capacity after its sources retire below <code>MAX_ORIGINS</code>.</strong> The overflow latch clears once room is available, while records still report <code>not_verified</code> while the cap is exceeded.</p>
+</li>
+<li>
+<p><strong>HTTP admission judges a service's origin the same way refusal does,</strong> so trailing-dot, percent-encoded, IDN, alternate-IPv6, zone-id and legacy-IPv4 URL aliases now match the declared service instead of falling through. An explicit port <code>0</code> matches only a service declaring <code>0</code>, not a default-port one.</p>
+</li>
+<li>
+<p><strong>A Redis close cancelled mid-teardown clears the open client and pool before the guard forgets its leg,</strong> so the next <code>initialize()</code> re-admits it instead of skipping as already open.</p>
+</li>
+<li>
+<p><strong>A cancelled or failing Redis close still runs every teardown step.</strong> The invalidation hub, client and pool each close shielded from one another, so a cancellation or failure in an earlier step no longer skips the rest and leaves live connections behind.</p>
+</li>
+<li>
+<p><strong>A cancelled or failing DuckDB close still closes the connection after the executor drains.</strong> Shutdown and connection close run in one shielded, ordered teardown task, so a cancellation or failure at shutdown no longer skips the connection close and closing cannot overtake an unfinished shutdown.</p>
+</li>
+<li>
+<p><strong>A nested transport-evidence transaction that rolls back restores the enclosing transaction's record,</strong> so an outer commit no longer invalidates a target whose source the rollback brought back.</p>
+</li>
+<li>
+<p><strong>Each direct transport client owns the key-exchange evidence it admitted.</strong> Closing or failing to construct one releases its admitted legs, a refused guard change keeps the old evidence and ledger record, and a close cancelled before teardown no longer erases a still-opening client's evidence.</p>
+</li>
+<li>
+<p><strong>A failed admission or interrupted close keeps transport ownership consistent.</strong> A refused initial leg leaves no owner evidence, a guard change keeps admitted HTTP destination origins, and a cancelled Kafka or RabbitMQ teardown either retains evidence while resources live or forces the next initialize to re-admit.</p>
+</li>
+<li>
+<p><strong>A transport leg's report-mode evidence is recorded as soon as it is admitted,</strong> before its background probe finishes.</p>
+</li>
+<li>
+<p><strong>An <code>HttpClient</code> keeps evidence of the connections it observed after closing,</strong> until the evidence TTL expires, while releasing its admitted legs.</p>
+</li>
+<li>
+<p><strong>A Vault client whose token-renewal setup fails retries setup on its next <code>initialize()</code>,</strong> instead of keeping a usable client with no transport evidence.</p>
+</li>
+<li>
+<p><strong>A closed Inngest client re-admits its legs on the next <code>send()</code>,</strong> instead of sending under an admission close already released.</p>
+</li>
+<li>
 <p><strong>A container sandbox run whose deadline had already passed closes its daemon client.</strong> It returns <code>killed_cancel</code> as before, without leaving the client open.</p>
 </li>
 <li>
@@ -12487,6 +12547,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>An access token no longer verifies from the cache after a security-floor raise or a withdrawal of its verification suite.</strong> The verify cache now keys on the floor revision, and a miss refuses a suite withdrawn from <code>verify</code> as <code>invalid_access_token</code> without caching the refusal.</p>
+</li>
 <li>
 <p><strong>Security floor raise and grant require a transaction that can isolate their <code>ALLOWED</code> audit row.</strong> Incompatible wiring raises <code>configuration</code> (<code>core.tx.not_enlisted</code>); nested writes without savepoints raise <code>precondition</code> (<code>tx_nested_rollback_unsupported</code>) before either write.</p>
 </li>
