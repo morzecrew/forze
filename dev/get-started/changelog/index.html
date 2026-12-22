@@ -12309,6 +12309,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Secrets shared across purposes are refused when the runtime is built,</strong> raising <code>configuration</code> (<code>core.crypto.shared_secret_reused</code>) naming the components and no value; enforcing strict presets keep their own findings. <strong>Breaking</strong> for a deployment sharing one secret across authn fields: give each purpose its own.</p>
+</li>
+<li>
 <p><strong>Passkey crypto evidence never passes.</strong> Each <code>authn.webauthn.&lt;rp_id&gt;</code> record carries <code>not_enforced</code>: it reads configuration only and covers new passkeys, while a stored passkey keeps its algorithm and still logs in after it is removed from <code>WebAuthnConfig.algorithms</code>, so a finding that would pass reads <code>unknown</code>. The <code>not_enforced</code> limitation now covers any unenforced guard that leaves a path unbounded.</p>
 </li>
 <li>
@@ -12401,6 +12404,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="deprecated">Deprecated<a class="headerlink" href="#deprecated" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Token and API-key lengths from 16 to 31 bytes are deprecated under the 16-byte <code>MIN_TOKEN_BYTES</code> default.</strong> Building a config or minting under one logs a warning that the floor moves 16→32 by warn-then-raise, one release warning then raising; the shipped defaults are already 32.</p>
+</li>
+<li>
 <p><strong>An <code>Aead</code> outside the suite catalogue is deprecated.</strong> A keyring or <code>EnvelopeCipher</code> built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire <code>AesGcmAead</code> or <code>ChaCha20Poly1305Aead</code>.</p>
 </li>
 <li>
@@ -12409,6 +12415,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>A token or API-key config under <code>MIN_TOKEN_BYTES</code> is refused when minting,</strong> with <code>configuration</code>, even for a custom config that skips the shipped constructor checks; a length of 16 is still accepted and warns below 32.</p>
+</li>
+<li>
+<p><strong>A production posture exemption no longer lets authn secrets be shared across purposes:</strong> an exempted shared record is refused at runtime construction with <code>core.crypto.shared_secret_reused</code>, as uncovered records already are.</p>
+</li>
 <li>
 <p><strong>An <code>HttpClient</code> guard adoption delayed behind closing an unused transport no longer retires a successor guard's evidence or admits services on a closed client.</strong> A stale adoption is dropped when a close or later adoption has happened since it began.</p>
 </li>

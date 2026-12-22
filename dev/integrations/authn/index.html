@@ -4446,6 +4446,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#token-lengths" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Token lengths
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#password-costs" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7419,6 +7430,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#token-lengths" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Token lengths
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#password-costs" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -9415,6 +9437,17 @@ deletes it, expired or rotated, since reuse detection still reads it:</p>
 <p><strong>Rotation is for responding</strong>, when a pepper may have been exposed or a policy asks for it;
 nothing needs a schedule. Everything minted after the switch is under the new pepper. An exposed
 recovery pepper needs more than a rotation: have every principal regenerate their recovery codes.</p>
+<h2 id="token-lengths">Token lengths<a class="headerlink" href="#token-lengths" title="Permanent link">&para;</a></h2>
+<p>Refresh, invite, reset and challenge tokens and API keys draw random bytes from
+<code>secure_random_bytes</code>. <code>MIN_TOKEN_BYTES</code> is the floor a configured <code>length</code> may not go under:
+16 bytes, 128 bits, in this release. Every shipped default is already 32.</p>
+<p><strong><code>MIN_TOKEN_BYTES</code> moves from 16 to 32 by warn-then-raise.</strong> This release still accepts a
+length from 16 to 31, and warns when such a config is built or a token or key is minted under
+it, naming the move and the cadence: one release warns, then a later release raises the floor
+and refuses lengths under 32 with <code>configuration</code>. Configure a length of at least 32 now; the
+defaults already are. Verification never checks a token's length, so tokens minted under the
+old floor keep verifying until they expire or are revoked. Minting enforces the 16-byte floor
+too: a custom config under 16 is refused with <code>configuration</code> at token or API-key mint.</p>
 <h2 id="password-costs">Password costs<a class="headerlink" href="#password-costs" title="Permanent link">&para;</a></h2>
 <p><code>PasswordConfig</code> sets the Argon2id costs: <code>time_cost=2</code> passes, <code>memory_cost=102_400</code> KiB
 (100 MiB), <code>parallelism=8</code> lanes, a 32-byte hash and a 16-byte salt. Each must be an integer, and
@@ -9505,8 +9538,14 @@ written by an operator, reported as <code>authn.api_key.local</code>. Each of th
 <p><strong>Shared secrets</strong> are compared across purposes: every pepper of every ring, and each HS256
 secret of the access token, issuing or in <code>access_token_verifiers</code>. A ring's own peppers are not
 compared with each other, nor are the access token's own signers, and neither is
-<code>webauthn_handle_key</code>, which a challenge-pepper rotation sets to the challenge secret. Recording
-a shared secret refuses nothing by default.</p>
+<code>webauthn_handle_key</code>, which a challenge-pepper rotation sets to the challenge secret.</p>
+<p><strong>A secret shared across purposes is refused by default</strong>, strict presets or not: building the
+runtime raises <code>configuration</code> (<code>core.crypto.shared_secret_reused</code>) naming the components, never
+a value. Give each purpose its own secret. An enforcing policy whose requirements judge
+<code>shared_with</code> (the strict presets), under a production posture that enforces its findings, owns
+that refusal for the records it covers and rejects, so its findings keep their shape; uncovered
+shared records are still refused here. An <code>Exempt</code> for an exempted shared finding does not lift
+this refusal: that record falls back to <code>core.crypto.shared_secret_reused</code>.</p>
 <p><strong>Under a strict preset</strong> (<code>PQ_STANDARD</code>, <code>PQ_HIGH</code> or <code>PQ_DIVERSE</code>), <code>bearer_secret</code> asks for
 <code>key_256</code> as above, <code>password_hash</code> for <code>memory_hard</code>, and <code>mac</code> for <code>key_256</code> and three
 reported facts: the active pepper of each ring is named, <code>shared_with</code> is <code>none</code>, and each HMAC
