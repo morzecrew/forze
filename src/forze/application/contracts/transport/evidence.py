@@ -550,6 +550,19 @@ class TransportEvidence:
             self._refold(name, target)
             return False
 
+        # A driver that cannot anchor its handshake to this context is not validated by it,
+        # even where the same origin holds a fresh pass on another admission. A tenant pool's
+        # legs are settled on the context its client's own admission brings.
+        if pool is None and not leg.accepts_context:
+            self._put_source(
+                name,
+                target,
+                key,
+                _Source(observation=_unobservable(route), context=context),
+            )
+            self._refold(name, target)
+            return False
+
         # A fresh pass on this very context: the driver's connections are held to it.
         if (
             held is not None
