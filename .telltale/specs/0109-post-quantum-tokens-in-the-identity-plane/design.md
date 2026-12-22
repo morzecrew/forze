@@ -507,6 +507,13 @@ RFC 0100 `CryptoEvidence` for its token paths, and checks RFC 0100's `CryptoPoli
   - an external IdP is legacy or `unknown` (§5.7).
 - **Configured, not negotiated.** The evidence records what is configured. Nothing here observes
   what a remote verifier actually accepts, and the limitation says so.
+- **Passkey records carry `not_enforced`.** The `authn.webauthn.<rp_id>` records read
+  configuration only: one per relying party and `WebAuthnConfig.algorithms` entry, covering new
+  passkeys. A stored passkey keeps its registration algorithm and still logs in after that
+  algorithm is removed from configuration, since login verifies the stored key and its stored
+  `alg`; `WebAuthnCredentialInfo.alg` names the stored algorithm in the listing. Because the
+  record cannot see the store, every such record carries `not_enforced` under RFC 0100 row 37:
+  a finding that would pass reads `unknown`, never `pass` (D-1761, row 17).
 
 ### 5.7 External IdPs, discovery and JWKS (P1 requirements)
 
