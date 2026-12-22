@@ -115,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Secrets shared across purposes are refused when the runtime is built,** raising `configuration` (`core.crypto.shared_secret_reused`) naming the components and no value; enforcing strict presets keep their own findings. **Breaking** for a deployment sharing one secret across authn fields: give each purpose its own.
+
 - **Passkey crypto evidence never passes.** Each `authn.webauthn.<rp_id>` record carries `not_enforced`: it reads configuration only and covers new passkeys, while a stored passkey keeps its algorithm and still logs in after it is removed from `WebAuthnConfig.algorithms`, so a finding that would pass reads `unknown`. The `not_enforced` limitation now covers any unenforced guard that leaves a path unbounded.
 
 - **Under `reject_plaintext`, a searchable value shaped like ciphertext that fails to authenticate raises `core.crypto.deterministic_auth_failed`, as it does without strict mode, and is not counted as refused plaintext.** **Breaking** for code matching `core.crypto.plaintext_rejected` on such a value.
@@ -176,11 +178,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- **Token and API-key lengths from 16 to 31 bytes are deprecated under the 16-byte `MIN_TOKEN_BYTES` default.** Building a config or minting under one logs a warning that the floor moves 16→32 by warn-then-raise, one release warning then raising; the shipped defaults are already 32.
+
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.
 
 - **A crypto policy whose `read` set leaves out a keyring's own suites is deprecated.** A keyring or `EnvelopeCipher` still opens them and logs a warning naming them; a later release refuses it at wiring. List them in the policy's `read` suites.
 
 ### Fixed
+
+- **A token or API-key config under `MIN_TOKEN_BYTES` is refused when minting,** with `configuration`, even for a custom config that skips the shipped constructor checks; a length of 16 is still accepted and warns below 32.
+
+- **A production posture exemption no longer lets authn secrets be shared across purposes:** an exempted shared record is refused at runtime construction with `core.crypto.shared_secret_reused`, as uncovered records already are.
 
 - **An `HttpClient` guard adoption delayed behind closing an unused transport no longer retires a successor guard's evidence or admits services on a closed client.** A stale adoption is dropped when a close or later adoption has happened since it began.
 

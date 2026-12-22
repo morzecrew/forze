@@ -8,3 +8,19 @@ entries:
 - n: 1
   at: "2026-12-13T19:26:20Z"
   audit: "2 LOCKED rows: 2 hold, 0 not built, 0 superseded, 0 contradict"
+- n: 2
+  at: "2026-12-22T16:12:21Z"
+  note: |-
+    Row 1 settled defaults built (base 333d14421): MIN_TOKEN_BYTES stays 16 this release and check_token_length plus token/key minting log authn.token_length.min_token_bytes_raising for lengths 16..31, naming the warn-then-raise 16->32 move; secrets shared across purposes are refused when the runtime is built via core.crypto.shared_secret_reused, reusing the authn_crypto_evidence shared_with detection, while a policy that judges shared_with (strict presets) keeps its findings shape.
+- n: 3
+  at: "2026-12-22T17:34:26Z"
+  note: |-
+    Greptile PR #1219 fix: _refuse_shared_crypto_secrets now delegates only shared records that an enforcing shared_with=none requirement actually matches and rejects AND that a production posture will enforce; narrow component_prefix/purpose requirements no longer disable default refusal for uncovered shared records, and an enforcing policy without a production posture no longer silently delegates (default configuration refusal applies). Repro tests added (narrow prefix uncovered record; no-posture and non-production delegation hole).
+- n: 4
+  at: "2026-12-22T17:46:39Z"
+  note: |-
+    PR #1219 CI quality fix: ruff format normalized the shared-record delegation condition in runtime.py (and the new refusal test); ruff check/format, mypy --cache-dir=/dev/shm/mypy-cache, lint-imports and vulture pass locally.
+- n: 5
+  at: "2026-12-22T20:45:43Z"
+  note: |-
+    PR #1219 round 5: delegation now refuses exempted shared findings by default (skips delegation for targets in posture.exempt), _shared_record_judged mirrors assess scope matching (CryptoScope.DEPLOYMENT rule), mint sites (HmacTokenService.generate_token, ApiKeyService.generate_key) call check_token_length so lengths under 16 are refused even for custom TokenConfigLike while 16..31 keep warning and 16 stays accepted; architecture preflight gap deferred to #1222 with PR disposition comment.

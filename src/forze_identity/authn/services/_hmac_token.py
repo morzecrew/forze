@@ -13,6 +13,7 @@ import attrs
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
 
+from .._logger import logger
 from .constants import MIN_SECRET_BYTES
 
 # ----------------------- #
@@ -21,14 +22,40 @@ from .constants import MIN_SECRET_BYTES
 MIN_TOKEN_BYTES = 16
 """Fewest random bytes a minted token or key may carry: 128 bits, past guessing."""
 
+_NEXT_MIN_TOKEN_BYTES: Final = 32
+"""The floor ``MIN_TOKEN_BYTES`` moves to in the release after the warning."""
+
 MAX_PREVIOUS_PEPPERS: Final = 2
 """Most peppers a :class:`PepperRing` keeps reading besides its active one."""
 
 _PEPPER_ID: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,15}")
 
 
+def _warn_short_token_length(config: str, length: int) -> None:
+    """Warn that *length* is under the floor a later release raises ``MIN_TOKEN_BYTES`` to."""
+
+    if not MIN_TOKEN_BYTES <= length < _NEXT_MIN_TOKEN_BYTES:
+        return
+
+    logger.warning(
+        "authn.token_length.min_token_bytes_raising",
+        config=config,
+        length=length,
+        detail=(
+            f"MIN_TOKEN_BYTES moves from {MIN_TOKEN_BYTES} to {_NEXT_MIN_TOKEN_BYTES} bytes by "
+            "warn-then-raise: this release warns and still accepts the length, and a later "
+            f"release raises the floor and refuses lengths under {_NEXT_MIN_TOKEN_BYTES}. The "
+            f"shipped defaults are already {_NEXT_MIN_TOKEN_BYTES}; configure a length of at "
+            f"least {_NEXT_MIN_TOKEN_BYTES} now."
+        ),
+    )
+
+
 def check_token_length(config: str, length: int) -> None:
     """Refuse a token length under :data:`MIN_TOKEN_BYTES`, or one that is not an integer.
+
+    A length from :data:`MIN_TOKEN_BYTES` up to 31 warns that the floor moves to 32 in a
+    later release; this release still accepts it.
 
     :raises CoreException: ``configuration``.
     """
@@ -38,6 +65,8 @@ def check_token_length(config: str, length: int) -> None:
 
     if length < MIN_TOKEN_BYTES:
         raise exc.configuration(f"{config}.length must be at least {MIN_TOKEN_BYTES} bytes")
+
+    _warn_short_token_length(config, length)
 
 
 # ....................... #
@@ -217,7 +246,9 @@ class HmacTokenService:
     # ....................... #
 
     def generate_token(self) -> str:
-        raw = secure_random_bytes(self.config.length)
+        length = self.config.length
+        check_token_length(f"{type(self.config).__name__}.length", length)
+        raw = secure_random_bytes(length)
 
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 

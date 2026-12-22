@@ -71,7 +71,9 @@ class ApiKeyService:
     # ....................... #
 
     def generate_key(self, *, prefix: str | None = None) -> str | tuple[str, str]:
-        raw = secure_random_bytes(self.config.length)
+        length = self.config.length
+        check_token_length(f"{type(self.config).__name__}.length", length)
+        raw = secure_random_bytes(length)
         key = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
         actual_prefix = self.config.prefix if prefix is None else prefix
