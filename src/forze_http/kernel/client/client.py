@@ -607,6 +607,9 @@ class HttpClient(HttpClientPort):
     __retry_after_headers: tuple[RetryAfterHeader, ...] = attrs.field(default=(), init=False)
     __default_headers: dict[str, str] = attrs.field(factory=dict, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    __generation: int = attrs.field(default=0, init=False)
+    """Lifecycle generation, bumped when the client closes and after each guard adoption; an
+    adoption captured under an older generation is stale and leaves everything as it found it."""
     __in_flight: int = attrs.field(default=0, init=False)
     __guard: TransportGuard = attrs.field(default=DEFAULT_TRANSPORT_GUARD, init=False)
     """The guard each leg is admitted with: the latest one a call brought, the opening call's
@@ -731,6 +734,7 @@ class HttpClient(HttpClientPort):
             guard refuses a leg; nothing is opened.
         """
 
+        generation = self.__generation
         owned = False
         opened = False
 
@@ -828,7 +832,7 @@ class HttpClient(HttpClientPort):
         # Opened by an earlier call: a guard this one brings judges the open legs too, and every
         # destination from then on.
         if not opened and transport_guard is not None:
-            self.__adopt(transport_guard, transport_target)
+            self.__adopt(transport_guard, transport_target, generation)
 
     # ....................... #
 
@@ -864,10 +868,14 @@ class HttpClient(HttpClientPort):
 
         return self.__built_with.policy_for(self.__target)
 
-    def __adopt(self, guard: TransportGuard, target: str) -> None:
+    def __adopt(self, guard: TransportGuard, target: str, generation: int) -> None:
         """Judge the open legs with *guard*, the client's own under *target*, then admit every
         destination with it from then on. Where it refuses one, the guard stays as it was and
         every open leg is held to *guard* for later requests until it is admitted again."""
+
+        # A close or another adoption since the caller began makes this adoption stale.
+        if generation != self.__generation:
+            return
 
         legs = list(self.__services)
         base_own = self.__base_url is not None
@@ -938,6 +946,7 @@ class HttpClient(HttpClientPort):
             ]
         self.__target = target
         self.__observe_connections()
+        self.__generation += 1
 
     def __observe_connections(self) -> None:
         """Report each new connection's key exchange where the guard records evidence and the
@@ -1173,6 +1182,7 @@ class HttpClient(HttpClientPort):
             client is open and the guard refuses a leg.
         """
 
+        generation = self.__generation
         service = (base_url, target)
 
         # A runtime entered again runs its startup step again.
@@ -1226,7 +1236,7 @@ class HttpClient(HttpClientPort):
             self.__admitted = [each for each in self.__admitted if each != (base_url, target)]
 
             try:
-                self.__adopt(transport_guard, self.__target)
+                self.__adopt(transport_guard, self.__target, generation)
 
             except BaseException:
                 # Adoption is all-or-nothing: nothing this call added stays behind, and a
@@ -1274,6 +1284,8 @@ class HttpClient(HttpClientPort):
 
     @exc_interceptor.coroutine("httpx.aclose")  # type: ignore[untyped-decorator]
     async def aclose(self) -> None:
+        self.__generation += 1
+
         if self.__client is not None:
             # Every client closes, whichever fails; the first failure is raised after.
             clients = (*dict.fromkeys(lane for _, _, lane in self.__lanes), self.__client)
