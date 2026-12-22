@@ -25,6 +25,8 @@ Three things meet when an artifact is signed and checked:
 The signer side calls `sign_payload`; the verifier side calls `SignatureVerifier.verify`. Both
 read the same keyset.
 
+The first consumer is the portability plane's [signed archives](../running-in-prod/portability.md#signed-archives): format `"3"` manifests signed over their exact bytes in a detached `manifest.sig`.
+
 ## Sign and verify
 
 A local signer keeps its key in a passphrase-sealed file, apart from the master-key file:

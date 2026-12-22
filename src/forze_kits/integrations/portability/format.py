@@ -17,6 +17,8 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import os
+import stat
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO, Final, Literal, Protocol, cast
@@ -127,18 +129,22 @@ class _Hasher(Protocol):
 
 @attrs.define
 class _HashingSink:
-    """A binary sink that mirrors every byte into a running SHA-256 as it passes through.
+    """A binary sink that mirrors every byte into running SHA-256 and SHA-384 digests, and a size.
 
-    Wrapping the *compressed* stream means the digest is of the file exactly as it lands on disk,
-    so a reader can verify the bytes it holds without decompressing them first — and the hash
-    costs one pass, not a re-read of what was just written.
+    Wrapping the *compressed* stream means the digests are of the file exactly as it lands on disk,
+    so a reader can verify the bytes it holds without decompressing them first — and the hashes
+    cost one pass, not a re-read of what was just written.
     """
 
     raw: BinaryIO
     digest: _Hasher = attrs.field(factory=hashlib.sha256, init=False)
+    digest384: _Hasher = attrs.field(factory=hashlib.sha384, init=False)
+    size: int = attrs.field(default=0, init=False)
 
     def write(self, data: bytes) -> int:
         self.digest.update(data)
+        self.digest384.update(data)
+        self.size += len(data)
         return self.raw.write(data)
 
     def flush(self) -> None:
@@ -258,6 +264,24 @@ class JsonlWriter:
         return self._sink.digest.hexdigest()
 
     @property
+    def sha384(self) -> str:
+        """Format-3 security digest (``sha384:<hex>``) of the file as stored."""
+
+        if self._sink is None:  # pragma: no cover - misuse
+            raise exc.internal("JsonlWriter digest read before any write")
+
+        return "sha384:" + self._sink.digest384.hexdigest()
+
+    @property
+    def size(self) -> int:
+        """Format-3 exact byte length of the file as stored."""
+
+        if self._sink is None:  # pragma: no cover - misuse
+            raise exc.internal("JsonlWriter size read before any write")
+
+        return self._sink.size
+
+    @property
     def content_digest(self) -> str | None:
         """Order-independent multiset digest of the rows written (64 hex chars).
 
@@ -371,6 +395,8 @@ def read_rows(
     compression: Compression = "gzip",
     cipher: ArchiveCipher | None = None,
     base_aad: str = "",
+    max_line_bytes: int | None = None,
+    path_label: str | None = None,
 ) -> AsyncGenerator[JsonDict]:
     """Yield each row of a compressed JSONL file, one decoded mapping at a time.
 
@@ -378,36 +404,117 @@ def read_rows(
     of memory — and so the loop yields control between rows. The codec must match what the archive
     was written with (the manifest's ``compression``); when *cipher* is set the bytes are decrypted
     (verifying each ``FZEc`` frame) before decompression, with *base_aad* the file's archive path.
+    When *max_line_bytes* is set, each decompressed line is bounded before it is decoded.
     """
 
     async def _gen() -> AsyncGenerator[JsonDict]:
-        for row in _iter_rows(path, compression, cipher, base_aad):
+        for row in _iter_rows(
+            path,
+            compression,
+            cipher,
+            base_aad,
+            max_line_bytes=max_line_bytes,
+            path_label=path_label,
+        ):
             yield row
 
     return _gen()
 
 
 def _iter_rows(
-    path: Path, compression: Compression, cipher: ArchiveCipher | None, base_aad: str
+    path: Path,
+    compression: Compression,
+    cipher: ArchiveCipher | None,
+    base_aad: str,
+    *,
+    max_line_bytes: int | None = None,
+    path_label: str | None = None,
 ) -> Iterator[JsonDict]:
-    for line in _iter_lines(path, compression, cipher, base_aad):
+    for line in _iter_lines(
+        path,
+        compression,
+        cipher,
+        base_aad,
+        max_line_bytes=max_line_bytes,
+        path_label=path_label,
+    ):
         if line.strip():
             yield orjson.loads(line)
 
 
 def _iter_lines(
-    path: Path, compression: Compression, cipher: ArchiveCipher | None, base_aad: str
+    path: Path,
+    compression: Compression,
+    cipher: ArchiveCipher | None,
+    base_aad: str,
+    *,
+    max_line_bytes: int | None = None,
+    path_label: str | None = None,
 ) -> Iterator[bytes]:
     with _open_source(path, cipher, base_aad) as source:
         if compression == "gzip":
             with gzip.GzipFile(fileobj=source, mode="rb") as handle:
-                yield from handle
+                if max_line_bytes is None:
+                    yield from handle
+                else:
+                    yield from _bounded_lines(handle, max_line_bytes, path_label)
 
         elif compression == "none":
-            yield from source
+            if max_line_bytes is None:
+                yield from source
+            else:
+                yield from _bounded_lines(source, max_line_bytes, path_label)
 
         else:  # zstd
-            yield from io.BufferedReader(_require_zstd().ZstdDecompressor().stream_reader(source))
+            reader = io.BufferedReader(_require_zstd().ZstdDecompressor().stream_reader(source))
+            if max_line_bytes is None:
+                yield from reader
+            else:
+                yield from _bounded_lines(reader, max_line_bytes, path_label)
+
+
+def _bounded_lines(handle: Any, max_line_bytes: int, path_label: str | None) -> Iterator[bytes]:
+    """Yield lines from a decompressed stream, refusing one longer than *max_line_bytes*.
+
+    Reads bounded chunks and only accumulates up to the bound, so a small compressed row cannot
+    force the whole decompressed line into memory before the refusal.
+    """
+
+    buf = bytearray()
+
+    while True:
+        chunk = handle.read(1 << 16)
+
+        if not chunk:
+            if buf:
+                yield bytes(buf)
+            return
+
+        start = 0
+
+        while start < len(chunk):
+            end = chunk.find(b"\n", start)
+
+            if end == -1:
+                buf.extend(chunk[start:])
+                if len(buf) > max_line_bytes:
+                    raise archive_rejected(
+                        f"decompressed row exceeds {max_line_bytes}-byte bound",
+                        check="index",
+                        path=path_label,
+                    )
+                break
+
+            buf.extend(chunk[start : end + 1])
+            if len(buf) > max_line_bytes:
+                raise archive_rejected(
+                    f"decompressed row exceeds {max_line_bytes}-byte bound",
+                    check="index",
+                    path=path_label,
+                )
+            yield bytes(buf)
+            buf.clear()
+            start = end + 1
 
 
 def _open_source(path: Path, cipher: ArchiveCipher | None, base_aad: str) -> BinaryIO:
@@ -468,6 +575,7 @@ class _BlobSink:
     objects_dir: Path
 
     _digest: _Hasher = attrs.field(factory=hashlib.sha256, init=False)
+    _digest384: _Hasher = attrs.field(factory=hashlib.sha384, init=False)
     size: int = attrs.field(default=0, init=False)
     _tmp: Path = attrs.field(
         init=False,
@@ -487,6 +595,7 @@ class _BlobSink:
             raise exc.internal("_BlobSink written to before entering its context")
 
         self._digest.update(chunk)
+        self._digest384.update(chunk)
         self.size += len(chunk)
         return self._handle.write(chunk)
 
@@ -499,6 +608,10 @@ class _BlobSink:
     @property
     def sha256(self) -> str:
         return self._digest.hexdigest()
+
+    @property
+    def sha384(self) -> str:
+        return "sha384:" + self._digest384.hexdigest()
 
 
 # ....................... #
@@ -531,6 +644,28 @@ async def write_blob(
             sealing.close()
 
     return sink.sha256, sink.size
+
+
+async def write_blob_v3(
+    chunks: AsyncIterator[bytes],
+    objects_dir: Path,
+    *,
+    cipher: ArchiveCipher | None = None,
+    base_aad: str = "",
+) -> tuple[str, int, str]:
+    """Like :func:`write_blob`, also returning the format-3 security digest of stored bytes."""
+
+    with _BlobSink(objects_dir) as sink:
+        if cipher is None:
+            async for chunk in chunks:
+                sink.write(chunk)
+        else:
+            sealing = cipher.sealing_sink(sink, base_aad=base_aad)
+            async for chunk in chunks:
+                sealing.write(chunk)
+            sealing.close()
+
+    return sink.sha256, sink.size, sink.sha384
 
 
 # ....................... #
@@ -570,3 +705,207 @@ def read_blob(
 def _iter_file_chunks(path: Path, chunk_size: int) -> Iterator[bytes]:
     with path.open("rb") as handle:
         yield from iter(lambda: handle.read(chunk_size), b"")
+
+
+# ----------------------- #
+# Format-3 strict path and byte verification helpers
+
+
+def archive_rejected(summary: str, *, check: str, path: str | None = None) -> Exception:
+    """Build the format-3 refusal naming the failing check and path, never file contents."""
+
+    where = f" (path {path!r})" if path is not None else ""
+
+    details: dict[str, str] = {"check": check}
+    if path is not None:
+        details["path"] = path
+
+    return exc.precondition(
+        f"Archive rejected: {check}: {summary}{where}",
+        code="archive_rejected",
+        details=details,
+    )
+
+
+def validate_relative_path(relative: str, *, check: str = "path") -> PurePosixPath:
+    """Validate a format-3 archive path: relative POSIX, UTF-8, no NUL/backslash/empty/dot segments."""
+
+    if not isinstance(relative, str) or not relative:
+        raise archive_rejected("path is empty or not a string", check=check, path=str(relative))
+
+    try:
+        relative.encode("utf-8")
+
+    except UnicodeEncodeError as error:
+        raise archive_rejected("path is not valid UTF-8", check=check, path=relative) from error
+
+    if "\x00" in relative:
+        raise archive_rejected("path contains a NUL byte", check=check, path=relative)
+
+    if "\\" in relative:
+        raise archive_rejected("path contains a backslash", check=check, path=relative)
+
+    if relative.startswith("/"):
+        raise archive_rejected("path is absolute", check=check, path=relative)
+
+    parts = relative.split("/")
+
+    if any(part in ("", ".", "..") for part in parts):
+        raise archive_rejected(
+            "path has an empty, '.' or '..' component", check=check, path=relative
+        )
+
+    return PurePosixPath(relative)
+
+
+def strict_archive_file(
+    src: Path, relative: str, *, check: str = "path"
+) -> tuple[Path, os.stat_result]:
+    """Resolve *relative* under *src* with ``lstat`` on every component, refusing links."""
+
+    pure = validate_relative_path(relative, check=check)
+    current = src
+    last_stat: os.stat_result | None = None
+
+    for index, part in enumerate(pure.parts):
+        current = current / part
+
+        try:
+            info = os.lstat(current)
+
+        except FileNotFoundError as error:
+            raise archive_rejected("file is missing", check=check, path=relative) from error
+
+        except OSError as error:
+            raise archive_rejected(f"lstat failed: {error}", check=check, path=relative) from error
+
+        if stat.S_ISLNK(info.st_mode):
+            raise archive_rejected("path is a link", check=check, path=relative)
+
+        is_last = index == len(pure.parts) - 1
+
+        if not is_last and not stat.S_ISDIR(info.st_mode):
+            raise archive_rejected("path component is not a directory", check=check, path=relative)
+
+        if is_last and not stat.S_ISREG(info.st_mode):
+            raise archive_rejected("path is not a regular file", check=check, path=relative)
+
+        last_stat = info
+
+    if last_stat is None:  # pragma: no cover - validate_relative_path rejects empty paths
+        raise archive_rejected("path is empty", check=check, path=relative)
+
+    return current, last_stat
+
+
+def open_nofollow(path: Path) -> BinaryIO:
+    """Open *path* read-only without following a final symlink."""
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    return os.fdopen(os.open(path, flags), "rb")
+
+
+def hash_file_sha384(path: Path) -> tuple[int, str]:
+    """Return ``(size, "sha384:<hex>")`` of a file, read in bounded chunks."""
+
+    digest = hashlib.sha384()
+    size = 0
+
+    with open_nofollow(path) as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+
+    return size, "sha384:" + digest.hexdigest()
+
+
+def verify_strict_file(
+    src: Path,
+    relative: str,
+    *,
+    expected_size: int,
+    expected_digest: str,
+    check: str = "digest",
+) -> None:
+    """Verify a format-3 file's lstat size and SHA-384, refusing links along the path."""
+
+    path, info = strict_archive_file(src, relative, check=check)
+
+    if info.st_size != expected_size:
+        raise archive_rejected(
+            f"size mismatch (manifest {expected_size}, file {info.st_size})",
+            check="size",
+            path=relative,
+        )
+
+    actual_size, actual_digest = hash_file_sha384(path)
+
+    if actual_digest != expected_digest:
+        raise archive_rejected(
+            f"digest mismatch (manifest {expected_digest[:19]}…, file {actual_digest[:19]}…)",
+            check=check,
+            path=relative,
+        )
+
+    if actual_size != expected_size:
+        raise archive_rejected("size changed while hashing", check="size", path=relative)
+
+
+def assert_archive_root(src: Path) -> os.stat_result:
+    """The archive root must be a real directory, not writable by group or other."""
+
+    try:
+        info = os.lstat(src)
+
+    except FileNotFoundError as error:
+        raise archive_rejected("archive directory does not exist", check="bounds") from error
+
+    if stat.S_ISLNK(info.st_mode):
+        raise archive_rejected("archive root is a link", check="bounds", path=str(src))
+
+    if not stat.S_ISDIR(info.st_mode):
+        raise archive_rejected("archive root is not a directory", check="bounds", path=str(src))
+
+    if info.st_mode & 0o022:
+        raise archive_rejected(
+            "archive root is writable by group or other", check="bounds", path=str(src)
+        )
+
+    return info
+
+
+def walk_archive_files(src: Path) -> list[Path]:
+    """Every regular file under *src*; any link or special file anywhere is refused."""
+
+    found: list[Path] = []
+    stack = [src]
+
+    while stack:
+        directory = stack.pop()
+
+        try:
+            entries = list(os.scandir(directory))
+
+        except OSError as error:
+            raise archive_rejected(f"cannot list archive: {error}", check="path") from error
+
+        for entry in entries:
+            path = Path(entry.path)
+            info = os.lstat(path)
+            name = path.relative_to(src).as_posix()
+
+            if stat.S_ISLNK(info.st_mode):
+                raise archive_rejected("archive path is a link", check="path", path=name)
+
+            if stat.S_ISDIR(info.st_mode):
+                stack.append(path)
+
+            elif stat.S_ISREG(info.st_mode):
+                found.append(path)
+
+            else:
+                raise archive_rejected(
+                    "archive path is not a regular file", check="path", path=name
+                )
+
+    return found

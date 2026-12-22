@@ -27,10 +27,11 @@ from .determinism import (
     run_manifest,
 )
 from .export import ArchiveExporter, export_archive
-from .import_ import ArchiveImporter, import_archive
+from .import_ import ArchiveBounds, ArchiveImporter, ArchiveTrust, import_archive, verify_archive
 from .manifest import FORMAT_VERSION, ArchiveEncryption, ArchiveFile, Manifest, ScopeManifest
 from .migrate import ArchiveMigrator, migrate
 from .report import (
+    ArchiveVerification,
     CounterExport,
     CounterImport,
     DocumentExport,
@@ -40,8 +41,10 @@ from .report import (
     GraphImport,
     ImportReport,
     MigrateReport,
+    SignerIdentity,
     StorageExport,
     StorageImport,
+    VerificationFailure,
 )
 from .scope import UNTENANTED, ExportScope, FullScope, TenantScope
 
@@ -49,12 +52,15 @@ from .scope import UNTENANTED, ExportScope, FullScope, TenantScope
 
 __all__ = [
     "FORMAT_VERSION",
+    "ArchiveBounds",
     "ArchiveEncryption",
     "ArchiveExporter",
     "ArchiveFile",
     "ArchiveImporter",
     "ArchiveMigrator",
     "ArchiveSealer",
+    "ArchiveTrust",
+    "ArchiveVerification",
     "ContentComparison",
     "CounterExport",
     "CounterImport",
@@ -74,12 +80,15 @@ __all__ = [
     "RunManifest",
     "RunStatus",
     "ScopeManifest",
+    "SignerIdentity",
     "StorageExport",
     "StorageImport",
     "TenantScope",
+    "VerificationFailure",
     "compare_content",
     "export_archive",
     "import_archive",
     "migrate",
     "run_manifest",
+    "verify_archive",
 ]

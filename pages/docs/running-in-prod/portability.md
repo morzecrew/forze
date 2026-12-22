@@ -212,6 +212,103 @@ moving its sessions.
 Archives are gzip-compressed by default; `compression="zstd"` needs the
 `forze[zstd]` extra and fails closed without it.
 
+## Signed archives
+
+An archive can prove who exported it and that no byte was edited since. Signing is **opt-in**:
+pass `signers` and the `keyset` they belong to, and the exporter writes format `"3"` with a
+detached `manifest.sig` over the exact `manifest.json` bytes. Export without signers keeps
+writing format `"2"`, byte for byte as before.
+
+```python
+from forze.application.contracts.crypto.signing import (
+    Keyset,
+    KeysetEntry,
+    SignaturePolicy,
+    SignatureRequirement,
+)
+from forze_kits.integrations.portability import (
+    ArchiveTrust,
+    export_archive,
+    import_archive,
+    verify_archive,
+)
+
+keyset = Keyset(
+    trust_domain="portability",
+    policy=SignaturePolicy(
+        requirements=(
+            SignatureRequirement(family="ml-dsa", suites=frozenset({"fzsig1/ml-dsa-65"})),
+        )
+    ),
+    entries=(KeysetEntry(key=signer.verification_key, status="active", custody="software"),),
+)
+
+async with source.scope():
+    await export_archive(
+        source, dest, scope=scope, signers=(signer,), keyset=keyset
+    )
+
+async with target.scope():
+    report = await import_archive(
+        target, dest, tenant=tenant, trust=ArchiveTrust(keyset=keyset)
+    )
+    assert report.authenticity == "verified"
+```
+
+The importer's keyset is **provisioned out of band** — a config file or release bundle you
+control — and never read from the archive: the archive's `signature_policy` only claims a trust
+domain and epoch, and a claim is checked against the keyset, never used to choose it. A keyset
+loaded from the same bucket as the archive verifies nothing. Rotated keys stay in the current
+keyset as `verify_only`; for a restore that needs an older epoch's keys or policy, pin that keyset
+with `ArchiveTrust(keyset=current, pinned=older)`. The archive's epoch never selects a pin, and a
+key the current keyset lists as `revoked` is refused under a pinned keyset too. `ArchiveTrust`
+refuses at construction a pinned keyset of another trust domain or an epoch above `keyset`'s.
+
+The report's `authenticity` says which column the import fell in; a log line says the same, so
+`legacy_unsigned` is never silent:
+
+| Importer | Format 3 (`manifest.sig` present) | Format 2 (no signature) |
+|---|---|---|
+| `trust` set | `verified`, or refused | refused (`archive_unsigned_refused`), unless `allow_legacy_unsigned=True`, then `legacy_unsigned` |
+| `trust` unset | `unverified` (signature not checked) | `legacy_unsigned` |
+
+`allow_legacy_unsigned` exists only to migrate off format-2 archives: it reopens the downgrade in
+which an attacker rewrites the whole archive as an unsigned format 2. Leave it off in steady
+state and turn it on only while importing known legacy archives, then off again. A crypto policy
+with a signature requirement scoped to `archive` refuses an unsigned export, a trust-less import
+and every format-2 import with `core.crypto.policy_denied`, whatever `allow_legacy_unsigned`
+says: under that policy only a `verified` archive imports. The same policy's `suites` refuse an
+encryption suite it does not permit before the KMS is asked to unwrap anything.
+
+Format 3 adds `export_id`, `created_at`, every data file's `size` and SHA-384 `digest`, the
+encryption `suite`, `signature_policy`, and `support_files` (the spec shapes and each storage
+route's plaintext `objects.jsonl`). No write reaches the target until bounds, authenticity, strict
+parsing, claims, the existing tenant and fingerprint anchors, paths, every file and blob digest,
+the encryption suite and the storage indexes have passed; no data key is unwrapped before every
+byte verified. That costs one extra read pass over the blobs, by design. Bounds are importer
+configuration (`ArchiveImporter(bounds=ArchiveBounds(...))`): a manifest of 16 MiB, a signature
+file of 256 KiB, a 100,000-entry file cap, a 16 MiB object list and a 4 MiB decompressed
+index-row bound by default.
+
+For a check with no database, KMS or network, use `verify_archive` with keys provisioned outside
+the deployment. It verifies every byte of a format-3 archive (sealed or not), reports the export
+id, creation time, signers, scope claim and counts, and marks what it cannot check `unknown`
+rather than passing it: the match with a target (step 5 always), the index check of a sealed
+archive, and blob completeness of a sealed format-2 archive. It never decrypts. For a format-2
+archive, `blob_count` is the number of stored object files on both sealed and unsealed paths
+(offline verification never decrypts); `ImportReport.total_blobs` counts index rows, which can
+differ when keys share an object.
+
+```python
+verdict = await verify_archive(dest, ArchiveTrust(keyset=keyset_from_file))
+assert verdict.ok, verdict.failures
+```
+
+**A signature proves who exported, not that the import is authorized.** The scope anchors still
+apply: `tenant` is required for a per-tenant archive (and refused for a full-system one), and
+`expect_tenants`, when supplied, cross-checks a full-system archive's section list. A valid
+signature says which key signed the manifest, not that this target meant to import that tenant.
+
 ## Same content, different bytes
 
 Two exports of the same data are rarely the same file: row order follows the
