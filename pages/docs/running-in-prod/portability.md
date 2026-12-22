@@ -293,7 +293,10 @@ For a check with no database, KMS or network, use `verify_archive` with keys pro
 the deployment. It verifies every byte of a format-3 archive (sealed or not), reports the export
 id, creation time, signers, scope claim and counts, and marks what it cannot check `unknown`
 rather than passing it: the match with a target (step 5 always), the index check of a sealed
-archive, and blob completeness of a sealed format-2 archive. It never decrypts.
+archive, and blob completeness of a sealed format-2 archive. It never decrypts. For a format-2
+archive, `blob_count` is the number of stored object files on both sealed and unsealed paths
+(offline verification never decrypts); `ImportReport.total_blobs` counts index rows, which can
+differ when keys share an object.
 
 ```python
 verdict = await verify_archive(dest, ArchiveTrust(keyset=keyset_from_file))

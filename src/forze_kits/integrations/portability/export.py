@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+import shutil
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,7 +26,7 @@ from forze.application.contracts.inventory import (
 from forze.application.contracts.storage import StorageSpec
 from forze.application.execution import ExecutionRuntime
 from forze.application.execution.context import ExecutionContext
-from forze.application.integrations.crypto.signing import sign_payload
+from forze.application.integrations.crypto.signing import SignatureVerifier, sign_payload
 from forze.base.crypto import v1_suite
 from forze.base.exceptions import exc
 from forze.base.primitives import utcnow, uuid4
@@ -48,7 +49,14 @@ from ._core import (
 )
 from ._crypt import ArchiveCipher, ArchiveSealer
 from ._graph import edge_file, exported_edge_row, node_file
-from .format import Compression, JsonlWriter, data_suffix, write_blob, write_blob_v3
+from .format import (
+    Compression,
+    JsonlWriter,
+    assert_archive_root,
+    data_suffix,
+    write_blob,
+    write_blob_v3,
+)
 from .manifest import (
     MANIFEST_SIGNING_DOMAIN,
     ArchiveEncryption,
@@ -232,6 +240,9 @@ class ArchiveExporter:
             if signed and encryption is not None and encryption_suite is not None
             else None
         )
+
+        if signed:
+            _prepare_signed_destination(dest)
 
         logger.info(
             "Exporting",
@@ -861,6 +872,7 @@ def _write_manifest(
     """
 
     dest.mkdir(parents=True, exist_ok=True)
+    _clear_format2_stale(dest)
 
     manifest = Manifest(
         forze_version=__version__,
@@ -918,6 +930,9 @@ async def _write_signed_manifest(
     signatures = await sign_payload(
         list(signers), keyset=keyset, domain=MANIFEST_SIGNING_DOMAIN, payload=raw
     )
+    await SignatureVerifier(keyset=keyset).verify(
+        domain=MANIFEST_SIGNING_DOMAIN, payload=raw, signatures=signatures
+    )
 
     _write_signed_manifest_files(dest, raw, serialize_signature_file(signatures))
 
@@ -934,3 +949,36 @@ def _write_signed_manifest_files(dest: Path, raw_manifest: bytes, raw_signature:
     manifest_tmp = dest / f".manifest.json.{os.getpid()}.tmp"
     manifest_tmp.write_bytes(raw_manifest)
     os.replace(manifest_tmp, dest / "manifest.json")
+
+
+def _prepare_signed_destination(dest: Path) -> None:
+    """Create or check the signed root as 0700 and clean stale objects from a prior run."""
+
+    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    assert_archive_root(dest)
+
+    for pattern in ("blobs/*/objects", "tenants/*/blobs/*/objects"):
+        for objects_dir in dest.glob(pattern):
+            if objects_dir.is_dir() and not objects_dir.is_symlink():
+                shutil.rmtree(objects_dir)
+
+    for pattern in (
+        "blobs/*/objects.jsonl",
+        "tenants/*/blobs/*/objects.jsonl",
+    ):
+        for path in dest.glob(pattern):
+            if path.is_file() or path.is_symlink():
+                path.unlink()
+
+
+def _clear_format2_stale(dest: Path) -> None:
+    """Clear format-3 selectors/inventories a prior signed export left in *dest*."""
+
+    for pattern in (
+        "manifest.sig",
+        "blobs/*/objects.jsonl",
+        "tenants/*/blobs/*/objects.jsonl",
+    ):
+        for path in dest.glob(pattern):
+            if path.is_file() or path.is_symlink():
+                path.unlink()

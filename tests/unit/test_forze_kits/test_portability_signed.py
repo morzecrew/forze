@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import base64
+import gzip
+import hashlib
 import json
 import os
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -56,6 +59,7 @@ from forze_kits.integrations.portability.manifest import (
 from forze_mock import MockKeyManagement
 from forze_mock.state import MockState
 from tests.support.portability_corpus import (
+    ATTACHMENTS,
     OrderRead,
     assert_orders_faithful,
     mock_runtime,
@@ -1484,3 +1488,405 @@ async def test_signed_format3_extra_manifest_data_entry_refused_before_write(
         await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
     assert refused.value.code == "archive_rejected"
     await _assert_empty(target, tenant, list(seeded))
+
+
+# ----------------------- #
+# Round 4 review fixes
+
+
+async def _assert_no_blobs(runtime: Any) -> None:
+    async with runtime.scope():
+        page = await runtime.get_context().storage.query(ATTACHMENTS).list(100, 0, missing_ok=True)
+        assert page.objects == []
+
+
+def _rewrite_index(archive: Path, rows: list[dict[str, Any]]) -> bytes:
+    index = archive / "blobs" / "attachments" / "index.jsonl.gz"
+    index.write_bytes(
+        gzip.compress(b"".join(json.dumps(row).encode() + b"\n" for row in rows), mtime=0)
+    )
+    return index.read_bytes()
+
+
+def _update_index_manifest(
+    manifest: dict[str, Any],
+    *,
+    index_bytes: bytes,
+    rows: int,
+    object_list_bytes: bytes | None = None,
+) -> None:
+    entry = next(
+        item for item in manifest["files"] if item["path"] == "blobs/attachments/index.jsonl.gz"
+    )
+    entry["sha256"] = hashlib.sha256(index_bytes).hexdigest()
+    entry["rows"] = rows
+    if "size" in entry:
+        entry["size"] = len(index_bytes)
+    if "digest" in entry:
+        entry["digest"] = "sha384:" + hashlib.sha384(index_bytes).hexdigest()
+
+    if object_list_bytes is not None:
+        for support in manifest["support_files"]:
+            if support["path"].endswith("objects.jsonl"):
+                support["size"] = len(object_list_bytes)
+                support["digest"] = "sha384:" + hashlib.sha384(object_list_bytes).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_v3_index_preflight_requires_key_before_write(tmp_path: Path) -> None:
+    source = _fresh(with_blobs=True)
+    async with source.scope():
+        await seed_attachments(
+            source.get_context(), [(b"blob one", {"k": "1"}), (b"blob two", {"k": "2"})]
+        )
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, None, signers=signers, keyset=keyset)
+
+    index = archive / "blobs" / "attachments" / "index.jsonl.gz"
+    rows = [json.loads(line) for line in gzip.decompress(index.read_bytes()).splitlines()]
+    assert len(rows) == 2
+    rows[1].pop("key")
+    raw = _rewrite_index(archive, rows)
+    await _edit_and_resign(
+        archive,
+        lambda m: _update_index_manifest(m, index_bytes=raw, rows=len(rows)),
+        signers,
+        keyset,
+    )
+
+    target = _fresh(with_blobs=True)
+    with pytest.raises(CoreException) as refused:
+        await _import(target, archive, trust=ArchiveTrust(keyset=keyset))
+    assert refused.value.code == "archive_rejected"
+    await _assert_no_blobs(target)
+
+
+@pytest.mark.asyncio
+async def test_legacy_format2_import_policy_denies_encryption_suite_before_unwrap(
+    tmp_path: Path,
+) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    seeded = await _seed(source, tenant, 1)
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, sealer=_sealer())
+
+    policy = CryptoPolicy(name="no-aes/1", suites={"read": frozenset(), "issue": frozenset()})
+    kms = _CountingKMS()
+    target = _fresh()
+    with pytest.raises(CoreException) as refused:
+        await _import(
+            target,
+            archive,
+            tenant=tenant,
+            sealer=_reader_sealer(kms),
+            policy=policy,
+        )
+    assert refused.value.code == "core.crypto.policy_denied"
+    assert kms.calls == []
+    await _assert_empty(target, tenant, list(seeded))
+
+
+@pytest.mark.asyncio
+async def test_verify_archive_sealed_format3_missing_object_list_fails_completeness(
+    tmp_path: Path,
+) -> None:
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    await _seed(source, tenant, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset, sealer=_sealer())
+
+    objects_dir = archive / "blobs" / "attachments" / "objects"
+    for blob in objects_dir.iterdir():
+        blob.unlink()
+    (archive / "blobs" / "attachments" / "objects.jsonl").unlink()
+
+    def drop_object_list(manifest: dict[str, Any]) -> None:
+        manifest["support_files"] = [
+            support
+            for support in manifest["support_files"]
+            if not support["path"].endswith("objects.jsonl")
+        ]
+
+    await _edit_and_resign(archive, drop_object_list, signers, keyset)
+
+    verdict = await verify_archive(archive, ArchiveTrust(keyset=keyset))
+    assert not verdict.ok
+    assert verdict.blob_completeness == "fail"
+    assert any(failure.check == "index" for failure in verdict.failures)
+
+
+@pytest.mark.asyncio
+async def test_strict_validation_summary_does_not_echo_values(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    await _seed(source, tenant, 1)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    sentinel = "LEAK-SENTINEL-424242"
+    await _edit_and_resign(
+        archive,
+        lambda m: m["files"][0].__setitem__("size", sentinel),
+        signers,
+        keyset,
+    )
+
+    target = _fresh()
+    with pytest.raises(CoreException) as refused:
+        await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
+    assert refused.value.code == "archive_rejected"
+    assert sentinel not in refused.value.summary
+    assert sentinel not in str(refused.value)
+
+    verdict = await verify_archive(archive, ArchiveTrust(keyset=keyset))
+    assert not verdict.ok
+    assert all(sentinel not in failure.summary for failure in verdict.failures)
+
+
+@pytest.mark.asyncio
+async def test_format2_export_clears_stale_signature_on_signed_destination(
+    tmp_path: Path,
+) -> None:
+    source = _fresh(with_blobs=True)
+    await _seed(source, None, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+
+    await _export(source, archive, None, signers=signers, keyset=keyset)
+    assert (archive / "manifest.sig").exists()
+    await _export(source, archive, None)
+
+    assert not (archive / "manifest.sig").exists()
+    assert not (archive / "blobs" / "attachments" / "objects.jsonl").exists()
+
+    target = _fresh(with_blobs=True)
+    report = await _import(
+        target,
+        archive,
+        trust=ArchiveTrust(keyset=keyset, allow_legacy_unsigned=True),
+    )
+    assert report.authenticity == "legacy_unsigned"
+    assert report.total_blobs == 1
+
+
+@pytest.mark.asyncio
+async def test_signed_export_rejects_incomplete_signature_set_policy(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    await _seed(source, tenant, 1)
+    signers, keyset = _two_family()
+    archive = tmp_path / "archive"
+
+    with pytest.raises(CoreException):
+        await _export(source, archive, tenant, signers=signers[:1], keyset=keyset)
+    assert not (archive / "manifest.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_signed_export_creates_root_0700_under_permissive_umask(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    await _seed(source, tenant, 1)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+
+    old = os.umask(0o002)
+    try:
+        await _export(source, archive, tenant, signers=signers, keyset=keyset)
+    finally:
+        os.umask(old)
+
+    assert stat.S_IMODE(archive.stat().st_mode) & 0o022 == 0
+
+
+@pytest.mark.asyncio
+async def test_signed_sealed_rerun_same_destination_cleans_stale_blobs(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    await _seed(source, tenant, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+
+    await _export(source, archive, tenant, signers=signers, keyset=keyset, sealer=_sealer())
+    await _export(source, archive, tenant, signers=signers, keyset=keyset, sealer=_sealer())
+
+    verdict = await verify_archive(archive, ArchiveTrust(keyset=keyset))
+    assert verdict.ok, verdict.failures
+    assert verdict.blob_completeness == "pass"
+
+
+@pytest.mark.asyncio
+async def test_object_list_size_bound_checked_before_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import forze_kits.integrations.portability.import_ as import_module
+
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    await _seed(source, tenant, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    calls: list[str] = []
+    original = import_module.verify_strict_file
+
+    def spy(src: Path, relative: str, **kwargs: Any) -> None:
+        calls.append(relative)
+        original(src, relative, **kwargs)
+
+    monkeypatch.setattr(import_module, "verify_strict_file", spy)
+
+    target = _fresh(with_blobs=True)
+    with pytest.raises(CoreException) as refused:
+        await _import(
+            target,
+            archive,
+            tenant=tenant,
+            trust=ArchiveTrust(keyset=keyset),
+            bounds=ArchiveBounds(max_object_list_bytes=10),
+        )
+    assert refused.value.code == "archive_rejected"
+    assert "blobs/attachments/objects.jsonl" not in calls
+
+
+@pytest.mark.asyncio
+async def test_v3_preflight_rejects_blob_name_not_matching_bytes(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    await _seed(source, tenant, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    objects_dir = archive / "blobs" / "attachments" / "objects"
+    (blob,) = list(objects_dir.iterdir())
+    old_name = blob.name
+    fake_name = "0" * 64
+    blob.rename(objects_dir / fake_name)
+
+    object_list = archive / "blobs" / "attachments" / "objects.jsonl"
+    object_list.write_text(object_list.read_text().replace(old_name, fake_name))
+    raw_list = object_list.read_bytes()
+
+    index = archive / "blobs" / "attachments" / "index.jsonl.gz"
+    rows = [json.loads(line) for line in gzip.decompress(index.read_bytes()).splitlines()]
+    for row in rows:
+        if row["sha256"] == old_name:
+            row["sha256"] = fake_name
+    raw_index = _rewrite_index(archive, rows)
+
+    await _edit_and_resign(
+        archive,
+        lambda m: _update_index_manifest(
+            m, index_bytes=raw_index, rows=len(rows), object_list_bytes=raw_list
+        ),
+        signers,
+        keyset,
+    )
+
+    target = _fresh(with_blobs=True)
+    with pytest.raises(CoreException) as refused:
+        await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
+    assert refused.value.code == "archive_rejected"
+    await _assert_no_blobs(target)
+
+
+@pytest.mark.asyncio
+async def test_oversized_decompressed_index_row_rejected_before_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import forze_kits.integrations.portability.format as format_module
+
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    await _seed(source, tenant, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    index = archive / "blobs" / "attachments" / "index.jsonl.gz"
+    rows = [json.loads(line) for line in gzip.decompress(index.read_bytes()).splitlines()]
+    rows[0]["key"] = "k" * 5000
+    raw = _rewrite_index(archive, rows)
+    await _edit_and_resign(
+        archive,
+        lambda m: _update_index_manifest(m, index_bytes=raw, rows=len(rows)),
+        signers,
+        keyset,
+    )
+
+    decoded: list[int] = []
+    original_loads = format_module.orjson.loads
+
+    def spy(line: Any) -> Any:
+        decoded.append(len(line))
+        return original_loads(line)
+
+    monkeypatch.setattr(format_module.orjson, "loads", spy)
+
+    target = _fresh(with_blobs=True)
+    with pytest.raises(CoreException) as refused:
+        await _import(
+            target,
+            archive,
+            tenant=tenant,
+            trust=ArchiveTrust(keyset=keyset),
+            bounds=ArchiveBounds(max_string_bytes=1024),
+        )
+    assert refused.value.code == "archive_rejected"
+    assert decoded == []
+
+
+@pytest.mark.asyncio
+async def test_verify_archive_v2_blob_count_is_stored_objects_on_unsealed_path(
+    tmp_path: Path,
+) -> None:
+    source = _fresh(with_blobs=True)
+    await _seed(source, None, 1, blobs=True)
+    archive = tmp_path / "archive"
+    await _export(source, archive, None)
+
+    index = archive / "blobs" / "attachments" / "index.jsonl.gz"
+    rows = [json.loads(line) for line in gzip.decompress(index.read_bytes()).splitlines()]
+    rows.append({**rows[0], "key": "copy-key"})
+    raw = _rewrite_index(archive, rows)
+
+    manifest_path = archive / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    _update_index_manifest(manifest, index_bytes=raw, rows=len(rows))
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+
+    keyset = _keyset(_entry(_Signer(ML65, 1)))
+    verdict = await verify_archive(archive, ArchiveTrust(keyset=keyset, allow_legacy_unsigned=True))
+    assert verdict.ok, verdict.failures
+    assert verdict.blob_count == 1
+
+
+@pytest.mark.asyncio
+async def test_strict_json_rejects_non_finite_constant(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    await _seed(source, tenant, 1)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    manifest_path = archive / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["quiesce_attestation"] = {"x": float("nan")}
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+    await _resign(archive, signers, keyset)
+
+    target = _fresh()
+    with pytest.raises(CoreException) as refused:
+        await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
+    assert refused.value.code == "archive_rejected"
+
+    verdict = await verify_archive(archive, ArchiveTrust(keyset=keyset))
+    assert not verdict.ok

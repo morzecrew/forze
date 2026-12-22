@@ -395,6 +395,8 @@ def read_rows(
     compression: Compression = "gzip",
     cipher: ArchiveCipher | None = None,
     base_aad: str = "",
+    max_line_bytes: int | None = None,
+    path_label: str | None = None,
 ) -> AsyncGenerator[JsonDict]:
     """Yield each row of a compressed JSONL file, one decoded mapping at a time.
 
@@ -402,36 +404,117 @@ def read_rows(
     of memory — and so the loop yields control between rows. The codec must match what the archive
     was written with (the manifest's ``compression``); when *cipher* is set the bytes are decrypted
     (verifying each ``FZEc`` frame) before decompression, with *base_aad* the file's archive path.
+    When *max_line_bytes* is set, each decompressed line is bounded before it is decoded.
     """
 
     async def _gen() -> AsyncGenerator[JsonDict]:
-        for row in _iter_rows(path, compression, cipher, base_aad):
+        for row in _iter_rows(
+            path,
+            compression,
+            cipher,
+            base_aad,
+            max_line_bytes=max_line_bytes,
+            path_label=path_label,
+        ):
             yield row
 
     return _gen()
 
 
 def _iter_rows(
-    path: Path, compression: Compression, cipher: ArchiveCipher | None, base_aad: str
+    path: Path,
+    compression: Compression,
+    cipher: ArchiveCipher | None,
+    base_aad: str,
+    *,
+    max_line_bytes: int | None = None,
+    path_label: str | None = None,
 ) -> Iterator[JsonDict]:
-    for line in _iter_lines(path, compression, cipher, base_aad):
+    for line in _iter_lines(
+        path,
+        compression,
+        cipher,
+        base_aad,
+        max_line_bytes=max_line_bytes,
+        path_label=path_label,
+    ):
         if line.strip():
             yield orjson.loads(line)
 
 
 def _iter_lines(
-    path: Path, compression: Compression, cipher: ArchiveCipher | None, base_aad: str
+    path: Path,
+    compression: Compression,
+    cipher: ArchiveCipher | None,
+    base_aad: str,
+    *,
+    max_line_bytes: int | None = None,
+    path_label: str | None = None,
 ) -> Iterator[bytes]:
     with _open_source(path, cipher, base_aad) as source:
         if compression == "gzip":
             with gzip.GzipFile(fileobj=source, mode="rb") as handle:
-                yield from handle
+                if max_line_bytes is None:
+                    yield from handle
+                else:
+                    yield from _bounded_lines(handle, max_line_bytes, path_label)
 
         elif compression == "none":
-            yield from source
+            if max_line_bytes is None:
+                yield from source
+            else:
+                yield from _bounded_lines(source, max_line_bytes, path_label)
 
         else:  # zstd
-            yield from io.BufferedReader(_require_zstd().ZstdDecompressor().stream_reader(source))
+            reader = io.BufferedReader(_require_zstd().ZstdDecompressor().stream_reader(source))
+            if max_line_bytes is None:
+                yield from reader
+            else:
+                yield from _bounded_lines(reader, max_line_bytes, path_label)
+
+
+def _bounded_lines(handle: Any, max_line_bytes: int, path_label: str | None) -> Iterator[bytes]:
+    """Yield lines from a decompressed stream, refusing one longer than *max_line_bytes*.
+
+    Reads bounded chunks and only accumulates up to the bound, so a small compressed row cannot
+    force the whole decompressed line into memory before the refusal.
+    """
+
+    buf = bytearray()
+
+    while True:
+        chunk = handle.read(1 << 16)
+
+        if not chunk:
+            if buf:
+                yield bytes(buf)
+            return
+
+        start = 0
+
+        while start < len(chunk):
+            end = chunk.find(b"\n", start)
+
+            if end == -1:
+                buf.extend(chunk[start:])
+                if len(buf) > max_line_bytes:
+                    raise archive_rejected(
+                        f"decompressed row exceeds {max_line_bytes}-byte bound",
+                        check="index",
+                        path=path_label,
+                    )
+                break
+
+            buf.extend(chunk[start : end + 1])
+            if len(buf) > max_line_bytes:
+                raise archive_rejected(
+                    f"decompressed row exceeds {max_line_bytes}-byte bound",
+                    check="index",
+                    path=path_label,
+                )
+            yield bytes(buf)
+            buf.clear()
+            start = end + 1
 
 
 def _open_source(path: Path, cipher: ArchiveCipher | None, base_aad: str) -> BinaryIO:

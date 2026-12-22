@@ -60,6 +60,7 @@ from .format import (
     archive_rejected,
     assert_archive_root,
     data_suffix,
+    file_sha256,
     open_nofollow,
     read_blob,
     read_rows,
@@ -552,6 +553,12 @@ class ArchiveImporter:
                 f"Archive was sealed with {enc.algorithm!r}, but the provided sealer uses "
                 f"{self.sealer.aead.algorithm!r}. Import needs the AEAD the archive was written with."
             )
+
+        if self.policy is not None:
+            suite = v1_suite(enc.algorithm, chunked=True).id
+
+            if not self.policy.permits("read", suite):
+                raise exc.validation("Crypto suite not permitted", code="core.crypto.policy_denied")
 
         if not 1 <= enc.chunk_size <= self.max_chunk_size:
             raise exc.validation(
@@ -1447,7 +1454,7 @@ def _parse_signed_manifest(raw: bytes, bounds: ArchiveBounds) -> SignedManifest:
         data = strict_json_loads(raw)
     except ValueError as error:
         raise archive_rejected(
-            f"manifest failed strict JSON parse: {error}", check="parse", path="manifest.json"
+            "manifest failed strict JSON parse", check="parse", path="manifest.json"
         ) from error
 
     _check_overlong_strings(data, bounds.max_string_bytes, "manifest.json")
@@ -1464,7 +1471,9 @@ def _parse_signed_manifest(raw: bytes, bounds: ArchiveBounds) -> SignedManifest:
         manifest = SignedManifest.model_validate(data)
     except ValidationError as error:
         raise archive_rejected(
-            f"manifest failed strict validation: {error}", check="parse", path="manifest.json"
+            "manifest failed strict validation (unknown or invalid field)",
+            check="parse",
+            path="manifest.json",
         ) from error
 
     if len(manifest.files) + len(manifest.support_files) > bounds.max_files:
@@ -1683,7 +1692,7 @@ def _parse_object_list(raw: bytes, *, path: str) -> dict[str, tuple[int, str]]:
             row = strict_json_loads(line.encode("utf-8"))
         except ValueError as error:
             raise archive_rejected(
-                f"object list row failed strict parse: {error}",
+                "object list row failed strict parse",
                 check="object_list",
                 path=path,
             ) from error
@@ -1738,6 +1747,17 @@ def _verify_v3_bytes(
         )
 
     for support in manifest.support_files:
+        parts = support.path.split("/")
+        if (
+            parts[-1] == "objects.jsonl"
+            and len(parts) >= 3
+            and support.size > bounds.max_object_list_bytes
+        ):
+            raise archive_rejected(
+                "object list exceeds size bound", check="bounds", path=support.path
+            )
+
+    for support in manifest.support_files:
         verify_strict_file(
             src,
             support.path,
@@ -1752,10 +1772,6 @@ def _verify_v3_bytes(
         parts = support.path.split("/")
         if parts[-1] != "objects.jsonl" or len(parts) < 3:
             continue
-        if support.size > bounds.max_object_list_bytes:
-            raise archive_rejected(
-                "object list exceeds size bound", check="bounds", path=support.path
-            )
         with open_nofollow(src / support.path) as handle:
             raw = handle.read(bounds.max_object_list_bytes + 1)
         if len(raw) > bounds.max_object_list_bytes:
@@ -1785,6 +1801,13 @@ def _verify_v3_bytes(
                 expected_digest=digest,
                 check="blob_digest",
             )
+            actual_name = file_sha256(archive_path(src, blob_rel))
+            if actual_name != sha256:
+                raise archive_rejected(
+                    f"blob SHA-256 name mismatch (listed {sha256[:12]}…, file {actual_name[:12]}…)",
+                    check="blob_name",
+                    path=blob_rel,
+                )
 
     return object_lists, sum(len(entries) for entries in object_lists.values())
 
@@ -1812,6 +1835,44 @@ def _assert_no_unlisted_v3(
             )
 
 
+def _assert_v3_index_inventory(
+    manifest: SignedManifest,
+    sections: list[tuple[ScopeSection, list[ArchiveFile | SignedArchiveFile]]],
+    object_lists: dict[tuple[str, str], dict[str, tuple[int, str]]],
+) -> None:
+    """Every declared storage index has an object list, and every list has an index."""
+
+    scope_sections_ = [section for section, _files in sections]
+    used: set[tuple[str, str]] = set()
+
+    for archive_file in manifest.files:
+        section, inner = _section_owner(archive_file.path, scope_sections_)
+        parts = inner.split("/")
+
+        if parts[0] != "blobs" or len(parts) != 3 or not parts[2].startswith("index"):
+            continue
+
+        route = parts[1]
+        key = (section.prefix, route)
+
+        if key not in object_lists:
+            raise archive_rejected(
+                "storage route index has no plaintext object list",
+                check="index",
+                path=archive_file.path,
+            )
+
+        used.add(key)
+
+    for key in object_lists:
+        if key not in used:
+            raise archive_rejected(
+                "object list belongs to no storage route index",
+                check="index",
+                path=f"{key[0]}blobs/{key[1]}/objects.jsonl",
+            )
+
+
 async def _check_v3_indexes(
     src: Path,
     manifest: SignedManifest,
@@ -1820,6 +1881,7 @@ async def _check_v3_indexes(
     object_lists: dict[tuple[str, str], dict[str, tuple[int, str]]],
     bounds: ArchiveBounds,
 ) -> None:
+    _assert_v3_index_inventory(manifest, sections, object_lists)
     scope_sections_ = [section for section, _files in sections]
     used: set[tuple[str, str]] = set()
 
@@ -1850,6 +1912,8 @@ async def _check_v3_indexes(
             compression=manifest.compression,
             cipher=cipher,
             base_aad=section.file_aad(archive_file.path),
+            max_line_bytes=bounds.max_string_bytes,
+            path_label=archive_file.path,
         ):
             row_count += 1
 
@@ -1865,6 +1929,13 @@ async def _check_v3_indexes(
             if not isinstance(row, dict):
                 raise archive_rejected(
                     "index row is not an object", check="index", path=archive_file.path
+                )
+
+            if not isinstance(row.get("key"), str):
+                raise archive_rejected(
+                    "index row is missing its string key",
+                    check="index",
+                    path=archive_file.path,
                 )
 
             sha256 = row.get("sha256")
@@ -2052,7 +2123,17 @@ async def verify_archive(
                     blob_completeness = "unknown"
                 else:
                     index_check = "unknown"
-                    blob_completeness = "pass" if bytes_ok else "fail"
+                    try:
+                        _assert_v3_index_inventory(manifest, sections, object_lists)
+                        blob_completeness = "pass" if bytes_ok else "fail"
+                    except CoreException as error:
+                        fail(
+                            "index",
+                            error.summary,
+                            path=_error_path(error),
+                            code=error.code,
+                        )
+                        blob_completeness = "fail"
 
             else:
                 try:
@@ -2132,7 +2213,7 @@ async def verify_archive(
 
         if manifest_v2.encryption is None:
             try:
-                blob_count = await _verify_v2_unsealed_blobs(src, manifest_v2)
+                await _verify_v2_unsealed_blobs(src, manifest_v2)
                 index_check = "pass"
                 blob_completeness = "pass"
             except CoreException as error:
@@ -2204,8 +2285,7 @@ def _wire_check_v2(src: Path, manifest: Manifest) -> None:
             raise exc.precondition(f"Archive contains unlisted file {relative!r}.")
 
 
-async def _verify_v2_unsealed_blobs(src: Path, manifest: Manifest) -> int:
-    count = 0
+async def _verify_v2_unsealed_blobs(src: Path, manifest: Manifest) -> None:
     for entry in manifest.files:
         relative = Path(entry.path)
         parts = relative.parts
@@ -2218,8 +2298,6 @@ async def _verify_v2_unsealed_blobs(src: Path, manifest: Manifest) -> int:
             if _SHA256_HEX.fullmatch(sha256) is None:
                 raise exc.precondition("Archive blob index row names no SHA-256 object.")
             verify_file(archive_path(src, (parent / "objects" / sha256).as_posix()), sha256)
-            count += 1
-    return count
 
 
 def _count_v2_objects(src: Path) -> int:

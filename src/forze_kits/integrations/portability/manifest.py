@@ -268,12 +268,20 @@ def _no_duplicate_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _reject_constant(value: str) -> Any:
+    raise ValueError("non-finite JSON constant")
+
+
 def strict_json_loads(raw: bytes) -> Any:
-    """Parse JSON bytes refusing duplicate object members and non-UTF-8 input."""
+    """Parse JSON bytes refusing duplicate members, non-finite constants and non-UTF-8 input."""
 
     try:
         text = raw.decode("utf-8")
-        return json.loads(text, object_pairs_hook=_no_duplicate_members)
+        return json.loads(
+            text,
+            object_pairs_hook=_no_duplicate_members,
+            parse_constant=_reject_constant,
+        )
 
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
         raise ValueError(str(error)) from error
@@ -332,7 +340,7 @@ def parse_signature_file(raw: bytes, *, max_signatures: int) -> tuple[Signature,
         document = _SignatureFile.model_validate(strict_json_loads(raw))
 
     except Exception as error:
-        raise ValueError(f"signature file failed strict parse: {error}") from error
+        raise ValueError("signature file failed strict parse") from error
 
     if not document.signatures:
         raise ValueError("signature file holds no signatures")
