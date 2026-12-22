@@ -62,6 +62,51 @@ from .posture import ProductionPosture, WiringFinding
 # ----------------------- #
 
 
+def _refuse_shared_crypto_secrets(deps: FrozenDepsRegistry) -> None:
+    """Refuse evidence reporting a secret shared across purposes, unless a policy judges it.
+
+    A policy that asks for ``shared_with: none`` (the strict presets) owns that judgement, so
+    its findings keep their shape; otherwise a shared secret is a configuration error here.
+    """
+
+    assessment = deps.crypto_assessment
+
+    if assessment is None:
+        return
+
+    policy = deps.store.plain_deps.get(CryptoPolicyDepKey)
+
+    if (
+        isinstance(policy, CryptoPolicy)
+        and policy.mode == "enforce"
+        and any(
+            requirement.required_parameters.get("shared_with") == "none"
+            for requirement in policy.requirements
+        )
+    ):
+        return
+
+    shared = sorted(
+        {
+            (record.component, str(record.parameters["shared_with"]))
+            for record in assessment.evidence
+            if record.parameters.get("shared_with") not in (None, "none")
+        }
+    )
+
+    if not shared:
+        return
+
+    pairs = "; ".join(
+        f"{component} shares its secret with {others}" for component, others in shared
+    )
+
+    raise exc.configuration(
+        f"Secrets must serve one purpose each: {pairs}. Give each purpose its own secret.",
+        code="core.crypto.shared_secret_reused",
+    )
+
+
 class DeploymentProfile(StrEnum):
     """Declared deployment posture, consulted by assembly-time validation.
 
@@ -388,6 +433,8 @@ class ExecutionRuntime:
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "allow_unregistered")
+
+        _refuse_shared_crypto_secrets(self.deps)
 
         findings = (*self.deps.posture_findings, *self.__unmet)
 

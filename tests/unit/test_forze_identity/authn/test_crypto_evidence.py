@@ -895,11 +895,12 @@ def test_a_module_with_no_route_reports_nothing() -> None:
 
 
 @pytest.mark.parametrize("policy", [None, COMPATIBLE], ids=["no_policy", "compatible"])
-def test_the_freeze_keeps_the_records_and_refuses_nothing_by_default(
+def test_the_freeze_keeps_the_records_and_the_runtime_refuses_shared_secrets_by_default(
     policy: CryptoPolicy | None,
 ) -> None:
     # A 16-byte refresh token and API key, one secret in two peppers, unnamed peppers and a
-    # kid-less HS256 issuer: every row 2 refusal, none of them refused without a policy asking.
+    # kid-less HS256 issuer: the freeze records them all, and the runtime refuses only the
+    # shared secret by default; the rest wait for a policy that asks.
     module = _module(
         _kernel(
             refresh_token=RefreshTokenConfig(length=16),
@@ -925,10 +926,13 @@ def test_the_freeze_keeps_the_records_and_refuses_nothing_by_default(
         f for f in frozen.crypto_assessment.findings if (f.component or "").startswith("authn.")
     ]
 
-    build_runtime(
-        (module, crypto),
-        posture=ProductionPosture(settings=_Settings(env="production"), environment="env"),
-    )
+    with pytest.raises(CoreException) as refused:
+        build_runtime(
+            (module, crypto),
+            posture=ProductionPosture(settings=_Settings(env="production"), environment="env"),
+        )
+
+    assert refused.value.code == "core.crypto.shared_secret_reused"
 
 
 # ....................... #

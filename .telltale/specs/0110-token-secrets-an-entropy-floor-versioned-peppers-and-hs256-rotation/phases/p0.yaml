@@ -8,3 +8,7 @@ entries:
 - n: 1
   at: "2026-12-13T19:26:20Z"
   audit: "2 LOCKED rows: 2 hold, 0 not built, 0 superseded, 0 contradict"
+- n: 2
+  at: "2026-12-22T16:12:21Z"
+  note: |-
+    Row 1 settled defaults built (base 333d14421): MIN_TOKEN_BYTES stays 16 this release and check_token_length plus token/key minting log authn.token_length.min_token_bytes_raising for lengths 16..31, naming the warn-then-raise 16->32 move; secrets shared across purposes are refused when the runtime is built via core.crypto.shared_secret_reused, reusing the authn_crypto_evidence shared_with detection, while a policy that judges shared_with (strict presets) keeps its findings shape.

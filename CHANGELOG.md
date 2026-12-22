@@ -115,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Secrets shared across purposes are refused when the runtime is built,** raising `configuration` (`core.crypto.shared_secret_reused`) naming the components and no value; enforcing strict presets keep their own findings. **Breaking** for a deployment sharing one secret across authn fields: give each purpose its own.
+
 - **Under `reject_plaintext`, a searchable value shaped like ciphertext that fails to authenticate raises `core.crypto.deterministic_auth_failed`, as it does without strict mode, and is not counted as refused plaintext.** **Breaking** for code matching `core.crypto.plaintext_rejected` on such a value.
 
 - **A production posture refuses crypto test doubles as `crypto:synthetic:<component>`, and custom or seeded entropy at boot.** **Breaking:** exempt `crypto:synthetic:crypto.kms.mock` and `crypto:synthetic:crypto.deterministic` in place of `key_management:mock` and `deterministic_cipher:mock`.
@@ -173,6 +175,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An `Aead` outside the suite catalogue is refused.** **Breaking:** building a `Keyring` or `EnvelopeCipher` over one, or wiring a `CryptoDepsModule` with one, raises `configuration` (`core.crypto.aead_uncatalogued`) instead of warning. Re-seal its values under `AesGcmAead` or `ChaCha20Poly1305Aead` before upgrading.
 
 ### Deprecated
+
+- **Token and API-key lengths from 16 to 31 bytes are deprecated under the 16-byte `MIN_TOKEN_BYTES` default.** Building a config or minting under one logs a warning that the floor moves 16→32 by warn-then-raise, one release warning then raising; the shipped defaults are already 32.
 
 - **An `Aead` outside the suite catalogue is deprecated.** A keyring or `EnvelopeCipher` built over one keeps opening only its own values and logs a warning; a later release refuses it at wiring. Wire `AesGcmAead` or `ChaCha20Poly1305Aead`.
 

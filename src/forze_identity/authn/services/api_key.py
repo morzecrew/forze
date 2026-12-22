@@ -8,7 +8,7 @@ import attrs
 from forze.base.exceptions import exc
 from forze.base.primitives import secure_random_bytes
 
-from ._hmac_token import PepperRing, as_pepper_ring, check_token_length
+from ._hmac_token import PepperRing, _warn_short_token_length, as_pepper_ring, check_token_length
 
 # ----------------------- #
 
@@ -71,7 +71,9 @@ class ApiKeyService:
     # ....................... #
 
     def generate_key(self, *, prefix: str | None = None) -> str | tuple[str, str]:
-        raw = secure_random_bytes(self.config.length)
+        length = self.config.length
+        _warn_short_token_length("ApiKeyConfig.length", length)
+        raw = secure_random_bytes(length)
         key = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
         actual_prefix = self.config.prefix if prefix is None else prefix
