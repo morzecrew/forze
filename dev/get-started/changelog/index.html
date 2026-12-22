@@ -12150,6 +12150,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Signed portability archives (format 3).</strong> Pass <code>signers</code> and <code>keyset</code> to <code>export_archive</code> / <code>ArchiveExporter</code> and the archive becomes format <code>"3"</code>: a detached <code>manifest.sig</code> over the exact <code>manifest.json</code> bytes, with per-file size and SHA-384 digests, plaintext per-route object lists, <code>export_id</code>, <code>created_at</code>, <code>signature_policy</code> and <code>support_files</code>. <code>ArchiveImporter</code> takes <code>trust=ArchiveTrust(keyset, pinned=..., allow_legacy_unsigned=..., max_age=...)</code>; the report gains <code>authenticity</code>, <code>export_id</code> and <code>signed_by</code>. Every byte and the storage indexes verify before the first write, and no DEK unwraps before every byte verified. <code>verify_archive()</code> checks an archive offline with no <abbr title="Key Management Service">KMS</abbr> or network. Format 2 stays the default and byte-identical; <code>core.crypto.policy_denied</code> refuses signed-archive and encryption-suite violations.</p>
+</li>
+<li>
 <p><strong>Crypto suite and assurance types.</strong> A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; <code>KeyIdentity</code> names one resolved key version; <code>CryptoPolicy</code>, the report-mode <code>COMPATIBLE</code> preset and <code>assess()</code> judge evidence against requirements. Nothing is wired into a runtime yet.</p>
 </li>
 <li>

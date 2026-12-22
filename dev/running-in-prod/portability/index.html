@@ -2512,6 +2512,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#signed-archives" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Signed archives
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#same-content-different-bytes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7051,6 +7062,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#signed-archives" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Signed archives
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#same-content-different-bytes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7375,6 +7397,107 @@ request. A full-system export always carries them — moving a live system means
 moving its sessions.</p>
 <p>Archives are gzip-compressed by default; <code>compression="zstd"</code> needs the
 <code>forze[zstd]</code> extra and fails closed without it.</p>
+<h2 id="signed-archives">Signed archives<a class="headerlink" href="#signed-archives" title="Permanent link">&para;</a></h2>
+<p>An archive can prove who exported it and that no byte was edited since. Signing is <strong>opt-in</strong>:
+pass <code>signers</code> and the <code>keyset</code> they belong to, and the exporter writes format <code>"3"</code> with a
+detached <code>manifest.sig</code> over the exact <code>manifest.json</code> bytes. Export without signers keeps
+writing format <code>"2"</code>, byte for byte as before.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto.signing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">Keyset</span><span class="p">,</span>
+    <span class="n">KeysetEntry</span><span class="p">,</span>
+    <span class="n">SignaturePolicy</span><span class="p">,</span>
+    <span class="n">SignatureRequirement</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.integrations.portability</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">ArchiveTrust</span><span class="p">,</span>
+    <span class="n">export_archive</span><span class="p">,</span>
+    <span class="n">import_archive</span><span class="p">,</span>
+    <span class="n">verify_archive</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">keyset</span> <span class="o">=</span> <span class="n">Keyset</span><span class="p">(</span>
+    <span class="n">trust_domain</span><span class="o">=</span><span class="s2">"portability"</span><span class="p">,</span>
+    <span class="n">policy</span><span class="o">=</span><span class="n">SignaturePolicy</span><span class="p">(</span>
+        <span class="n">requirements</span><span class="o">=</span><span class="p">(</span>
+            <span class="n">SignatureRequirement</span><span class="p">(</span><span class="n">family</span><span class="o">=</span><span class="s2">"ml-dsa"</span><span class="p">,</span> <span class="n">suites</span><span class="o">=</span><span class="nb">frozenset</span><span class="p">({</span><span class="s2">"fzsig1/ml-dsa-65"</span><span class="p">})),</span>
+        <span class="p">)</span>
+    <span class="p">),</span>
+    <span class="n">entries</span><span class="o">=</span><span class="p">(</span><span class="n">KeysetEntry</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="n">signer</span><span class="o">.</span><span class="n">verification_key</span><span class="p">,</span> <span class="n">status</span><span class="o">=</span><span class="s2">"active"</span><span class="p">,</span> <span class="n">custody</span><span class="o">=</span><span class="s2">"software"</span><span class="p">),),</span>
+<span class="p">)</span>
+
+<span class="k">async</span> <span class="k">with</span> <span class="n">source</span><span class="o">.</span><span class="n">scope</span><span class="p">():</span>
+    <span class="k">await</span> <span class="n">export_archive</span><span class="p">(</span>
+        <span class="n">source</span><span class="p">,</span> <span class="n">dest</span><span class="p">,</span> <span class="n">scope</span><span class="o">=</span><span class="n">scope</span><span class="p">,</span> <span class="n">signers</span><span class="o">=</span><span class="p">(</span><span class="n">signer</span><span class="p">,),</span> <span class="n">keyset</span><span class="o">=</span><span class="n">keyset</span>
+    <span class="p">)</span>
+
+<span class="k">async</span> <span class="k">with</span> <span class="n">target</span><span class="o">.</span><span class="n">scope</span><span class="p">():</span>
+    <span class="n">report</span> <span class="o">=</span> <span class="k">await</span> <span class="n">import_archive</span><span class="p">(</span>
+        <span class="n">target</span><span class="p">,</span> <span class="n">dest</span><span class="p">,</span> <span class="n">tenant</span><span class="o">=</span><span class="n">tenant</span><span class="p">,</span> <span class="n">trust</span><span class="o">=</span><span class="n">ArchiveTrust</span><span class="p">(</span><span class="n">keyset</span><span class="o">=</span><span class="n">keyset</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="k">assert</span> <span class="n">report</span><span class="o">.</span><span class="n">authenticity</span> <span class="o">==</span> <span class="s2">"verified"</span>
+</code></pre></div>
+<p>The importer's keyset is <strong>provisioned out of band</strong> — a config file or release bundle you
+control — and never read from the archive: the archive's <code>signature_policy</code> only claims a trust
+domain and epoch, and a claim is checked against the keyset, never used to choose it. A keyset
+loaded from the same bucket as the archive verifies nothing. Rotated keys stay in the current
+keyset as <code>verify_only</code>; for a restore that needs an older epoch's keys or policy, pin that keyset
+with <code>ArchiveTrust(keyset=current, pinned=older)</code>. The archive's epoch never selects a pin, and a
+key the current keyset lists as <code>revoked</code> is refused under a pinned keyset too. <code>ArchiveTrust</code>
+refuses at construction a pinned keyset of another trust domain or an epoch above <code>keyset</code>'s.</p>
+<p>The report's <code>authenticity</code> says which column the import fell in; a log line says the same, so
+<code>legacy_unsigned</code> is never silent:</p>
+<table>
+<thead>
+<tr>
+<th>Importer</th>
+<th>Format 3 (<code>manifest.sig</code> present)</th>
+<th>Format 2 (no signature)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>trust</code> set</td>
+<td><code>verified</code>, or refused</td>
+<td>refused (<code>archive_unsigned_refused</code>), unless <code>allow_legacy_unsigned=True</code>, then <code>legacy_unsigned</code></td>
+</tr>
+<tr>
+<td><code>trust</code> unset</td>
+<td><code>unverified</code> (signature not checked)</td>
+<td><code>legacy_unsigned</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>allow_legacy_unsigned</code> exists only to migrate off format-2 archives: it reopens the downgrade in
+which an attacker rewrites the whole archive as an unsigned format 2. Leave it off in steady
+state and turn it on only while importing known legacy archives, then off again. A crypto policy
+with a signature requirement scoped to <code>archive</code> refuses an unsigned export, a trust-less import
+and every format-2 import with <code>core.crypto.policy_denied</code>, whatever <code>allow_legacy_unsigned</code>
+says: under that policy only a <code>verified</code> archive imports. The same policy's <code>suites</code> refuse an
+encryption suite it does not permit before the <abbr title="Key Management Service">KMS</abbr> is asked to unwrap anything.</p>
+<p>Format 3 adds <code>export_id</code>, <code>created_at</code>, every data file's <code>size</code> and SHA-384 <code>digest</code>, the
+encryption <code>suite</code>, <code>signature_policy</code>, and <code>support_files</code> (the spec shapes and each storage
+route's plaintext <code>objects.jsonl</code>). No write reaches the target until bounds, authenticity, strict
+parsing, claims, the existing tenant and fingerprint anchors, paths, every file and blob digest,
+the encryption suite and the storage indexes have passed; no data key is unwrapped before every
+byte verified. That costs one extra read pass over the blobs, by design. Bounds are importer
+configuration (<code>ArchiveImporter(bounds=ArchiveBounds(...))</code>): a manifest of 16 MiB, a signature
+file of 256 KiB, a 100,000-entry file cap, a 16 MiB object list and a 4 MiB decompressed
+index-row bound by default.</p>
+<p>For a check with no database, <abbr title="Key Management Service">KMS</abbr> or network, use <code>verify_archive</code> with keys provisioned outside
+the deployment. It verifies every byte of a format-3 archive (sealed or not), reports the export
+id, creation time, signers, scope claim and counts, and marks what it cannot check <code>unknown</code>
+rather than passing it: the match with a target (step 5 always), the index check of a sealed
+archive, and blob completeness of a sealed format-2 archive. It never decrypts. For a format-2
+archive, <code>blob_count</code> is the number of stored object files on both sealed and unsealed paths
+(offline verification never decrypts); <code>ImportReport.total_blobs</code> counts index rows, which can
+differ when keys share an object.</p>
+<div class="highlight"><pre><span></span><code><span class="n">verdict</span> <span class="o">=</span> <span class="k">await</span> <span class="n">verify_archive</span><span class="p">(</span><span class="n">dest</span><span class="p">,</span> <span class="n">ArchiveTrust</span><span class="p">(</span><span class="n">keyset</span><span class="o">=</span><span class="n">keyset_from_file</span><span class="p">))</span>
+<span class="k">assert</span> <span class="n">verdict</span><span class="o">.</span><span class="n">ok</span><span class="p">,</span> <span class="n">verdict</span><span class="o">.</span><span class="n">failures</span>
+</code></pre></div>
+<p><strong>A signature proves who exported, not that the import is authorized.</strong> The scope anchors still
+apply: <code>tenant</code> is required for a per-tenant archive (and refused for a full-system one), and
+<code>expect_tenants</code>, when supplied, cross-checks a full-system archive's section list. A valid
+signature says which key signed the manifest, not that this target meant to import that tenant.</p>
 <h2 id="same-content-different-bytes">Same content, different bytes<a class="headerlink" href="#same-content-different-bytes" title="Permanent link">&para;</a></h2>
 <p>Two exports of the same data are rarely the same file: row order follows the
 backend's cursors, compression and sealing differ per run, and byte identity

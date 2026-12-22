@@ -7242,6 +7242,7 @@ signatures against a policy that can require both.</p>
 </ul>
 <p>The signer side calls <code>sign_payload</code>; the verifier side calls <code>SignatureVerifier.verify</code>. Both
 read the same keyset.</p>
+<p>The first consumer is the portability plane's <a href="../../running-in-prod/portability/#signed-archives">signed archives</a>: format <code>"3"</code> manifests signed over their exact bytes in a detached <code>manifest.sig</code>.</p>
 <h2 id="sign-and-verify">Sign and verify<a class="headerlink" href="#sign-and-verify" title="Permanent link">&para;</a></h2>
 <p>A local signer keeps its key in a passphrase-sealed file, apart from the master-key file:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto.signing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>

@@ -6845,6 +6845,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#portability-archive-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Portability archive codes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7036,6 +7047,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Crypto codes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#portability-archive-codes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Portability archive codes
       </span>
     </span>
   </a>
@@ -7398,7 +7420,7 @@ primitives:</p>
 <tr>
 <td><code>core.crypto.policy_denied</code></td>
 <td><code>validation</code>; <code>configuration</code> at wiring</td>
-<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite; <code>ensure_evidence()</code> in enforce mode, when the component's current evidence fails a requirement; the keyring or the deterministic cipher, sealing or opening under a suite the security floor withdrew from that operation; as <code>configuration</code>, freezing deps whose policy's <code>suites</code> do not permit a suite a component uses, such as an access-token signer's</td>
+<td><code>CryptoPolicy.require</code>, when the policy does not let the operation use the suite; an unsigned portability export, trust-less import or format-2 import under a policy requiring signed archives, and an archive encryption suite the policy forbids; <code>ensure_evidence()</code> in enforce mode, when the component's current evidence fails a requirement; the keyring or the deterministic cipher, sealing or opening under a suite the security floor withdrew from that operation; as <code>configuration</code>, freezing deps whose policy's <code>suites</code> do not permit a suite a component uses, such as an access-token signer's</td>
 </tr>
 <tr>
 <td><code>core.crypto.key_purpose_mismatch</code></td>
@@ -7463,7 +7485,7 @@ primitives:</p>
 <tr>
 <td><code>core.crypto.signature_invalid</code></td>
 <td><code>authentication</code></td>
-<td>an ML-DSA signature does not verify, a signature, context or mu of the wrong length included; a signature set is refused (below)</td>
+<td>an ML-DSA signature does not verify, a signature, context or mu of the wrong length included; a signature set is refused (below); a signed portability archive's manifest signature or key is refused</td>
 </tr>
 <tr>
 <td><code>core.crypto.key_invalid</code></td>
@@ -7528,6 +7550,37 @@ a suite mismatch, a revoked entry and an unmet policy included, under one summar
 <code>VerificationKey</code>, <code>SignatureRequirement</code>, <code>SignaturePolicy</code>, <code>KeysetEntry</code> or <code>Keyset</code> that is
 malformed raises <code>core.crypto.policy_declaration</code>, and a public key of the wrong length
 <code>core.crypto.key_invalid</code>.</p>
+<h2 id="portability-archive-codes">Portability archive codes<a class="headerlink" href="#portability-archive-codes" title="Permanent link">&para;</a></h2>
+<p>Signed portability archives (<a href="../../running-in-prod/portability/#signed-archives">Signed archives</a>)
+raise these <code>precondition</code> codes and never carry file contents; <code>archive_rejected</code> also names the
+failing check and path, plus <code>core.crypto.signature_invalid</code> for a signature set that does not
+verify and <code>core.crypto.policy_denied</code> for a policy refusal:</p>
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Kind</th>
+<th>Raised for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>archive_signature_missing</code></td>
+<td><code>precondition</code></td>
+<td>a format-3 manifest with no <code>manifest.sig</code></td>
+</tr>
+<tr>
+<td><code>archive_unsigned_refused</code></td>
+<td><code>precondition</code></td>
+<td>a format-2 archive imported with trust settings and <code>allow_legacy_unsigned</code> off</td>
+</tr>
+<tr>
+<td><code>archive_rejected</code></td>
+<td><code>precondition</code></td>
+<td>a format-3 bounds, parse, path, duplicate, symlink, unlisted-file, size, digest, index, claim or encryption-record check failed</td>
+</tr>
+</tbody>
+</table>
 
 
 
