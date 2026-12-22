@@ -28,3 +28,7 @@ entries:
   at: "2026-12-22T19:35:21Z"
   note: |-
     PR #1220 round 6 at eb15d8b9c: staged signed export replacement in 0700 sibling + atomic swap (prior archive survives failed replacement), added distinct ArchiveBounds.max_index_row_bytes used for bounded index decompression, validated content_type/tags in index preflight; fixed in 4373c2b with 3 red-at-base repro tests.
+- n: 7
+  at: "2026-12-22T19:48:45Z"
+  note: |-
+    PR #1220 round 7 at 2fd7e06b9: fixed Greptile P1 unrelated-file deletion in signed replacement in 43f49cc by preflighting existing destination against archive layout (refuse sentinel/unexpected entries, keep valid archive reruns and symlink/0700 invariants); red-at-base repro test added.
