@@ -1177,6 +1177,8 @@ def test_passkey_records_carry_not_enforced_and_never_pass() -> None:
         purpose=SIGNATURE,
         permitted_suites=frozenset({SuiteId("cose/eddsa")}),
     )
-    assert _findings(tuple(records), requirement) == {
-        "authn.webauthn.example.com": ("unknown", "not_enforced")
-    }
+    findings = _findings(tuple(records), requirement)
+    assert list(findings) == ["authn.webauthn.example.com"]
+    status, reason = findings["authn.webauthn.example.com"]
+    assert status == "unknown"
+    assert reason == "not_enforced"

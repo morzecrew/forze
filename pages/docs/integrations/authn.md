@@ -1648,11 +1648,13 @@ access-token signer has a `kid`. A record that reports otherwise fails with
 `crypto:mac:authn.refresh_token` for an unnamed refresh pepper. See
 [the strict presets](../running-in-prod/production-posture.md#crypto-assurance).
 
-**Signatures are judged by suite.** An `MlDsaSigner`, and a passkey on an ML-DSA algorithm,
-pass `PQ_STANDARD`'s `signature` requirement, which asks for `pq_signature`. `PQ_HIGH` also asks
-for `remote` custody and `verified` evidence, which neither reports. RS256, ES256 and EdDSA fail
-the requirement with `property_missing`, and a `legacy_suites` entry does not change that. To
-accept a classical suite for a while, name the suites in the requirement instead:
+**Signatures are judged by suite.** An `MlDsaSigner` passes `PQ_STANDARD`'s `signature`
+requirement, which asks for `pq_signature`. `PQ_HIGH` also asks for `remote` custody and
+`verified` evidence, which an `MlDsaSigner` does not report. A passkey on an ML-DSA algorithm
+has the suite, but its record carries `not_enforced` and so reads `unknown`, never `pass`;
+classical RS256, ES256 and EdDSA passkey records fail with `property_missing`, and a
+`legacy_suites` entry does not change that. To accept a classical suite for a while, name the
+suites in the requirement instead:
 
 ```python
 from datetime import UTC, datetime
