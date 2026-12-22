@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa,
 from jwt.utils import base64url_encode
 
 from forze.application.contracts.authn import AuthnContext
+from forze.application.contracts.crypto import CryptoPolicy, SecurityFloorState
 from forze.base.crypto.mldsa import MlDsaParameterSet, MlDsaVerifyingKey
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import monotonic, utcnow
@@ -28,9 +29,9 @@ from .webauthn import b64url_decode
 _MAX_VERIFY_CACHE_TTL: Final[timedelta] = timedelta(minutes=5)
 """The longest a verified token's signature and claims may be reused, as for the OIDC caches."""
 
-_Verified = tuple[float, str | None, tuple[Any, ...], dict[str, Any]]
-"""A remembered verification: its monotonic deadline, the header ``kid``, what ``jwt.decode``
-read besides the token (key, algorithm, issuer, audience) and the claims it returned."""
+_Verified = tuple[float, tuple[Any, ...], dict[str, Any]]
+"""A remembered verification: its monotonic deadline, its cache inputs (header ``kid``, suite,
+key, issuer, audience, floor revision) and the claims it returned."""
 
 _IMMUTABLE_KEY: Final = (
     str,
@@ -266,10 +267,10 @@ class AccessTokenConfig:
 
     verify_cache_ttl: timedelta = timedelta(seconds=30)
     """How long a token's verified signature and claims are reused for that same token; at
-    most five minutes, zero to disable. A reuse still needs the same key, algorithm, issuer and
-    audience, and still checks ``exp``/``iat``/``nbf``; session and revocation checks after it
-    run on every request. A verification key that can change in place (a ``PyJWK``) is never
-    cached."""
+    most five minutes, zero to disable. A reuse still needs the same ``kid``, suite, key, issuer,
+    audience and floor revision, and still checks ``exp``/``iat``/``nbf``; session and revocation
+    checks after it run on every request. A verification key that can change in place (a
+    ``PyJWK``) is never cached."""
 
     verify_cache_max_entries: int = 1024
     """Verified tokens kept; the least recently used goes first."""
@@ -390,6 +391,12 @@ class AccessTokenService:
     signer without a ``kid``, the issuing signer included, or the issuing signer when every
     signer has one. Two signers sharing a ``kid``, or two without one, raise
     ``configuration`` at construction."""
+
+    policy: CryptoPolicy | None = None
+    """Crypto policy whose ``verify`` suite set is checked on every cache miss."""
+
+    floor: SecurityFloorState | None = None
+    """Security floor whose revision keys the cache and whose withdrawals refuse on a miss."""
 
     # Cumulative observability counters (sampled by ``instrument_signing``).
     _n_signed: int = attrs.field(default=0, init=False)
@@ -547,7 +554,14 @@ class AccessTokenService:
 
     # ....................... #
 
-    async def _decode(self, token: str, *, leeway: timedelta) -> dict[str, Any]:
+    async def _decode(
+        self,
+        token: str,
+        *,
+        leeway: timedelta,
+        policy: CryptoPolicy | None,
+        floor: SecurityFloorState | None,
+    ) -> dict[str, Any]:
         """Verify *token*'s signature and claims, reusing a recent verification of it.
 
         Its size and characters are checked first, on every call. Without a reusable entry the
@@ -557,18 +571,24 @@ class AccessTokenService:
         whose algorithm is ML-DSA's takes :func:`_verify_ml_dsa` instead, which reads the
         payload only once the signature holds.
 
-        Neither reads a clock, so the verdict depends only on the token, the key,
-        the algorithm, the issuer and the audience. An entry, keyed by the token's SHA-256, is
-        reused only while the token's ``kid`` still selects a verifier whose key and algorithm,
-        with the configured issuer and audience, equal those it was verified with, and for at
-        most :attr:`AccessTokenConfig.verify_cache_ttl` after the verification began. The time
-        claims are checked on every call, and only a token that passed every check is stored.
+        Neither reads a clock, so the verdict depends only on the token, the key, the
+        algorithm, the issuer, the audience and the floor revision. An entry, keyed by the
+        token's SHA-256, is reused only while the token's ``kid`` still selects a verifier
+        whose suite and key, with the configured issuer and audience and the floor revision,
+        equal those it was verified with, and for at most :attr:`AccessTokenConfig.verify_cache_ttl`
+        after the verification began. On a miss the verifier's suite must be permitted for
+        ``verify`` by the policy and the floor. The time claims are checked on every call, and
+        only a token that passed every check is stored.
         """
 
         _check_size(token, self.config.max_token_bytes)
 
         ttl = self.config.verify_cache_ttl.total_seconds()
         began = monotonic()
+        if floor is not None:
+            floor.drop_expired()
+
+        revision = floor.revision if floor is not None else 0
         digest = hashlib.sha256(token.encode()).digest() if ttl else b""
         hit = self._recall(digest, now=began) if ttl else None
         parsed: _Parsed | None = None
@@ -578,15 +598,22 @@ class AccessTokenService:
             kid = parsed.header.get("kid")
 
         else:
-            kid = hit[1]
+            kid = hit[1][0]
 
         verifier = self._verifier_for(kid)
         key = await verifier.verification_key()
-        inputs = (key, verifier.algorithm, self.config.issuer, self.config.audience)
+        inputs = (
+            kid,
+            verifier.algorithm,
+            key,
+            self.config.issuer,
+            self.config.audience,
+            revision,
+        )
 
         # The deadline again: ``verification_key()`` may have awaited past it.
-        if hit is not None and hit[2] == inputs and monotonic() < hit[0]:
-            res = _thawed(hit[3])
+        if hit is not None and hit[1] == inputs and monotonic() < hit[0]:
+            res = _thawed(hit[2])
 
         else:
             hit = None
@@ -595,6 +622,9 @@ class AccessTokenService:
             # The configured verifier fixes the suite: the header can only agree with it.
             if parsed.header["alg"] != verifier.algorithm:
                 raise jwt.InvalidAlgorithmError("The token's alg is not its verifier's")
+
+            if not _verify_allowed(verifier.algorithm, policy=policy, floor=floor):
+                raise jwt.InvalidAlgorithmError("The verifier's suite is not permitted for verify")
 
             # Dispatched on the verifier's algorithm, never the header's.
             parameter_set = ML_DSA_PARAMETER_SETS.get(verifier.algorithm)
@@ -637,7 +667,7 @@ class AccessTokenService:
             and isinstance(key, _IMMUTABLE_KEY)
             and all(_cacheable(v) for v in res.values())
         ):
-            self._remember(digest, (began + ttl, kid, inputs, _frozen(res)))
+            self._remember(digest, (began + ttl, inputs, _frozen(res)))
 
         return res
 
@@ -675,9 +705,19 @@ class AccessTokenService:
         token: str,
         *,
         leeway: timedelta = timedelta(seconds=10),
+        policy: CryptoPolicy | None = None,
+        floor: SecurityFloorState | None = None,
     ) -> AccessTokenClaims:
+        effective_policy = self.policy if policy is None else policy
+        effective_floor = self.floor if floor is None else floor
+
         try:
-            res = await self._decode(token, leeway=leeway)
+            res = await self._decode(
+                token,
+                leeway=leeway,
+                policy=effective_policy,
+                floor=effective_floor,
+            )
 
             self._n_verified += 1
             # A copy: the claims a cache entry holds are never handed out.
@@ -696,6 +736,32 @@ class AccessTokenService:
                 "Invalid access token",
                 code="invalid_access_token",
             ) from err
+
+
+# ....................... #
+
+
+def _verify_allowed(
+    algorithm: str,
+    *,
+    policy: CryptoPolicy | None,
+    floor: SecurityFloorState | None,
+) -> bool:
+    """Whether the verifier's suite may be used for ``verify`` under *policy* and *floor*."""
+
+    suite = f"jws/{algorithm.lower()}"
+
+    if policy is not None and not policy.permits("verify", suite):
+        return False
+
+    if floor is not None:
+        try:
+            floor.admit("verify", suite)
+
+        except CoreException:
+            return False
+
+    return True
 
 
 # ....................... #

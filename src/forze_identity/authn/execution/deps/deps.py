@@ -48,7 +48,11 @@ from forze.application.contracts.authn import (
 )
 from forze.application.contracts.authz import AuthzSpec, PrincipalRegistryDepKey
 from forze.application.contracts.counter import CounterSpec
-from forze.application.contracts.crypto import KeyringDepKey
+from forze.application.contracts.crypto import (
+    CryptoPolicyDepKey,
+    KeyringDepKey,
+    SecurityFloorDepKey,
+)
 from forze.application.contracts.deps import Requirement, backend_of, implements
 from forze.application.contracts.document import (
     DocumentCommandDepKey,
@@ -389,10 +393,19 @@ class ConfigurableForzeJwtTokenVerifier:
                 "Forze JWT token verifier requires kernel.access_token_secret",
             )
 
+        policy = (
+            ctx.deps.provide(CryptoPolicyDepKey) if ctx.deps.exists(CryptoPolicyDepKey) else None
+        )
+        floor = (
+            ctx.deps.provide(SecurityFloorDepKey) if ctx.deps.exists(SecurityFloorDepKey) else None
+        )
+
         return ForzeJwtTokenVerifier(
             access_svc=self.shared.access_svc,
             session_qry=ctx.doc.query(session_spec),
             revocation=_session_revocation(ctx, spec, self.shared, raises=False),
+            policy=policy,
+            floor=floor,
         )
 
 
