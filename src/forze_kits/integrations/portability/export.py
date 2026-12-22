@@ -1082,6 +1082,139 @@ def _collect_signed_cleanup(dest: Path) -> tuple[list[Path], list[Path]]:
     return dirs, files
 
 
+_ARCHIVE_DATA_SUFFIXES = (".jsonl", ".jsonl.gz", ".jsonl.zst")
+_ARCHIVE_INDEX_NAMES = frozenset({"index.jsonl", "index.jsonl.gz", "index.jsonl.zst"})
+
+
+def _archive_entries(dest: Path, relative: str) -> list[tuple[str, os.stat_result]]:
+    directory = dest / relative if relative else dest
+    entries: list[tuple[str, os.stat_result]] = []
+
+    with os.scandir(directory) as scanned:
+        for entry in scanned:
+            child_rel = f"{relative}/{entry.name}" if relative else entry.name
+            info = _lstat_within(dest, child_rel)
+
+            if info is None:  # pragma: no cover - raced away during validation
+                continue
+
+            entries.append((entry.name, info))
+
+    return entries
+
+
+def _reject_unowned(relative: str, reason: str) -> None:
+    raise archive_rejected(
+        f"destination contains an entry outside the archive layout: {reason}",
+        check="path",
+        path=relative,
+    )
+
+
+def _check_archive_blob_route(dest: Path, route_rel: str) -> None:
+    for name, info in _archive_entries(dest, route_rel):
+        rel = f"{route_rel}/{name}"
+
+        if name == "objects":
+            if not stat.S_ISDIR(info.st_mode):
+                _reject_unowned(rel, "objects is not a directory")
+
+            for object_name, object_info in _archive_entries(dest, rel):
+                object_rel = f"{rel}/{object_name}"
+                if not stat.S_ISREG(object_info.st_mode) or not _is_sha256_name(object_name):
+                    _reject_unowned(object_rel, "object is not a SHA-256 file")
+
+        elif name == "objects.jsonl" or name in _ARCHIVE_INDEX_NAMES:
+            if not stat.S_ISREG(info.st_mode):
+                _reject_unowned(rel, "archive file is not a regular file")
+
+        else:
+            _reject_unowned(rel, "unexpected blob route entry")
+
+
+def _is_sha256_name(name: str) -> bool:
+    return len(name) == 64 and all(char in "0123456789abcdef" for char in name)
+
+
+def _check_archive_section(dest: Path, prefix: str, *, root: bool) -> None:
+    for name, info in _archive_entries(dest, prefix):
+        rel = f"{prefix}/{name}" if prefix else name
+
+        if root and name in ("manifest.json", "manifest.sig"):
+            if not stat.S_ISREG(info.st_mode):
+                _reject_unowned(rel, "manifest is not a regular file")
+
+        elif root and name == "specs":
+            if not stat.S_ISDIR(info.st_mode):
+                _reject_unowned(rel, "specs is not a directory")
+
+            for spec_name, spec_info in _archive_entries(dest, rel):
+                spec_rel = f"{rel}/{spec_name}"
+                if not stat.S_ISREG(spec_info.st_mode) or not spec_name.endswith(".json"):
+                    _reject_unowned(spec_rel, "unexpected spec entry")
+
+        elif name in ("documents", "counters"):
+            if not stat.S_ISDIR(info.st_mode):
+                _reject_unowned(rel, f"{name} is not a directory")
+
+            for file_name, file_info in _archive_entries(dest, rel):
+                file_rel = f"{rel}/{file_name}"
+                if not stat.S_ISREG(file_info.st_mode) or not file_name.endswith(
+                    _ARCHIVE_DATA_SUFFIXES
+                ):
+                    _reject_unowned(file_rel, "unexpected data file")
+
+        elif name == "graph":
+            if not stat.S_ISDIR(info.st_mode):
+                _reject_unowned(rel, "graph is not a directory")
+
+            for module_name, module_info in _archive_entries(dest, rel):
+                module_rel = f"{rel}/{module_name}"
+                if not stat.S_ISDIR(module_info.st_mode):
+                    _reject_unowned(module_rel, "graph module is not a directory")
+
+                for kind_name, kind_info in _archive_entries(dest, module_rel):
+                    kind_rel = f"{module_rel}/{kind_name}"
+                    if kind_name not in ("nodes", "edges") or not stat.S_ISDIR(kind_info.st_mode):
+                        _reject_unowned(kind_rel, "unexpected graph kind directory")
+
+                    for file_name, file_info in _archive_entries(dest, kind_rel):
+                        file_rel = f"{kind_rel}/{file_name}"
+                        if not stat.S_ISREG(file_info.st_mode) or not file_name.endswith(
+                            _ARCHIVE_DATA_SUFFIXES
+                        ):
+                            _reject_unowned(file_rel, "unexpected graph data file")
+
+        elif name == "blobs":
+            if not stat.S_ISDIR(info.st_mode):
+                _reject_unowned(rel, "blobs is not a directory")
+
+            for route_name, route_info in _archive_entries(dest, rel):
+                route_rel = f"{rel}/{route_name}"
+                if not stat.S_ISDIR(route_info.st_mode):
+                    _reject_unowned(route_rel, "blob route is not a directory")
+                _check_archive_blob_route(dest, route_rel)
+
+        elif root and name == "tenants":
+            if not stat.S_ISDIR(info.st_mode):
+                _reject_unowned(rel, "tenants is not a directory")
+
+            for section_name, section_info in _archive_entries(dest, rel):
+                section_rel = f"{rel}/{section_name}"
+                if not stat.S_ISDIR(section_info.st_mode):
+                    _reject_unowned(section_rel, "tenant section is not a directory")
+                _check_archive_section(dest, section_rel, root=False)
+
+        else:
+            _reject_unowned(rel, "unexpected destination entry")
+
+
+def _assert_archive_layout(dest: Path) -> None:
+    """Refuse a nonempty destination holding anything outside the archive layout."""
+
+    _check_archive_section(dest, "", root=True)
+
+
 def _prepare_signed_staging(dest: Path) -> Path:
     """Validate an existing destination and create a 0700 staging sibling for replacement."""
 
@@ -1091,6 +1224,7 @@ def _prepare_signed_staging(dest: Path) -> Path:
     if os.path.lexists(dest):
         assert_archive_root(dest)
         _collect_signed_cleanup(dest)
+        _assert_archive_layout(dest)
 
     staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}.staging-", dir=parent))
     assert_archive_root(staging)

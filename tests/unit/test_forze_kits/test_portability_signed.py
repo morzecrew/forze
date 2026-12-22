@@ -2024,3 +2024,34 @@ async def test_v3_index_preflight_validates_metadata(tmp_path: Path) -> None:
             await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
         assert refused.value.code == "archive_rejected"
         await _assert_no_blobs(target)
+
+
+@pytest.mark.asyncio
+async def test_signed_export_refuses_destination_with_unrelated_entries(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    await _seed(source, tenant, 1)
+    signers, keyset = _archive_signers()
+
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+    sentinel = archive / "notes.txt"
+    sentinel.write_text("operator notes")
+
+    with pytest.raises(CoreException) as refused:
+        await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    assert refused.value.code == "archive_rejected"
+    assert sentinel.read_text() == "operator notes"
+    assert (archive / "manifest.json").exists()
+
+    notes_only = tmp_path / "notes-only"
+    notes_only.mkdir()
+    lone = notes_only / "notes.txt"
+    lone.write_text("keep")
+
+    with pytest.raises(CoreException) as refused_lone:
+        await _export(source, notes_only, tenant, signers=signers, keyset=keyset)
+
+    assert refused_lone.value.code == "archive_rejected"
+    assert lone.read_text() == "keep"
