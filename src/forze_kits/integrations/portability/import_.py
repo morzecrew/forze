@@ -2011,9 +2011,12 @@ async def verify_archive(
             except CoreException as error:
                 fail("paths", error.summary, path=_error_path(error), code=error.code)
 
+            bytes_ok = True
+
             try:
                 object_lists, blob_count = _verify_v3_bytes(src, manifest, limits)
             except CoreException as error:
+                bytes_ok = False
                 fail("files", error.summary, path=_error_path(error), code=error.code)
 
             try:
@@ -2040,13 +2043,13 @@ async def verify_archive(
                     blob_completeness = "unknown"
                 else:
                     index_check = "unknown"
-                    blob_completeness = "pass"
+                    blob_completeness = "pass" if bytes_ok else "fail"
 
             else:
                 try:
                     await _check_v3_indexes(src, manifest, sections, None, object_lists, limits)
                     index_check = "pass"
-                    blob_completeness = "pass"
+                    blob_completeness = "pass" if bytes_ok else "fail"
                 except CoreException as error:
                     fail("index", error.summary, path=_error_path(error), code=error.code)
                     index_check = "fail"
@@ -2087,6 +2090,17 @@ async def verify_archive(
             )
             return failed_result()
 
+        if isinstance(probe, dict) and probe.get("format_version") != FORMAT_VERSION:
+            version = probe.get("format_version")
+            fail(
+                "format_version",
+                f"Archive format version {version!r} is not readable by this version "
+                f"(expected {FORMAT_VERSION!r}).",
+                path="manifest.json",
+                code="core.precondition",
+            )
+            return failed_result()
+
         manifest_v2 = Manifest.model_validate_json(raw_text)
 
         if not trust.allow_legacy_unsigned:
@@ -2100,6 +2114,7 @@ async def verify_archive(
 
         index_check = "unknown"
         blob_completeness = "unknown"
+        blob_count = _count_v2_objects(src)
 
         try:
             _wire_check_v2(src, manifest_v2)
@@ -2108,7 +2123,7 @@ async def verify_archive(
 
         if manifest_v2.encryption is None:
             try:
-                await _verify_v2_unsealed_blobs(src, manifest_v2)
+                blob_count = await _verify_v2_unsealed_blobs(src, manifest_v2)
                 index_check = "pass"
                 blob_completeness = "pass"
             except CoreException as error:
@@ -2124,7 +2139,7 @@ async def verify_archive(
             scope=manifest_v2.scope,
             fingerprint=manifest_v2.registry_fingerprint,
             file_count=len(manifest_v2.files),
-            blob_count=_count_v2_objects(src),
+            blob_count=blob_count,
             index_check=index_check,
             blob_completeness=blob_completeness,
         )
@@ -2200,9 +2215,8 @@ async def _verify_v2_unsealed_blobs(src: Path, manifest: Manifest) -> int:
 
 def _count_v2_objects(src: Path) -> int:
     total = 0
-    blobs = src / "blobs"
-    if blobs.is_dir():
-        for path in blobs.glob("**/objects/*"):
+    for pattern in ("blobs/**/objects/*", "tenants/*/blobs/**/objects/*"):
+        for path in src.glob(pattern):
             if path.is_file():
                 total += 1
     return total

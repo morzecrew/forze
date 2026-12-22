@@ -8,7 +8,7 @@ from uuid import UUID
 
 import attrs
 
-from .manifest import ScopeManifest
+from .manifest import ScopeManifest, SignedScopeManifest
 
 # ----------------------- #
 
@@ -47,7 +47,7 @@ class ArchiveVerification:
     export_id: UUID | None = None
     created_at: datetime | None = None
     signers: tuple[SignerIdentity, ...] = ()
-    scope: ScopeManifest | None = None
+    scope: ScopeManifest | SignedScopeManifest | None = None
     registry_fingerprint: str | None = None
     file_count: int = 0
     blob_count: int = 0

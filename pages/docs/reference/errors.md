@@ -190,9 +190,9 @@ malformed raises `core.crypto.policy_declaration`, and a public key of the wrong
 ## Portability archive codes
 
 Signed portability archives ([Signed archives](../running-in-prod/portability.md#signed-archives))
-raise these `precondition` codes, naming the failing check and path and never file contents, plus
-`core.crypto.signature_invalid` for a signature set that does not verify and
-`core.crypto.policy_denied` for a policy refusal:
+raise these `precondition` codes and never carry file contents; `archive_rejected` also names the
+failing check and path, plus `core.crypto.signature_invalid` for a signature set that does not
+verify and `core.crypto.policy_denied` for a policy refusal:
 
 | Code | Kind | Raised for |
 |------|------|------------|

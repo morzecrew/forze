@@ -29,6 +29,7 @@ from forze.application.contracts.crypto.signing import (
     SignatureRequirement,
     VerificationKey,
 )
+from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto.signing import SignatureVerifier, sign_payload
 from forze.base.crypto.mldsa import MlDsaParameterSet, MlDsaSigningKey
 from forze.base.crypto.signatures import local_key_id
@@ -1381,3 +1382,77 @@ async def test_a_file_swapped_after_verification_aborts_before_write(
         await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
     assert refused.value.code == "archive_rejected"
     await _assert_empty(target, tenant, list(seeded))
+
+
+@pytest.mark.asyncio
+async def test_verify_archive_sealed_blob_failure_marks_blob_completeness_fail(
+    tmp_path: Path,
+) -> None:
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    await _seed(source, tenant, 1, blobs=True)
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "archive"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset, sealer=_sealer())
+
+    (blob,) = list((archive / "blobs" / "attachments" / "objects").iterdir())
+    blob.write_bytes(blob.read_bytes() + b"x")
+
+    verdict = await verify_archive(archive, ArchiveTrust(keyset=keyset))
+    assert not verdict.ok
+    assert verdict.blob_completeness == "fail"
+
+
+@pytest.mark.asyncio
+async def test_verify_archive_counts_tenant_section_v2_blobs(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh(with_blobs=True)
+    async with source.scope():
+        ctx = source.get_context()
+        with ctx.inv_ctx.bind_identity(tenant=TenantIdentity(tenant_id=tenant)):
+            await seed_attachments(ctx, [(b"tenant blob", {"kind": "invoice"})])
+
+    keyset = _keyset(_entry(_Signer(ML65, 1)))
+    scope = FullScope(quiesce=attested_report(tenants=(tenant,)), tenants=(tenant,))
+
+    unsealed = tmp_path / "unsealed"
+    async with source.scope():
+        await export_archive(source, unsealed, scope=scope, acknowledge_plaintext=True)
+    verdict = await verify_archive(
+        unsealed, ArchiveTrust(keyset=keyset, allow_legacy_unsigned=True)
+    )
+    assert verdict.ok, verdict.failures
+    assert verdict.blob_count == 1
+
+    sealed = tmp_path / "sealed"
+    async with source.scope():
+        await export_archive(
+            source, sealed, scope=scope, sealer=_sealer(), acknowledge_plaintext=True
+        )
+    verdict2 = await verify_archive(sealed, ArchiveTrust(keyset=keyset, allow_legacy_unsigned=True))
+    assert verdict2.ok, verdict2.failures
+    assert verdict2.blob_count == 1
+
+
+@pytest.mark.asyncio
+async def test_verify_archive_refuses_unknown_unsigned_format_version(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    await _seed(source, tenant, 1)
+    keyset = _keyset(_entry(_Signer(ML65, 1)))
+    trust = ArchiveTrust(keyset=keyset, allow_legacy_unsigned=True)
+
+    for version in ("1", "unknown"):
+        archive = tmp_path / f"v-{version}"
+        async with source.scope():
+            await export_archive(
+                source, archive, scope=TenantScope(tenant_id=tenant), acknowledge_plaintext=True
+            )
+        path = archive / "manifest.json"
+        data = json.loads(path.read_text())
+        data["format_version"] = version
+        path.write_text(json.dumps(data, indent=2))
+
+        verdict = await verify_archive(archive, trust)
+        assert not verdict.ok, verdict
+        assert any(f.check == "format_version" for f in verdict.failures)

@@ -300,9 +300,10 @@ verdict = await verify_archive(dest, ArchiveTrust(keyset=keyset_from_file))
 assert verdict.ok, verdict.failures
 ```
 
-**A signature proves who exported, not that the import is authorized.** The importer's `tenant`
-and `expect_tenants` anchors remain required: a valid signature says which key signed the
-manifest, not that this target meant to import that tenant.
+**A signature proves who exported, not that the import is authorized.** The scope anchors still
+apply: `tenant` is required for a per-tenant archive (and refused for a full-system one), and
+`expect_tenants`, when supplied, cross-checks a full-system archive's section list. A valid
+signature says which key signed the manifest, not that this target meant to import that tenant.
 
 ## Same content, different bytes
 
