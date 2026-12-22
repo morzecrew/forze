@@ -794,7 +794,7 @@ class DocumentCache[R: BaseModel]:
     # ....................... #
 
     def track_eviction(self, task: asyncio.Task[Any]) -> None:
-        """Track a committed-write eviction: it is finished (not cancelled) at close."""
+        """Track an eviction whose write is in flight or committed: finish it at close."""
 
         self.track_invalidation(task)
         self._eviction_tasks.add(task)
@@ -802,10 +802,46 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    def demote_eviction(self, task: asyncio.Task[Any]) -> None:
+        """Stop treating *task* as a committed eviction (e.g. its write failed)."""
+
+        self._eviction_tasks.discard(task)
+
+    # ....................... #
+
     def _mark_fills_superseded(self, keys: set[str]) -> None:
         for ticket in list(self._queued_fills):
             if ticket.key in keys:
                 ticket.superseded = True
+
+    # ....................... #
+
+    def _begin_fill(self, key: str) -> _QueuedFill:
+        ticket = _QueuedFill(key)
+        self._queued_fills.add(ticket)
+        return ticket
+
+    # ....................... #
+
+    async def _defer_fill_tickets(
+        self,
+        tickets: Sequence[_QueuedFill],
+        fill: Callable[[list[int]], Awaitable[None]],
+    ) -> None:
+        async def _guarded() -> None:
+            kept = [i for i, ticket in enumerate(tickets) if not ticket.superseded]
+
+            if not kept:
+                logger.debug(
+                    "Skipping queued cache fill for %s '%s' document(s) superseded by delete",
+                    len(tickets),
+                    self.document_name,
+                )
+                return
+
+            await fill(kept)
+
+        await self.after_commit_or_now(_guarded)
 
     # ....................... #
 
@@ -822,25 +858,8 @@ class DocumentCache[R: BaseModel]:
         *fill* receives the indices of keys not superseded by a delete.
         """
 
-        tickets = [_QueuedFill(str(key)) for key in keys]
-
-        for ticket in tickets:
-            self._queued_fills.add(ticket)
-
-        async def _guarded() -> None:
-            kept = [i for i, ticket in enumerate(tickets) if not ticket.superseded]
-
-            if not kept:
-                logger.debug(
-                    "Skipping queued cache fill for %s '%s' document(s) superseded by delete",
-                    len(tickets),
-                    self.document_name,
-                )
-                return
-
-            await fill(kept)
-
-        await self.after_commit_or_now(_guarded)
+        tickets = [self._begin_fill(str(key)) for key in keys]
+        await self._defer_fill_tickets(tickets, fill)
 
     # ....................... #
 
@@ -1016,6 +1035,10 @@ class DocumentCache[R: BaseModel]:
             )
             return await fetch_on_cache_fault()
 
+        # Register the fill ticket before the cache/fetch awaits so a delete that
+        # completes while this read is in flight still supersedes its queued fill.
+        miss_ticket = self._begin_fill(str(pk))
+
         if self._l1 is not None and not self._l1_push:
             await self._subscribe_invalidation_push()
 
@@ -1069,7 +1092,9 @@ class DocumentCache[R: BaseModel]:
                 self.document_name,
             )
 
-        return await self._fetch_singleflight(str(pk), fetch_on_miss_without_lock)
+        return await self._fetch_singleflight(
+            str(pk), fetch_on_miss_without_lock, ticket=miss_ticket
+        )
 
     # ....................... #
 
@@ -1077,6 +1102,8 @@ class DocumentCache[R: BaseModel]:
         self,
         key: str,
         fetch: Callable[[], Awaitable[R]],
+        *,
+        ticket: _QueuedFill | None = None,
     ) -> R:
         """Collapse concurrent loads of one key into a single gateway fetch.
 
@@ -1090,6 +1117,7 @@ class DocumentCache[R: BaseModel]:
         desynchronization is the early-refresh election's job.
         """
 
+        fill_ticket = ticket if ticket is not None else self._begin_fill(key)
         timing: dict[str, float] = {}
 
         async def _load() -> R:
@@ -1099,8 +1127,8 @@ class DocumentCache[R: BaseModel]:
             return res
 
         async def _warm(res: R) -> None:
-            await self.defer_fill(
-                (key,),
+            await self._defer_fill_tickets(
+                (fill_ticket,),
                 lambda _kept: self.set_one(res, delta=timing["delta"]),
             )
 
@@ -1130,6 +1158,10 @@ class DocumentCache[R: BaseModel]:
                 self.document_name,
             )
             return await fetch_many_on_cache_fault()
+
+        # Register fill tickets before the cache/fetch awaits so a delete completing
+        # while this read is in flight still supersedes its queued fill.
+        fill_tickets = {str(pk): self._begin_fill(str(pk)) for pk in pks}
 
         l1_docs: dict[UUID, R] = {}
 
@@ -1204,8 +1236,14 @@ class DocumentCache[R: BaseModel]:
             # per-entry estimate is enough for XFetch election.
             delta = (monotonic() - start) / len(miss_res) if miss_res else 0.0
 
-            await self.defer_fill(
-                [str(cast(_ReadModelWithIdAndRev, x).id) for x in miss_res],
+            miss_tickets: list[_QueuedFill] = []
+
+            for x in miss_res:
+                key = str(cast(_ReadModelWithIdAndRev, x).id)
+                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(key))
+
+            await self._defer_fill_tickets(
+                miss_tickets,
                 lambda kept: self.set_many([miss_res[i] for i in kept], delta=delta),
             )
 

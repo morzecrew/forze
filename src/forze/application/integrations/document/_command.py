@@ -72,6 +72,13 @@ async def _write_with_invalidation(
     """
 
     invalidate = asyncio.create_task(cache.invalidate_keys_now(*keys))
+    track_eviction = getattr(cache, "track_eviction", None)
+
+    if track_eviction is not None:
+        track_eviction(invalidate)
+    else:
+        cache.track_invalidation(invalidate)
+
     write_succeeded = False
 
     try:
@@ -80,14 +87,14 @@ async def _write_with_invalidation(
         return result
 
     finally:
-        # Only a write that returned successfully was handed off as a committed-write
-        # eviction; a failed write's invalidation stays a generic task (cancelled at close).
-        track_eviction = getattr(cache, "track_eviction", None)
+        # Track from the start so shutdown cannot miss an eviction whose write is still
+        # in flight; a failed write is demoted back to a generic invalidation (cancelled
+        # at close) before this command returns.
+        if not write_succeeded:
+            demote_eviction = getattr(cache, "demote_eviction", None)
 
-        if write_succeeded and track_eviction is not None:
-            track_eviction(invalidate)
-        else:
-            cache.track_invalidation(invalidate)
+            if demote_eviction is not None:
+                demote_eviction(invalidate)
 
         # Keep invalidation concurrent with the write, but bound the wait so a cancelled
         # or overrun deadline does not hold transaction locks; never cancel it, as a write

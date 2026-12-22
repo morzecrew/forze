@@ -366,3 +366,97 @@ async def test_update_many_then_kill_keeps_the_undelleted_key_refresh() -> None:
 
     assert str(_PK) not in backend.entries
     assert str(_OTHER) in backend.entries
+
+
+class _GatedWriteGateway(FakeWriteGateway):
+    """Write gateway that holds a write in flight until released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.write_started = asyncio.Event()
+        self.write_release = asyncio.Event()
+
+    async def update(self, pk: Any, dto: Any, *, rev: int) -> tuple[Any, Any]:
+        self.write_started.set()
+        await self.write_release.wait()
+        return await super().update(pk, dto, rev=rev)
+
+
+# ----------------------- #
+# Round-3 inline review fixes
+
+
+@pytest.mark.asyncio
+async def test_inflight_write_eviction_is_awaited_at_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shutdown must see an eviction whose write is still in flight, not miss it."""
+
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.005, raising=False)
+    backend = _SlowDeleteCache(delay=0.05)
+    coord = _coord(backend)
+    write_gw = _GatedWriteGateway()
+    harness = CommandHarness(write_gw, coord)
+
+    write_task = asyncio.create_task(harness.update(_PK, 1, _Payload(), return_new=False))
+    await write_gw.write_started.wait()
+    await backend.delete_started.wait()
+
+    owners = BackgroundOwners()
+    owners.register(coord)
+
+    try:
+        await owners.close(grace=1.0)
+        finished_at_close = backend.delete_finished.is_set()
+    finally:
+        write_gw.write_release.set()
+        await asyncio.gather(write_task, return_exceptions=True)
+        if not backend.delete_finished.is_set():
+            await backend.delete_finished.wait()
+
+    assert finished_at_close
+
+
+@pytest.mark.asyncio
+async def test_a_pre_delete_fetch_completing_after_delete_is_superseded() -> None:
+    """A miss fetched before a delete that completes after the delete is still superseded."""
+
+    pk = _PK
+    old = _Doc(id=pk, rev=1)
+    backend = _GatedDeleteCache()
+    deferred: list[Callable[[], Awaitable[None]]] = []
+
+    async def after_commit(fn: Callable[[], Awaitable[None]]) -> None:
+        deferred.append(fn)
+
+    coord = _coord(backend, after_commit=after_commit)
+    fetch_started = asyncio.Event()
+    fetch_release = asyncio.Event()
+
+    async def fetch_store() -> _Doc:
+        fetch_started.set()
+        await fetch_release.wait()
+        return old
+
+    read_task = asyncio.create_task(
+        coord.get_read_through(
+            pk,
+            fetch_on_cache_fault=fetch_store,
+            fetch_on_miss_without_lock=fetch_store,
+        )
+    )
+    await fetch_started.wait()
+
+    clear_task = asyncio.create_task(coord.invalidate_keys_now(pk))
+    await backend.delete_started.wait()
+    backend.delete_release.set()
+    await clear_task
+
+    fetch_release.set()
+    assert await read_task == old
+    assert len(deferred) == 1
+
+    for fn in list(deferred):
+        await fn()
+
+    assert str(pk) not in backend.entries
