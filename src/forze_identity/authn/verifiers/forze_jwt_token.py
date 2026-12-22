@@ -10,6 +10,7 @@ from forze.application.contracts.authn import (
     TokenVerifierPort,
     VerifiedAssertion,
 )
+from forze.application.contracts.crypto import CryptoPolicy, SecurityFloorState
 from forze.application.contracts.document import DocumentQueryPort
 from forze.base.exceptions import CoreException, exc
 from forze_identity._secure_spec import forbid_cache_and_history
@@ -64,6 +65,12 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
     revocation: SessionRevocation | None = None
     """When set, check tokens that carry ``fam`` and ``pep`` from cached revocation states."""
 
+    policy: CryptoPolicy | None = None
+    """Crypto policy whose ``verify`` suite set the access-token service checks on misses."""
+
+    floor: SecurityFloorState | None = None
+    """Security floor whose revision keys the verify cache and whose withdrawals refuse."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
@@ -82,7 +89,11 @@ class ForzeJwtTokenVerifier(TokenVerifierPort):
         self,
         credentials: AccessTokenCredentials,
     ) -> VerifiedAssertion:
-        claims = await self.access_svc.verify_token(credentials.token)
+        claims = await self.access_svc.verify_token(
+            credentials.token,
+            policy=self.policy,
+            floor=self.floor,
+        )
         context = _context_from_claims(claims)
 
         if self.session_qry is not None:

@@ -17,11 +17,30 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from forze.application.contracts.authn import AccessTokenCredentials
+from forze.application.contracts.authn import (
+    AccessTokenCredentials,
+    AuthnSpec,
+    TokenVerifierDepKey,
+)
+from forze.application.contracts.crypto import (
+    CryptoPolicy,
+    CryptoPolicyDepKey,
+    SecurityFloorDepKey,
+    SecurityFloorState,
+    SuiteId,
+)
+from forze.application.contracts.document import DocumentQueryDepKey
+from forze.application.execution import Deps
 from forze.base.crypto.mldsa import MlDsaSigningKey
 from forze.base.exceptions import CoreException
 from forze.base.primitives import bind_time_source
-from forze_identity.authn import ForzeJwtTokenVerifier
+from forze.testing import context_from_deps
+from forze_identity.authn import (
+    AuthnDepsModule,
+    AuthnKernelConfig,
+    ForzeJwtTokenVerifier,
+)
+from forze_identity.authn.application.specs import session_spec
 from forze_identity.authn.services import (
     AccessTokenConfig,
     AccessTokenService,
@@ -30,6 +49,7 @@ from forze_identity.authn.services import (
     MlDsaSigner,
 )
 from forze_identity.authn.services import access_token as access_token_module
+from tests.support.security_floor import floor_record
 
 pytestmark = pytest.mark.unit
 
@@ -582,6 +602,177 @@ async def test_a_hit_still_checks_the_session(clock: _Clock, decodes: list[str])
     assert ei.value.code == "session_revoked"
     assert session_qry.find.await_count == 2
     assert len(decodes) == 1, "the claims came from the cache; the session check did not"
+
+
+# ....................... #
+
+
+def _wired_verifier(
+    secret: bytes,
+    floor: SecurityFloorState,
+    policy: CryptoPolicy,
+) -> tuple[AccessTokenService, ForzeJwtTokenVerifier, MagicMock]:
+    module = AuthnDepsModule(
+        kernel=AuthnKernelConfig(
+            access_token_secret=secret,
+            access_token=AccessTokenConfig(issuer="it", audience="api"),
+        ),
+        authn={"main": frozenset({"token"})},
+        eligibility="allow_all",
+    )
+    session_qry = MagicMock()
+    session_qry.spec.cache = None
+    session_qry.spec.history_enabled = False
+    deps = (
+        module()
+        .merge(
+            Deps.routed({DocumentQueryDepKey: {session_spec.name: lambda ctx, spec: session_qry}})
+        )
+        .merge(
+            Deps.plain(
+                {
+                    SecurityFloorDepKey: floor,
+                    CryptoPolicyDepKey: policy,
+                }
+            )
+        )
+    )
+    ctx = context_from_deps(deps)
+    verifier = ctx.deps.provide(TokenVerifierDepKey, route="main")(
+        ctx, AuthnSpec(name="main", enabled_methods=frozenset({"token"}))
+    )
+    svc = AccessTokenService(
+        signer=Hs256Signer(secret=secret),
+        config=AccessTokenConfig(issuer="it", audience="api"),
+    )
+    return svc, verifier, session_qry
+
+
+def _hs256_policy(epoch: int) -> CryptoPolicy:
+    return CryptoPolicy(
+        name="app/1",
+        epoch=epoch,
+        suites={
+            "issue": frozenset({SuiteId("jws/hs256")}),
+            "verify": frozenset({SuiteId("jws/hs256")}),
+        },
+    )
+
+
+async def test_a_floor_raise_misses_the_cache_and_re_decodes(
+    clock: _Clock,
+    decodes: list[str],
+) -> None:
+    secret = secrets.token_bytes(32)
+    policy = _hs256_policy(epoch=2)
+    floor = SecurityFloorState(declared=0, policy_epoch=policy.epoch)
+    floor.apply(floor_record(1), now=clock.wall)
+    svc, verifier, session_qry = _wired_verifier(secret, floor, policy)
+    pid, sid = uuid4(), uuid4()
+    session_qry.find = AsyncMock(
+        return_value=MagicMock(principal_id=pid, tenant_id=None, revoked_at=None, rotated_at=None)
+    )
+    token = await svc.issue_token(principal_id=pid, session_id=sid)
+
+    await verifier.verify_token(AccessTokenCredentials(token=token))
+    assert len(decodes) == 1
+
+    floor.observe(floor_record(2), now=clock.wall)
+    await verifier.verify_token(AccessTokenCredentials(token=token))
+
+    assert len(decodes) == 2, "a raised floor must miss the cached verification"
+
+
+async def test_a_verify_suite_withdrawn_at_unchanged_epoch_refuses_and_is_not_cached(
+    clock: _Clock,
+    decodes: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = secrets.token_bytes(32)
+    policy = _hs256_policy(epoch=1)
+    floor = SecurityFloorState(declared=0, policy_epoch=policy.epoch)
+    floor.apply(floor_record(1), now=clock.wall)
+    svc, verifier, session_qry = _wired_verifier(secret, floor, policy)
+    pid, sid = uuid4(), uuid4()
+    session_qry.find = AsyncMock(
+        return_value=MagicMock(principal_id=pid, tenant_id=None, revoked_at=None, rotated_at=None)
+    )
+
+    parses: list[str] = []
+    real_parse = access_token_module._parse  # pyright: ignore[reportPrivateUsage]
+
+    def counting_parse(token: str) -> Any:
+        parses.append(token)
+        return real_parse(token)
+
+    monkeypatch.setattr(access_token_module, "_parse", counting_parse)
+
+    token = await svc.issue_token(principal_id=pid, session_id=sid)
+    await verifier.verify_token(AccessTokenCredentials(token=token))
+    assert len(decodes) == 1
+    assert len(parses) == 1
+
+    revision = floor.revision
+    floor.observe(
+        floor_record(1, withdrawn={"verify": ["jws/hs256"]}),
+        now=clock.wall,
+    )
+    assert (floor.epoch, floor.revision) == (1, revision + 1)
+
+    for _ in range(2):
+        with pytest.raises(CoreException) as caught:
+            await verifier.verify_token(AccessTokenCredentials(token=token))
+        assert caught.value.code == "invalid_access_token"
+
+    # Both refusals read the token again: neither the stale claims nor a failure was cached.
+    assert len(decodes) == 1
+    assert len(parses) == 3
+
+
+async def test_the_cache_inputs_are_the_row_7_tuple(clock: _Clock) -> None:
+    secret = secrets.token_bytes(32)
+    policy = _hs256_policy(epoch=1)
+    floor = SecurityFloorState(declared=0, policy_epoch=1)
+    floor.apply(floor_record(1), now=clock.wall)
+    svc = AccessTokenService(
+        signer=Hs256Signer(secret=secret, kid="h1"),
+        config=AccessTokenConfig(issuer="it", audience="api"),
+        policy=policy,
+        floor=floor,
+    )
+    token = await svc.issue_token(principal_id=uuid4())
+
+    await svc.verify_token(token)
+
+    entry = next(iter(svc._verified.values()))  # pyright: ignore[reportPrivateUsage]
+    assert entry[1] == ("h1", "HS256", secret, "it", "api", floor.revision)
+
+
+async def test_a_suite_outside_the_policy_verify_set_fails_and_is_not_cached(
+    clock: _Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    svc = AccessTokenService(
+        signer=Hs256Signer(secret=secrets.token_bytes(32)),
+        config=AccessTokenConfig(issuer="it", audience="api"),
+        policy=CryptoPolicy(name="app/1", suites={"verify": frozenset()}),
+    )
+    token = await svc.issue_token(principal_id=uuid4())
+    parses: list[str] = []
+    real_parse = access_token_module._parse  # pyright: ignore[reportPrivateUsage]
+
+    def counting_parse(raw: str) -> Any:
+        parses.append(raw)
+        return real_parse(raw)
+
+    monkeypatch.setattr(access_token_module, "_parse", counting_parse)
+
+    for _ in range(2):
+        with pytest.raises(CoreException) as caught:
+            await svc.verify_token(token)
+        assert caught.value.code == "invalid_access_token"
+
+    assert len(parses) == 2
 
 
 # ....................... #
