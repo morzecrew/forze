@@ -1890,3 +1890,44 @@ async def test_strict_json_rejects_non_finite_constant(tmp_path: Path) -> None:
 
     verdict = await verify_archive(archive, ArchiveTrust(keyset=keyset))
     assert not verdict.ok
+
+
+@pytest.mark.asyncio
+async def test_signed_cleanup_never_deletes_through_symlinked_parent(tmp_path: Path) -> None:
+    if not hasattr(os, "symlink") or os.name == "nt":
+        pytest.skip("symlinks need a POSIX filesystem")
+
+    tenant = uuid4()
+    source = _fresh()
+    await _seed(source, tenant, 1)
+    signers, keyset = _archive_signers()
+
+    outside = tmp_path / "outside"
+    (outside / "photos" / "objects").mkdir(parents=True)
+    important = outside / "photos" / "objects" / "important.bin"
+    important.write_bytes(b"keep me")
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "blobs").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(CoreException):
+        await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    assert important.exists()
+
+
+@pytest.mark.asyncio
+async def test_signed_export_enforces_0700_on_preexisting_destination(tmp_path: Path) -> None:
+    tenant = uuid4()
+    source = _fresh()
+    await _seed(source, tenant, 1)
+    signers, keyset = _archive_signers()
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    archive.chmod(0o755)
+
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o700

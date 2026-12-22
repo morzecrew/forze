@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import shutil
+import stat
 from pathlib import Path
 from typing import Any, cast
 
@@ -52,6 +53,7 @@ from ._graph import edge_file, exported_edge_row, node_file
 from .format import (
     Compression,
     JsonlWriter,
+    archive_rejected,
     assert_archive_root,
     data_suffix,
     write_blob,
@@ -951,34 +953,115 @@ def _write_signed_manifest_files(dest: Path, raw_manifest: bytes, raw_signature:
     os.replace(manifest_tmp, dest / "manifest.json")
 
 
+def _lstat_within(dest: Path, relative: str) -> os.stat_result | None:
+    """lstat *relative* under *dest*, refusing any symlink in its components."""
+
+    current = dest
+
+    for index, part in enumerate(relative.split("/")):
+        current = current / part
+
+        try:
+            info = os.lstat(current)
+
+        except FileNotFoundError:
+            return None
+
+        if stat.S_ISLNK(info.st_mode):
+            raise archive_rejected("destination path is a link", check="path", path=relative)
+
+        if index < relative.count("/") and not stat.S_ISDIR(info.st_mode):
+            return None
+
+    return info
+
+
+def _collect_blob_cleanup(dest: Path, blobs_rel: str) -> tuple[list[Path], list[Path]]:
+    """Collect stale signed blob objects and object lists under *blobs_rel* safely."""
+
+    dirs: list[Path] = []
+    files: list[Path] = []
+    blobs_stat = _lstat_within(dest, blobs_rel)
+
+    if blobs_stat is None or not stat.S_ISDIR(blobs_stat.st_mode):
+        return dirs, files
+
+    with os.scandir(dest / blobs_rel) as entries:
+        for entry in entries:
+            route_rel = f"{blobs_rel}/{entry.name}"
+            route_stat = _lstat_within(dest, route_rel)
+
+            if route_stat is None or not stat.S_ISDIR(route_stat.st_mode):
+                continue
+
+            objects_rel = f"{route_rel}/objects"
+            objects_stat = _lstat_within(dest, objects_rel)
+
+            if objects_stat is not None and stat.S_ISDIR(objects_stat.st_mode):
+                dirs.append(dest / objects_rel)
+
+            list_rel = f"{route_rel}/objects.jsonl"
+            list_stat = _lstat_within(dest, list_rel)
+
+            if list_stat is not None and stat.S_ISREG(list_stat.st_mode):
+                files.append(dest / list_rel)
+
+    return dirs, files
+
+
+def _collect_signed_cleanup(dest: Path) -> tuple[list[Path], list[Path]]:
+    """Every stale signed object directory and object list under *dest*, link-checked."""
+
+    dirs, files = _collect_blob_cleanup(dest, "blobs")
+    tenants_stat = _lstat_within(dest, "tenants")
+
+    if tenants_stat is not None and stat.S_ISDIR(tenants_stat.st_mode):
+        with os.scandir(dest / "tenants") as entries:
+            for entry in entries:
+                section_rel = f"tenants/{entry.name}"
+                section_stat = _lstat_within(dest, section_rel)
+
+                if section_stat is None or not stat.S_ISDIR(section_stat.st_mode):
+                    continue
+
+                section_dirs, section_files = _collect_blob_cleanup(dest, f"{section_rel}/blobs")
+                dirs.extend(section_dirs)
+                files.extend(section_files)
+
+    return dirs, files
+
+
 def _prepare_signed_destination(dest: Path) -> None:
     """Create or check the signed root as 0700 and clean stale objects from a prior run."""
 
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
     assert_archive_root(dest)
+    os.chmod(dest, 0o700)
 
-    for pattern in ("blobs/*/objects", "tenants/*/blobs/*/objects"):
-        for objects_dir in dest.glob(pattern):
-            if objects_dir.is_dir() and not objects_dir.is_symlink():
-                shutil.rmtree(objects_dir)
+    dirs, files = _collect_signed_cleanup(dest)
 
-    for pattern in (
-        "blobs/*/objects.jsonl",
-        "tenants/*/blobs/*/objects.jsonl",
-    ):
-        for path in dest.glob(pattern):
-            if path.is_file() or path.is_symlink():
-                path.unlink()
+    for objects_dir in dirs:
+        shutil.rmtree(objects_dir)
+
+    for path in files:
+        path.unlink()
 
 
 def _clear_format2_stale(dest: Path) -> None:
     """Clear format-3 selectors/inventories a prior signed export left in *dest*."""
 
-    for pattern in (
-        "manifest.sig",
-        "blobs/*/objects.jsonl",
-        "tenants/*/blobs/*/objects.jsonl",
-    ):
-        for path in dest.glob(pattern):
-            if path.is_file() or path.is_symlink():
-                path.unlink()
+    _dirs, files = _collect_signed_cleanup(dest)
+
+    for path in files:
+        path.unlink()
+
+    sig = dest / "manifest.sig"
+
+    try:
+        sig_stat = os.lstat(sig)
+
+    except FileNotFoundError:
+        return
+
+    if stat.S_ISREG(sig_stat.st_mode) or stat.S_ISLNK(sig_stat.st_mode):
+        sig.unlink()
