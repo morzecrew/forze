@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import weakref
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, cast, runtime_checkable
@@ -61,6 +62,19 @@ def _require_mapping(value: object) -> JsonDict:
         raise TypeError("Cached document body is not a mapping")
 
     return cast(JsonDict, value)
+
+
+# ....................... #
+
+
+class _QueuedFill:
+    """Ticket for a post-commit cache fill; a hard delete supersedes it."""
+
+    __slots__ = ("__weakref__", "key", "superseded")
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self.superseded = False
 
 
 # ....................... #
@@ -208,6 +222,25 @@ class DocumentCache[R: BaseModel]:
     )
     """Per-key count of invalidations in flight; reads bypass cached entries for those keys."""
 
+    _queued_fills: weakref.WeakSet[_QueuedFill] = attrs.field(
+        factory=weakref.WeakSet,
+        init=False,
+        repr=False,
+        eq=False,
+    )
+    """Queued post-commit fills; a hard delete marks matching tickets superseded.
+
+    The callback closure holds the ticket strongly, so a ticket whose transaction rolls
+    back (and whose callback is dropped) is collected with its closure."""
+
+    _eviction_tasks: set["asyncio.Task[Any]"] = attrs.field(
+        factory=set,
+        init=False,
+        repr=False,
+        eq=False,
+    )
+    """Committed-write eviction tasks, awaited (not cancelled) at close."""
+
     # ....................... #
 
     def _on_invalidation(self, inv: CacheInvalidation) -> None:
@@ -270,18 +303,37 @@ class DocumentCache[R: BaseModel]:
         Registered with the runtime's background-owner registry at construction, so it runs
         at shutdown *before* the backing clients close: a detached early refresh would
         otherwise run on against a closing cache/gateway, as would a detached invalidation.
-        Cancellation is clean — :meth:`_background_refresh` and :meth:`invalidate_keys_now`
-        re-raise ``CancelledError`` — and the method is idempotent (a second call finds no
-        tasks and no live subscription).
+        Detached refreshes and non-eviction invalidations are cancelled; committed-write
+        evictions (:meth:`track_eviction`) are awaited to completion instead, so a committed
+        hard delete cannot be resurrected by an unfinished eviction. The method is
+        idempotent (a second call finds no tasks and no live subscription).
         """
 
-        tasks = [task for task in (*self._bg_tasks, *self._invalidation_tasks) if not task.done()]
+        evictions = [task for task in self._eviction_tasks if not task.done()]
+
+        invalidations = [
+            task
+            for task in self._invalidation_tasks
+            if not task.done() and task not in self._eviction_tasks
+        ]
+
+        tasks = [
+            *(task for task in self._bg_tasks if not task.done()),
+            *invalidations,
+        ]
 
         for task in tasks:
             task.cancel()
 
         if tasks:
             await asyncio.wait(tasks)
+
+        # A committed hard delete's eviction must finish rather than be cancelled:
+        # cancelling it would leave the deleted document readable from the shared
+        # cache to surviving or restarted readers. This runs before the backing
+        # clients close, so the eviction still reaches the cache backend.
+        if evictions:
+            await asyncio.wait(evictions)
 
         unsubscribe = self._l1_push.pop("unsubscribe", None)
 
@@ -741,6 +793,47 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    def track_eviction(self, task: asyncio.Task[Any]) -> None:
+        """Track a committed-write eviction: it is finished (not cancelled) at close."""
+
+        self.track_invalidation(task)
+        self._eviction_tasks.add(task)
+        task.add_done_callback(self._eviction_tasks.discard)
+
+    # ....................... #
+
+    async def defer_fill(
+        self,
+        keys: Sequence[UUID | str],
+        fill: Callable[[], Awaitable[None]],
+    ) -> None:
+        """Queue *fill* after commit unless a hard delete supersedes its *keys* first.
+
+        A cache miss can queue its fill before the enclosing transaction commits while a
+        hard delete in that transaction evicts immediately. Marking the fill superseded
+        lets the committed delete win instead of the payload landing back in the cache.
+        """
+
+        tickets = [_QueuedFill(str(key)) for key in keys]
+
+        for ticket in tickets:
+            self._queued_fills.add(ticket)
+
+        async def _guarded() -> None:
+            if any(ticket.superseded for ticket in tickets):
+                logger.debug(
+                    "Skipping queued cache fill for %s '%s' document(s) superseded by delete",
+                    len(tickets),
+                    self.document_name,
+                )
+                return
+
+            await fill()
+
+        await self.after_commit_or_now(_guarded)
+
+    # ....................... #
+
     async def set_one(self, doc: R, *, delta: float = 0.0) -> None:
         """Store one read-model snapshot when versioned caching is permitted.
 
@@ -845,6 +938,12 @@ class DocumentCache[R: BaseModel]:
             )
 
             return
+
+        keys = {str(pk) for pk in pks}
+
+        for ticket in list(self._queued_fills):
+            if ticket.key in keys:
+                ticket.superseded = True
 
         for pk in pks:
             key = str(pk)
@@ -989,7 +1088,10 @@ class DocumentCache[R: BaseModel]:
             return res
 
         async def _warm(res: R) -> None:
-            await self.after_commit_or_now(lambda: self.set_one(res, delta=timing["delta"]))
+            await self.defer_fill(
+                (key,),
+                lambda: self.set_one(res, delta=timing["delta"]),
+            )
 
         return cast(R, await self._inflight.run(key, _load, on_result=_warm))
 
@@ -1091,7 +1193,10 @@ class DocumentCache[R: BaseModel]:
             # per-entry estimate is enough for XFetch election.
             delta = (monotonic() - start) / len(miss_res) if miss_res else 0.0
 
-            await self.after_commit_or_now(lambda: self.set_many(miss_res, delta=delta))
+            await self.defer_fill(
+                [str(cast(_ReadModelWithIdAndRev, x).id) for x in miss_res],
+                lambda: self.set_many(miss_res, delta=delta),
+            )
 
         hits_validated_cast = [cast(_ReadModelWithIdAndRev, x) for x in hits_validated]
         miss_res_cast = [cast(_ReadModelWithIdAndRev, x) for x in miss_res]
@@ -1105,3 +1210,22 @@ class DocumentCache[R: BaseModel]:
         )
 
         return [cast(R, by_pk[pk]) for pk in pks]
+
+
+# ....................... #
+
+
+async def defer_cache_fill(
+    cache: DocumentCache[Any],
+    keys: Sequence[UUID | str],
+    fill: Callable[[], Awaitable[None]],
+) -> None:
+    """Queue a cache fill for the document cache, or a cache stand-in without tickets."""
+
+    defer = getattr(cache, "defer_fill", None)
+
+    if defer is not None:
+        await defer(keys, fill)
+        return
+
+    await cache.after_commit_or_now(fill)

@@ -40,7 +40,7 @@ from ._limits import (
 )
 from ._query import DocumentQueryMixin
 from ._types import C, D, R, U
-from .cache import DocumentCache
+from .cache import DocumentCache, defer_cache_fill
 
 # ----------------------- #
 
@@ -290,7 +290,11 @@ class DocumentAdapter(
 
         res = await self._to_read(domain, pk=pk)
 
-        await self.document_cache.after_commit_or_now(lambda: self.document_cache.set_one(res))
+        await defer_cache_fill(
+            self.document_cache,
+            (getattr(res, "id", ""),),
+            lambda: self.document_cache.set_one(res),
+        )
 
         return res
 
@@ -313,6 +317,10 @@ class DocumentAdapter(
             return None
 
         res = await self._to_read_many(domains, pks=pks)
-        await self.document_cache.after_commit_or_now(lambda: self.document_cache.set_many(res))
+        await defer_cache_fill(
+            self.document_cache,
+            [getattr(x, "id", "") for x in res],
+            lambda: self.document_cache.set_many(res),
+        )
 
         return res

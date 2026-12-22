@@ -24,7 +24,7 @@ from ..._logger import logger
 from ._base import DocumentAdapterMixinBase, DocumentQueryDelegateMixin, as_uuid_pk, as_uuid_pks
 from ._limits import check_page_limit
 from ._types import C, D, R, U
-from .cache import DocumentCache
+from .cache import DocumentCache, defer_cache_fill
 
 # ----------------------- #
 
@@ -72,7 +72,12 @@ async def _write_with_invalidation(
     """
 
     invalidate = asyncio.create_task(cache.invalidate_keys_now(*keys))
-    cache.track_invalidation(invalidate)
+    track_eviction = getattr(cache, "track_eviction", None)
+
+    if track_eviction is not None:
+        track_eviction(invalidate)
+    else:
+        cache.track_invalidation(invalidate)
 
     try:
         return await write
@@ -474,7 +479,11 @@ class DocumentCommandMixin(
             return None
 
         res = await self._to_read(domain, pk=pk)
-        await self.document_cache.after_commit_or_now(lambda: self.document_cache.set_one(res))
+        await defer_cache_fill(
+            self.document_cache,
+            (pk,),
+            lambda: self.document_cache.set_one(res),
+        )
 
         if return_diff:
             return res, diff
@@ -585,7 +594,11 @@ class DocumentCommandMixin(
             return None
 
         res = await self._to_read_many(domains, pks=pks)
-        await self.document_cache.after_commit_or_now(lambda: self.document_cache.set_many(res))
+        await defer_cache_fill(
+            self.document_cache,
+            pks,
+            lambda: self.document_cache.set_many(res),
+        )
 
         if return_diff:
             return list(zip(res, diffs, strict=True))
