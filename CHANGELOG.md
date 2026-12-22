@@ -180,6 +180,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An `HttpClient` guard adoption delayed behind closing an unused transport no longer retires a successor guard's evidence or admits services on a closed client.** A stale adoption is dropped when a close or later adoption has happened since it began.
+
 - **A strict direct leg whose driver cannot anchor its handshake to the guard's context is refused as unobservable,** even on a fresh pass, never validated against a retained retired-CA context (fail-closed anchoring). A tenant pool's own-CA leg still settles on its client's own admission.
 
 - **A nested savepoint update of the security floor record goes through its command port,** so command-port interceptors and tracing observe it and the write runs in the caller's task. Cache invalidation still runs concurrently, awaited for at most a second, and is never cancelled; its failure, cancellation or timeout is logged at error level without hiding the write's result, and overrunning invalidations are drained before cache shutdown. Reads bypass the cache while an invalidation for that key is in flight, so a timed-out delete no longer serves a stale document. CAS, audit and read-only guard behavior are unchanged.
