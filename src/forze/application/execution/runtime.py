@@ -115,10 +115,7 @@ def _refuse_shared_crypto_secrets(
             (record.component, str(record.parameters["shared_with"]))
             for record in assessment.evidence
             if record.parameters.get("shared_with") not in (None, "none")
-            and not (
-                delegate is not None
-                and _shared_record_judged(record, delegate, assessment)
-            )
+            and not (delegate is not None and _shared_record_judged(record, delegate, assessment))
         }
     )
 

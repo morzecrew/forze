@@ -104,9 +104,7 @@ def test_a_pepper_and_an_hs256_secret_sharing_a_secret_are_refused_by_default() 
 
 
 def test_an_hs256_verifier_sharing_a_pepper_is_refused_by_default() -> None:
-    refused = _refused(
-        _module(access_token_verifiers=(Hs256Signer(secret=API_KEY, kid="old"),))
-    )
+    refused = _refused(_module(access_token_verifiers=(Hs256Signer(secret=API_KEY, kid="old"),)))
 
     assert refused.code == "core.crypto.shared_secret_reused"
     assert "authn.access_token.verify" in refused.summary
@@ -115,11 +113,7 @@ def test_an_hs256_verifier_sharing_a_pepper_is_refused_by_default() -> None:
 
 @pytest.mark.parametrize("policy", [None, COMPATIBLE], ids=["no_policy", "compatible"])
 def test_a_non_strict_deployment_is_refused_too(policy: Any) -> None:
-    crypto = (
-        _crypto(policy)
-        if policy is not None
-        else None
-    )
+    crypto = _crypto(policy) if policy is not None else None
     modules = (_module(invite_token_pepper=REFRESH),) + ((crypto,) if crypto else ())
 
     refused = _refused(*modules)
