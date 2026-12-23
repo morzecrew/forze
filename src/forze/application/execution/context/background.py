@@ -16,13 +16,19 @@ closed.
 
 import asyncio
 import weakref
-from typing import Protocol, final, runtime_checkable
+from collections.abc import Callable
+from typing import Any, Final, Protocol, TypeVar, cast, final, runtime_checkable
 
 import attrs
 
 from forze.application._logger import logger
 
 # ----------------------- #
+
+T = TypeVar("T")
+
+EVICTION_DRAIN_CANCEL_GRACE_SECONDS: Final[float] = 1.0
+"""Unwind window after the eviction drain bound before a stalled drain call is abandoned."""
 
 
 @runtime_checkable
@@ -31,6 +37,19 @@ class SupportsAsyncClose(Protocol):
 
     async def aclose(self) -> None:
         """Cancel in-flight background work and release held subscriptions (idempotent)."""
+        ...  # pragma: no cover
+
+
+# ....................... #
+
+
+@runtime_checkable
+class SupportsEvictionDrain(Protocol):
+    """An owner whose committed-write evictions must finish before backing-client teardown."""
+
+    async def drain_evictions(self, *, timeout: float) -> bool:
+        """Wait at most *timeout* seconds for pending evictions, plus a bounded cancel-unwind
+        allowance; True when none remain."""
         ...  # pragma: no cover
 
 
@@ -48,6 +67,13 @@ class BackgroundOwners:
         repr=False,
     )
 
+    _shared: dict[str, Any] = attrs.field(
+        factory=dict,
+        init=False,
+        repr=False,
+    )
+    """Scope-lifetime shared values (e.g. a document spec's queued-fill registry)."""
+
     # ....................... #
 
     def register(self, owner: SupportsAsyncClose) -> None:
@@ -57,13 +83,35 @@ class BackgroundOwners:
 
     # ....................... #
 
-    async def close(self, *, grace: float) -> int:
+    def shared(self, key: str, factory: Callable[[], T]) -> T:
+        """Return the scope-lifetime value stored under *key*, creating it once with *factory*.
+
+        Values live exactly as long as this registry (one per execution scope), so ports
+        of one spec can coordinate without any process-global state leaking across
+        runtimes.
+        """
+
+        if key not in self._shared:
+            self._shared[key] = factory()
+
+        return cast(T, self._shared[key])
+
+    # ....................... #
+
+    async def close(self, *, grace: float, eviction_drain_timeout: float = 0.0) -> int:
         """Close every registered owner concurrently, bounded overall by *grace* seconds.
 
         Each :meth:`SupportsAsyncClose.aclose` cancels its detached tasks and releases its
         subscriptions; failures are isolated (one owner never blocks another) and the whole
         pass is bounded so a wedged ``aclose`` cannot hang shutdown. Returns the number of
         owners closed.
+
+        After the grace/cancel pass, owners implementing :class:`SupportsEvictionDrain`
+        (e.g. a document cache with committed-write evictions) get at most
+        *eviction_drain_timeout* extra seconds to finish those evictions before the
+        caller tears down their backing clients. The extra wait is bounded and shared by
+        all such owners, with one unwind window after it for a drain call that ignores
+        its timeout; expiry cancels what remains and logs it.
         """
 
         owners = list(self._owners)
@@ -110,5 +158,44 @@ class BackgroundOwners:
                     type(owner).__name__,
                     exc_info=error,
                 )
+
+        drainers = [owner for owner in owners if isinstance(owner, SupportsEvictionDrain)]
+
+        if drainers and eviction_drain_timeout > 0.0:
+            drain_tasks = [
+                asyncio.ensure_future(
+                    cast(SupportsEvictionDrain, owner).drain_evictions(
+                        timeout=eviction_drain_timeout
+                    )
+                )
+                for owner in drainers
+            ]
+            _, pending = await asyncio.wait(
+                drain_tasks,
+                timeout=eviction_drain_timeout + EVICTION_DRAIN_CANCEL_GRACE_SECONDS,
+            )
+
+            if pending:
+                for drain_task in pending:
+                    drain_task.cancel()
+
+                await asyncio.wait(pending, timeout=0)
+                logger.error(
+                    "Eviction drain exceeded %.1fs; cancelled remaining drain calls",
+                    eviction_drain_timeout,
+                )
+
+            results = [
+                drain_task.exception() if drain_task.done() and not drain_task.cancelled() else None
+                for drain_task in drain_tasks
+            ]
+
+            for owner, result in zip(drainers, results, strict=True):
+                if isinstance(result, BaseException):
+                    logger.error(
+                        "Background owner %s failed to drain evictions at shutdown",
+                        type(owner).__name__,
+                        exc_info=result,
+                    )
 
         return len(owners)

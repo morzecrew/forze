@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import MagicMock
 
+import pytest
+
+from forze.application.execution.context import background as background_mod
 from forze.application.execution.context.background import BackgroundOwners
 
 # ----------------------- #
@@ -71,3 +75,80 @@ class TestBackgroundOwners:
         # A collected owner (no live background work keeping it alive) drops out silently.
         assert ref() is None
         assert await reg.close(grace=1.0) == 0
+
+
+# ----------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_failing_eviction_drainer_is_logged_and_close_still_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = RuntimeError("drain boom")
+
+    class _FailingDrainer:
+        closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+        async def drain_evictions(self, *, timeout: float) -> bool:
+            raise error
+
+    mock_logger = MagicMock()
+    monkeypatch.setattr(background_mod, "logger", mock_logger)
+    reg = BackgroundOwners()
+    owner = _FailingDrainer()
+    reg.register(owner)
+
+    assert await reg.close(grace=1.0, eviction_drain_timeout=0.1) == 1
+    assert owner.closed
+
+    calls = mock_logger.error.call_args_list
+    assert any(
+        "failed to drain evictions at shutdown" in str(call.args[0])
+        and call.kwargs.get("exc_info") is error
+        for call in calls
+    )
+
+
+@pytest.mark.asyncio
+async def test_outer_deadline_still_bounds_a_drainer_swallowing_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drainer ignoring CancelledError cannot hold background-owner close open."""
+
+    monkeypatch.setattr(background_mod, "EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False)
+    release = asyncio.Event()
+    swallowed = asyncio.Event()
+
+    class _SwallowingDrainer:
+        async def aclose(self) -> None:
+            pass
+
+        async def drain_evictions(self, *, timeout: float) -> bool:
+            task = asyncio.current_task()
+            assert task is not None
+            self.task = task
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                swallowed.set()
+                await release.wait()
+                return True
+
+    owner = _SwallowingDrainer()
+    reg = BackgroundOwners()
+    reg.register(owner)
+
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+    closed = await asyncio.wait_for(reg.close(grace=0.01, eviction_drain_timeout=0.05), timeout=0.5)
+    elapsed = loop.time() - started_at
+
+    assert closed == 1
+    assert elapsed < 0.5
+    await asyncio.wait_for(swallowed.wait(), timeout=0.2)
+
+    release.set()
+    await asyncio.wait_for(owner.task, timeout=0.5)

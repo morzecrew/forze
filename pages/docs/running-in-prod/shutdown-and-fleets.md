@@ -328,15 +328,17 @@ case of an orderly exit has to fit inside it:
 announce_delay
 + drain budget                  (drain_budget when shutdown() drains)
 + 1 s                           (a phase that ignores its cancellation)
++ 1 s                           (an eviction drain that ignores its cancellation)
 + the HTTP graceful timeout     (uvicorn's timeout_graceful_shutdown)
 + drain_timeout                 (in-flight operations)
-+ shutdown_step_timeout × 3     (cancelling what drain_timeout left running,
-                                 stopping background loops, closing background work)
++ shutdown_step_timeout × 4     (cancelling what drain_timeout left running,
+                                 stopping background loops, closing background work,
+                                 the bounded eviction drain after that close's grace)
 + shutdown_step_timeout × steps (lifecycle shutdown, one per step)
 ```
 
-With every default and no HTTP server that is already 51 seconds before the first
-lifecycle step: 10 for the drain, 1, 10 for `drain_timeout` and 3 × 10. Most exits
+With every default and no HTTP server that is already 62 seconds before the first
+lifecycle step: 10 for the drain, 1, 1, 10 for `drain_timeout` and 4 × 10. Most exits
 take a fraction of it, but the grace period has to cover the one that does not. A budget that does not fit gets the process killed
 in the middle of a phase or of teardown — exactly the exit this ordering exists
 to avoid. Shrink the timeouts, raise the grace period, or both, with headroom.

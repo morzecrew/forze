@@ -5,7 +5,7 @@ import math
 import weakref
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Final, Protocol, cast, runtime_checkable
 from uuid import UUID
 
 import attrs
@@ -52,6 +52,9 @@ from .l1 import L1Store, LruTtlStore, register_l1_store
 CACHE_PAYLOAD_DOMAIN = "cache"
 """AAD domain isolating cache-entry ciphertext from other contexts (messaging, etc.)."""
 
+EVICTION_CANCEL_UNWIND_SECONDS: Final[float] = 1.0
+"""Bounded allowance for cancelled eviction tasks to unwind after the drain bound."""
+
 # ....................... #
 
 
@@ -75,6 +78,46 @@ class _QueuedFill:
     def __init__(self, key: str) -> None:
         self.key = key
         self.superseded = False
+
+
+# ....................... #
+
+
+class QueuedFillRegistry:
+    """Per-spec registry of queued post-commit fills shared by all of a spec's ports.
+
+    Query and command coordinators for the same document spec keep separate caches but
+    share one registry, so a committed delete through either port marks fills queued
+    through any port superseded. Tickets are weak: a ticket whose transaction rolled
+    back (and whose callback was dropped) is collected with its closure.
+    """
+
+    __slots__ = ("__weakref__", "_tickets")
+
+    def __init__(self) -> None:
+        self._tickets: weakref.WeakSet[_QueuedFill] = weakref.WeakSet()
+
+    def add(self, ticket: _QueuedFill) -> None:
+        self._tickets.add(ticket)
+
+    def mark_superseded(self, keys: set[str]) -> None:
+        for ticket in list(self._tickets):
+            if ticket.key in keys:
+                ticket.superseded = True
+
+
+def shared_fill_registry(scope: Any, spec_name: str) -> QueuedFillRegistry:
+    """Return the scope's queued-fill registry for one document spec.
+
+    *scope* is the execution scope's shared-value holder (``ctx.background_owners``):
+    the registry lives exactly as long as the scope, so separate ports of one spec
+    share it without leaking state across runtimes.
+    """
+
+    return cast(
+        QueuedFillRegistry,
+        scope.shared(f"document.queued_fill_registry:{spec_name}", QueuedFillRegistry),
+    )
 
 
 # ....................... #
@@ -222,13 +265,15 @@ class DocumentCache[R: BaseModel]:
     )
     """Per-key count of invalidations in flight; reads bypass cached entries for those keys."""
 
-    _queued_fills: weakref.WeakSet[_QueuedFill] = attrs.field(
-        factory=weakref.WeakSet,
-        init=False,
+    fill_registry: QueuedFillRegistry = attrs.field(
+        factory=QueuedFillRegistry,
         repr=False,
-        eq=False,
     )
-    """Queued post-commit fills; a hard delete marks matching tickets superseded.
+    """Per-spec queued-fill registry; a hard delete marks matching tickets superseded.
+
+    Factories pass the scope's registry for the document spec (see
+    :func:`shared_fill_registry`) so a delete through one port also supersedes fills
+    queued by another. The default creates an instance-local registry.
 
     The callback closure holds the ticket strongly, so a ticket whose transaction rolls
     back (and whose callback is dropped) is collected with its closure."""
@@ -350,6 +395,57 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    async def drain_evictions(self, *, timeout: float) -> bool:
+        """Wait up to *timeout* seconds for committed-write evictions to finish.
+
+        Called after the shutdown grace has expired so an unfinished eviction still
+        completes before backing clients are torn down. Returns ``True`` when no
+        eviction remains pending; at the bound any still-running eviction is cancelled
+        and awaited to unwind (and logged), so shutdown is bounded and nothing runs on
+        against closing clients.
+        """
+
+        pending = [task for task in self._eviction_tasks if not task.done()]
+
+        if not pending:
+            return True
+
+        if timeout > 0.0:
+            await asyncio.wait(pending, timeout=timeout)
+
+        pending = [task for task in pending if not task.done()]
+
+        if not pending:
+            return True
+
+        logger.error(
+            "Committed-write eviction for %s still running after the %.1fs drain bound; "
+            "cancelling it before backing-client teardown",
+            self.document_name,
+            timeout,
+        )
+
+        for task in pending:
+            task.cancel()
+
+        # Cancellation is only requested until the task unwinds; await the unwind within
+        # a bounded allowance so teardown never closes a client underneath a still-
+        # cancelling eviction and a cancellation-suppressing task cannot hang the drain.
+        await asyncio.wait(pending, timeout=EVICTION_CANCEL_UNWIND_SECONDS)
+        unfinished = [task for task in pending if not task.done()]
+
+        if unfinished:
+            logger.error(
+                "Committed-write eviction for %s did not unwind after cancellation "
+                "(%d task(s) still running); abandoning before backing-client teardown",
+                self.document_name,
+                len(unfinished),
+            )
+
+        return False
+
+    # ....................... #
+
     def _build_l1(self) -> L1Store | None:
         if self.cache is None:
             return None
@@ -389,6 +485,15 @@ class DocumentCache[R: BaseModel]:
     # ....................... #
 
     def _l1_key(self, pk: Any) -> str:
+        tenant = self.tenant_key() if self.tenant_key is not None else None
+
+        return f"{tenant or ''}:{pk}"
+
+    # ....................... #
+
+    def _fill_key(self, pk: Any) -> str:
+        """Tenant-scoped queued-fill key, mirroring :meth:`_l1_key`."""
+
         tenant = self.tenant_key() if self.tenant_key is not None else None
 
         return f"{tenant or ''}:{pk}"
@@ -810,15 +915,13 @@ class DocumentCache[R: BaseModel]:
     # ....................... #
 
     def _mark_fills_superseded(self, keys: set[str]) -> None:
-        for ticket in list(self._queued_fills):
-            if ticket.key in keys:
-                ticket.superseded = True
+        self.fill_registry.mark_superseded(keys)
 
     # ....................... #
 
     def _begin_fill(self, key: str) -> _QueuedFill:
         ticket = _QueuedFill(key)
-        self._queued_fills.add(ticket)
+        self.fill_registry.add(ticket)
         return ticket
 
     # ....................... #
@@ -858,7 +961,7 @@ class DocumentCache[R: BaseModel]:
         *fill* receives the indices of keys not superseded by a delete.
         """
 
-        tickets = [self._begin_fill(str(key)) for key in keys]
+        tickets = [self._begin_fill(self._fill_key(key)) for key in keys]
         await self._defer_fill_tickets(tickets, fill)
 
     # ....................... #
@@ -968,7 +1071,7 @@ class DocumentCache[R: BaseModel]:
 
             return
 
-        keys = {str(pk) for pk in pks}
+        keys = {self._fill_key(pk) for pk in pks}
         self._mark_fills_superseded(keys)
 
         for pk in pks:
@@ -1037,7 +1140,7 @@ class DocumentCache[R: BaseModel]:
 
         # Register the fill ticket before the cache/fetch awaits so a delete that
         # completes while this read is in flight still supersedes its queued fill.
-        miss_ticket = self._begin_fill(str(pk))
+        miss_ticket = self._begin_fill(self._fill_key(pk))
 
         if self._l1 is not None and not self._l1_push:
             await self._subscribe_invalidation_push()
@@ -1117,7 +1220,7 @@ class DocumentCache[R: BaseModel]:
         desynchronization is the early-refresh election's job.
         """
 
-        fill_ticket = ticket if ticket is not None else self._begin_fill(key)
+        fill_ticket = ticket if ticket is not None else self._begin_fill(self._fill_key(key))
         timing: dict[str, float] = {}
 
         async def _load() -> R:
@@ -1161,7 +1264,7 @@ class DocumentCache[R: BaseModel]:
 
         # Register fill tickets before the cache/fetch awaits so a delete completing
         # while this read is in flight still supersedes its queued fill.
-        fill_tickets = {str(pk): self._begin_fill(str(pk)) for pk in pks}
+        fill_tickets = {str(pk): self._begin_fill(self._fill_key(pk)) for pk in pks}
 
         l1_docs: dict[UUID, R] = {}
 
@@ -1240,7 +1343,7 @@ class DocumentCache[R: BaseModel]:
 
             for x in miss_res:
                 key = str(cast(_ReadModelWithIdAndRev, x).id)
-                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(key))
+                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(self._fill_key(key)))
 
             await self._defer_fill_tickets(
                 miss_tickets,
