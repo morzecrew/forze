@@ -188,6 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Retrying `BackgroundLoopControl.stop()` no longer reports a cancelled or failed loop clean.** A loop cancelled on timeout, or one that raised during shutdown, now returns `False` on every retry, so a same-scope quiesce keeps it residual and does not flush it.
+
 - **Quiesce no longer attests past a background loop that did not stop cleanly.** A residual `loops` plane names the non-clean loops and blocks attestation, so portability exports refuse or stamp `consistency: fuzzy` unless `allow_fuzzy`; runtime shutdown logs the clean and total loop counts (behavior and bounded-shutdown timing unchanged).
 
 - **Runtime shutdown returns within its budget when a background loop ignores cancellation.** `Drainables.stop_all` now cancels unfinished loops after the grace, waits one bounded unwind window, logs the loops it abandons, and returns the loops that stopped cleanly.

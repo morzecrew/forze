@@ -67,7 +67,9 @@ class DrainableLoop(Protocol):
 
         :param deadline: An ``asyncio`` loop-clock instant. Past it, the loop should give up
             gracefully rather than keep working — the runtime cancels whatever is still going.
-        :returns: ``True`` when the loop stopped cleanly within the deadline.
+        :returns: ``True`` when the loop stopped cleanly within the deadline. A retry on an
+            already-stopped loop reports the historical outcome: a loop cancelled or failed
+            during its stop still returns ``False``.
         """
         ...  # pragma: no cover
 

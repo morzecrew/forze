@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from forze.application.contracts.inventory import SpecRegistry
 from forze.application.contracts.outbox import OutboxSpec, OutboxStatus
 from forze.application.execution import Deps, DepsRegistry, ExecutionRuntime
+from forze.application.execution.background import BackgroundLoopControl
 from forze.base.exceptions import CoreException
 from forze.base.serialization import PydanticModelCodec
 from forze_kits.integrations.quiesce import QuiesceReport, quiesce
@@ -861,6 +862,56 @@ async def test_a_loop_that_did_not_stop_cleanly_is_not_flushed() -> None:
         )
 
     assert flushed == ["clean"]
+
+
+@pytest.mark.asyncio
+async def test_retrying_quiesce_after_a_cancelled_stop_does_not_attest() -> None:
+    # A loop cancelled on the first quiesce never stopped cleanly. A second quiesce in the
+    # same scope must still report it residual and must not flush it: stop()'s retry reports
+    # the historical outcome, not a fresh clean.
+    flushed: list[str] = []
+    control = BackgroundLoopControl(name="stuck", stop_grace=timedelta(seconds=5))
+    control.arm()
+    control.task = asyncio.create_task(asyncio.sleep(30))
+
+    class _Loop:
+        @property
+        def loop_name(self) -> str:
+            return control.loop_name
+
+        async def stop(self, *, deadline: float) -> bool:
+            return await control.stop(deadline=deadline)
+
+        async def flush(self, *, deadline: float) -> None:
+            del deadline
+            flushed.append(self.loop_name)
+
+    runtime = _runtime()
+
+    async with runtime.scope():
+        ctx = runtime.get_context()
+        ctx.drainables.register(_Loop())
+
+        await quiesce(
+            runtime,
+            outboxes=[OUTBOX],
+            timeout=timedelta(milliseconds=150),
+            poll=timedelta(milliseconds=10),
+        )
+        report = await quiesce(
+            runtime,
+            outboxes=[OUTBOX],
+            timeout=timedelta(milliseconds=150),
+            poll=timedelta(milliseconds=10),
+        )
+
+    loops = next(plane for plane in report.planes if plane.name == "loops")
+
+    assert control.task is not None and control.task.cancelled()
+    assert loops.state == "residual"
+    assert loops.detail == "did not stop cleanly: stuck"
+    assert not report.attested
+    assert flushed == []
 
 
 @pytest.mark.asyncio

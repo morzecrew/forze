@@ -11,6 +11,7 @@ would be told the loop finished its unit of work when it had been killed part-wa
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -130,7 +131,50 @@ async def test_stop_is_idempotent_and_never_leaks_cancelled_error() -> None:
     second = await control.stop(deadline=_now() + 0.05)  # already stopped — a no-op
 
     assert first is False  # it was cancelled
-    assert second is True  # nothing left to stop
+    assert second is False  # the historical outcome stays fail-closed
+
+
+# ....................... #
+
+
+@pytest.mark.asyncio
+async def test_stop_on_an_already_cancelled_loop_is_not_clean_and_never_leaks() -> None:
+    control = _control()
+    control.arm()
+
+    async def loop() -> None:
+        await asyncio.sleep(30)
+
+    control.task = asyncio.create_task(loop())
+    control.task.cancel()
+
+    with suppress(asyncio.CancelledError):
+        await control.task
+
+    stopped = await control.stop(deadline=_now() + 0.05)
+
+    assert stopped is False
+
+
+# ....................... #
+
+
+@pytest.mark.asyncio
+async def test_stop_on_a_loop_that_failed_is_not_clean() -> None:
+    control = _control()
+    control.arm()
+
+    async def loop() -> None:
+        raise RuntimeError("boom")
+
+    control.task = asyncio.create_task(loop())
+    await asyncio.sleep(0)
+
+    assert control.task.done()
+
+    stopped = await control.stop(deadline=_now() + 0.05)
+
+    assert stopped is False
 
 
 # ....................... #

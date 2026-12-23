@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from datetime import timedelta
 from typing import final
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +20,7 @@ import attrs
 import pytest
 
 from forze.application.execution import DepsRegistry, ExecutionRuntime
+from forze.application.execution.background import BackgroundLoopControl
 from forze.application.execution.context import DrainableLoop, Drainables
 from forze.application.execution.context import drainable as drainable_mod
 from forze_mock import MockDepsModule
@@ -121,6 +123,23 @@ async def test_a_wedged_loop_is_cancelled_and_the_others_still_stop() -> None:
     assert stopped.count == 1  # only the healthy one stopped cleanly
     assert stopped.clean == (healthy,)  # the wedged loop is NOT reported clean
     assert wedged.stops == 1  # it was asked
+
+
+@pytest.mark.asyncio
+async def test_a_retried_stop_after_cancellation_does_not_report_the_loop_clean() -> None:
+    control = BackgroundLoopControl(name="stuck", stop_grace=timedelta(seconds=5))
+    control.arm()
+    control.task = asyncio.create_task(asyncio.sleep(30))
+
+    registry = Drainables()
+    registry.register(control)
+
+    first = await registry.stop_all(grace=0.05)
+    second = await registry.stop_all(grace=0.05)
+
+    assert control.task is not None and control.task.cancelled()
+    assert first.clean == ()
+    assert second.clean == ()
 
 
 @pytest.mark.asyncio
