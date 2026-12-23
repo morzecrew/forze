@@ -209,6 +209,23 @@ async def test_issue_token_refuses_a_withdrawn_suite_before_signing() -> None:
     assert signer.calls == 0, "nothing may be signed for a suite the verifier refuses"
 
 
+@pytest.mark.parametrize("bound", ["policy", "floor"])
+async def test_issue_token_refuses_a_suite_denied_by_the_service_bound_authority(
+    bound: str,
+) -> None:
+    signer = _CountingSigner()
+    policy = (
+        CryptoPolicy(name="app/1", suites={"verify": frozenset()}) if bound == "policy" else None
+    )
+    floor = _withdrawn_floor() if bound == "floor" else None
+    svc = AccessTokenService(signer=signer, policy=policy, floor=floor)
+
+    with pytest.raises(jwt.InvalidAlgorithmError):
+        await svc.issue_token(principal_id=uuid4())
+
+    assert signer.calls == 0, "nothing may be signed for a suite the verifier refuses"
+
+
 async def test_admitted_issuance_still_mints_a_verifiable_token() -> None:
     sessions = _sessions()
     wired = _Wired(sessions, floor=_admitted_floor(), policy=_policy())

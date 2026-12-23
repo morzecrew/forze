@@ -480,13 +480,23 @@ class AccessTokenService:
         :param context: The identity's authentication context; its methods become ``amr`` and
             its time ``auth_time``. ``None``, or a context recording no check (a session id
             alone), issues neither.
-        :param policy: Crypto policy whose ``verify`` suite set must admit the signing suite.
-        :param floor: Security floor whose ``verify`` admissions must admit the signing suite.
+        :param policy: Crypto policy whose ``verify`` suite set must admit the signing suite;
+            the service's own policy when omitted.
+        :param floor: Security floor whose ``verify`` admissions must admit the signing suite;
+            the service's own floor when omitted.
         :raises jwt.InvalidAlgorithmError: the signing suite is not admitted for ``verify`` under
-            *policy* or *floor*, as the wired verifier would refuse every token it signed.
+            the effective policy or floor, as the wired verifier would refuse every token it
+            signed.
         """
 
-        if not _verify_allowed(self.signer.algorithm, policy=policy, floor=floor):
+        effective_policy = self.policy if policy is None else policy
+        effective_floor = self.floor if floor is None else floor
+
+        if not _verify_allowed(
+            self.signer.algorithm,
+            policy=effective_policy,
+            floor=effective_floor,
+        ):
             raise jwt.InvalidAlgorithmError("The issuer's suite is not permitted for verify")
 
         now = utcnow()
