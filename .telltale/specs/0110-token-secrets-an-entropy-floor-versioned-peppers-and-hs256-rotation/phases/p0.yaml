@@ -24,3 +24,11 @@ entries:
   at: "2026-12-22T20:45:43Z"
   note: |-
     PR #1219 round 5: delegation now refuses exempted shared findings by default (skips delegation for targets in posture.exempt), _shared_record_judged mirrors assess scope matching (CryptoScope.DEPLOYMENT rule), mint sites (HmacTokenService.generate_token, ApiKeyService.generate_key) call check_token_length so lengths under 16 are refused even for custom TokenConfigLike while 16..31 keep warning and 16 stays accepted; architecture preflight gap deferred to #1222 with PR disposition comment.
+- n: 6
+  at: "2026-12-23T01:52:54Z"
+  note: |-
+    CodeAnt judged-check-too-broad nitpick on #1219 (owner delegated 2026-12-23): LEAVE — shape-only, refusal still holds, disposition comment already posted on the PR.
+- n: 7
+  at: "2026-12-23T03:10:38Z"
+  note: |-
+    PR #1223 round 2 (Greptile 5027038838): design.md stale row-1 defaults updated to settled+shipped semantics (shared-purpose secrets refused by default non-exemptable; warn-then-raise 16->32, default stays 16 this release, mint <16 refused at both sinks; #1219 c3840ada6). Row 28 in decisions.yaml is append-only history ('Nothing is refused by default, so row 1 stays OPEN') and is left untouched; row 1 is settled/shipped.

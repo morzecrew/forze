@@ -1,9 +1,9 @@
 # RFC 0109 — Post-quantum tokens in the identity plane
 
-- **Status:** 🚧 In progress — P1 shipped in part (#1115): §5.7's strict-preset requirement and
-  OIDC classification moved to P3, and the JWKS fetch's TLS context waits for RFC 0111
-  (EXECUTION-LOG D-870, D-871). P2 shipped (#1144, #1150): `MlDsaSigner` and its verify path,
-  §5.5's runbook, and one authn module per audience (row 23). P3 is gated on RFCs 0100 and 0108.
+- **Status:** 🚧 In progress — P1 shipped (#1115 parse/cookie/passkey/OIDC allowlist; #1164
+  §5.7's strict-preset requirement + OIDC classification; #1120 the JWKS fetch's TLS context with
+  RFC 0111 P1) — verified ancestors of 333d14421 on 2026-12-22 (EXECUTION-LOG D-870, D-871). P2 shipped (#1144, #1150): `MlDsaSigner` and its verify path,
+  §5.5's runbook, and one authn module per audience (row 23). P3 fully shipped (#1164 per-signer/verifier evidence + policy suite gating; #1212 verify-cache floor_revision, miss-path suite admission, grant expiry before the revision read; #1218 D-1761 removed-algorithm passkey limitation under row 17; wiring p0#2).
   The browser path is gated on RFC 0058, which is not scheduled (row 13).
 - **Scope:** First-party access tokens signed with ML-DSA (RFC 9964 JOSE), and what has to be
   true of the identity plane before one is issued. Three phases here, and a fourth that waits on

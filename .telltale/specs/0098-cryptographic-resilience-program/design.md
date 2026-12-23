@@ -4,8 +4,7 @@
   close when the RFC phases they name land, and decision rows 1–10 are the shared invariants that
   RFCs 0099–0116 cite by number. Of release A (§5.6), RFC 0099 P1–P2, 0100 P1, 0101 P1,
   0102 P1–P2, 0104 P1, 0105 P1, 0110 P1–P2, 0111 P1, 0112 P1 and 0115 P1 shipped, and 0116 P0's
-  docs rows are in place. 0109 P1 and 0110 P3 shipped in part (EXECUTION-LOG D-870, D-871 and
-  D-934), so Phase A (§12) stays open until they land. RFC 0115 P2 follows in the next minor,
+  docs rows are in place. 0109 P3 fully shipped (#1164, #1212, D-1761 #1218; wiring p0#2); 0109 P1 (#1115, #1164, #1120) and 0110 P3 (#1117, #1143, #1160) plus row-1 defaults (#1219) shipped. Phase A (§12) is CLOSED, exit criteria verified at 49923551d: every direct call site classified + the runnable inventory export; census gate `pytest tests/unit/test_crypto_census_guard.py -q` (justfile:290) -> 21 passed, exit 0; `forze crypto inventory --deps tests.support.crypto_inventory:from_modules --json` -> exit 0, valid JSON format `forze.crypto.inventory/v1`, 7 records; §12 exit criteria at design.md lines 638/648/654 match. RFC 0115 P2 follows in the next minor,
   and P3 in the release after it.
 - **Scope:** How forze moves from "every primitive is classical and nothing records which one is
   where" to purpose-scoped crypto policy, verified evidence and post-quantum options, without a

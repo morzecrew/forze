@@ -5,9 +5,27 @@
 spec: 110
 decisions:
 - id: 1
-  grade: OPEN
+  grade: ASSUMED
   text: |-
-    Whether `MIN_TOKEN_BYTES` moves from 16 to 32 by default, and whether secrets shared across purposes are refused by default. Options: raise in one breaking release; warn for one release, then raise; or keep 16 and enforce 32 only under strict presets. The 16-byte floor itself shipped as a breaking change in 0.26.0, and every default is already 32. A maintainers' release decision (shared model §7: default changes are deliberate releases). This RFC recommends warn-then-raise.
+    `MIN_TOKEN_BYTES` moves from 16 to 32 by default via warn-then-raise: warn for one release, then raise (owner settled 2026-12-22; the 16-byte floor shipped breaking in 0.26.0 and every default is already 32; shared model §7 makes default changes deliberate releases). Secrets shared across purposes are refused by default (owner settled 2026-12-22); strict presets already refuse them (rows 2/23).
+  history:
+  - at: "2026-12-22T14:54:04Z"
+    field: text
+    was: |-
+      Whether `MIN_TOKEN_BYTES` moves from 16 to 32 by default, and whether secrets shared across purposes are refused by default. Options: raise in one breaking release; warn for one release, then raise; or keep 16 and enforce 32 only under strict presets. The 16-byte floor itself shipped as a breaking change in 0.26.0, and every default is already 32. A maintainers' release decision (shared model §7: default changes are deliberate releases). This RFC recommends warn-then-raise.
+    why: |-
+      Owner settled the floor-move direction via dialogue 2026-12-22: warn for one release, then raise MIN_TOKEN_BYTES default 16→32 (RFC recommendation; shared model §7 deliberate releases). The shared-purpose-refusal default remains open.
+  - at: "2026-12-22T16:01:00Z"
+    field: text
+    was: |-
+      `MIN_TOKEN_BYTES` moves from 16 to 32 by default via warn-then-raise: warn for one release, then raise (owner settled 2026-12-22; the 16-byte floor shipped breaking in 0.26.0 and every default is already 32; shared model §7 makes default changes deliberate releases). Whether secrets shared across purposes are refused by default remains open.
+    why: |-
+      Owner settled the shared-purpose-refusal default via dialogue 2026-12-22: refuse by default. Row 1 now fully settled.
+  - at: "2026-12-22T16:01:00Z"
+    field: grade
+    was: OPEN
+    why: |-
+      Settled default; implementation may depart with reason if building proves it wrong.
 - id: 2
   grade: ASSUMED
   text: |-
