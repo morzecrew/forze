@@ -18,6 +18,7 @@ from forze.application.contracts.authn import (
     RefreshTokenReuseError,
     TokenLifecyclePort,
 )
+from forze.application.contracts.crypto import CryptoPolicy, SecurityFloorState
 from forze.application.contracts.document import DocumentCommandPort, DocumentQueryPort
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
@@ -87,6 +88,13 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
     key_revocation: ApiKeyRevocation | None = None
     """When set, a session issued from a request that authenticated with an API key re-reads
     that key's row first, so a key admitted from a stale cached state mints nothing."""
+
+    policy: CryptoPolicy | None = None
+    """Crypto policy whose ``verify`` suite set gates issuance, refresh and reissue before
+    signing or rotating a session."""
+
+    floor: SecurityFloorState | None = None
+    """Security floor whose ``verify`` admissions gate issuance, refresh and reissue."""
 
     # ....................... #
 
@@ -164,6 +172,8 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             family_id=session.family_id if epoch is not None else None,
             epoch=epoch,
             context=identity.context,
+            policy=self.policy,
+            floor=self.floor,
         )
 
         return self._issued(access_token, refresh_token, now=now)
@@ -425,6 +435,8 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             family_id=res.family_id if epoch is not None else None,
             epoch=epoch,
             context=context,
+            policy=self.policy,
+            floor=self.floor,
         )
 
         old_session_cmd = UpdateSessionCmd(
@@ -523,6 +535,8 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             family_id=res.family_id if epoch is not None else None,
             epoch=epoch,
             context=identity.context,
+            policy=self.policy,
+            floor=self.floor,
         )
 
         try:

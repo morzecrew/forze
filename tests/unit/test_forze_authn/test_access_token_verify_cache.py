@@ -791,12 +791,17 @@ async def test_a_suite_outside_the_policy_verify_set_fails_and_is_not_cached(
     clock: _Clock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    signer = Hs256Signer(secret=secrets.token_bytes(32))
+    minted = AccessTokenService(
+        signer=signer,
+        config=AccessTokenConfig(issuer="it", audience="api"),
+    )
     svc = AccessTokenService(
-        signer=Hs256Signer(secret=secrets.token_bytes(32)),
+        signer=signer,
         config=AccessTokenConfig(issuer="it", audience="api"),
         policy=CryptoPolicy(name="app/1", suites={"verify": frozenset()}),
     )
-    token = await svc.issue_token(principal_id=uuid4())
+    token = await minted.issue_token(principal_id=uuid4())
     parses: list[str] = []
     real_parse = access_token_module._parse  # pyright: ignore[reportPrivateUsage]
 
