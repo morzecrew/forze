@@ -177,8 +177,8 @@ class BackgroundOwners:
                     results: list[Any] = await asyncio.gather(*drain_tasks, return_exceptions=True)
 
             except TimeoutError:
-                for task in drain_tasks:
-                    task.cancel()
+                for drain_task in drain_tasks:
+                    drain_task.cancel()
 
                 await asyncio.wait(
                     drain_tasks,
@@ -190,8 +190,10 @@ class BackgroundOwners:
                     eviction_drain_timeout,
                 )
                 results = [
-                    task.exception() if task.done() and not task.cancelled() else None
-                    for task in drain_tasks
+                    drain_task.exception()
+                    if drain_task.done() and not drain_task.cancelled()
+                    else None
+                    for drain_task in drain_tasks
                 ]
 
             for owner, result in zip(drainers, results, strict=True):
