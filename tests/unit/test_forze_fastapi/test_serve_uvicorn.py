@@ -15,6 +15,7 @@ from contextlib import contextmanager, suppress
 from datetime import timedelta
 from pathlib import Path
 from typing import cast
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -23,9 +24,11 @@ from fastapi import FastAPI
 
 from forze.application.contracts.execution import LifecycleStep
 from forze.application.execution import ExecutionContext, build_runtime
+from forze.application.execution.lifecycle import LifecyclePlan
 from forze.application.execution.runtime import ExecutionRuntime
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze_fastapi import runtime_lifespan, serve_uvicorn
+from forze_fastapi import serving as serving_mod
 from forze_fastapi.serving import _DrainingServer  # pyright: ignore[reportPrivateUsage]
 from tests.support.ports import free_port
 
@@ -544,3 +547,38 @@ class TestSignalCapture:
             assert len(runtime.seen) == 1
 
             runtime.release.set()
+
+
+# ----------------------- #
+
+
+def test_advertised_exit_budget_includes_the_eviction_drain_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The logged worst-case exit covers shutdown grace, eviction drain and its unwind."""
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="step")).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(seconds=10),
+        shutdown_step_timeout=timedelta(seconds=10),
+    )
+    config = uvicorn.Config(FastAPI(), timeout_graceful_shutdown=10)
+    mock_logger = MagicMock()
+    monkeypatch.setattr(serving_mod, "_logger", mock_logger)
+
+    serving_mod._log_exit_budget(  # pyright: ignore[reportPrivateUsage]
+        config,
+        runtime,
+        drain_budget=timedelta(seconds=10),
+        announce_delay=timedelta(0),
+        graceful_timeout=timedelta(seconds=10),
+    )
+
+    args = mock_logger.info.call_args.args
+    message = args[0] % args[1:]
+    expected = 10 + 1 + 1 + 10 + 10 + 10 * (4 + 1)
+
+    assert args[1] == expected
+    assert "x (4 + 1 step(s))" in message
+    assert "eviction unwind 1.0s" in message

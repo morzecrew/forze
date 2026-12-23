@@ -27,7 +27,7 @@ from forze.application._logger import logger
 
 T = TypeVar("T")
 
-_EVICTION_DRAIN_CANCEL_GRACE_SECONDS: Final[float] = 1.0
+EVICTION_DRAIN_CANCEL_GRACE_SECONDS: Final[float] = 1.0
 """Unwind window after the eviction drain bound before a stalled drain call is abandoned."""
 
 
@@ -163,7 +163,7 @@ class BackgroundOwners:
         if drainers and eviction_drain_timeout > 0.0:
             loop = asyncio.get_running_loop()
             deadline = (
-                loop.time() + eviction_drain_timeout + _EVICTION_DRAIN_CANCEL_GRACE_SECONDS
+                loop.time() + eviction_drain_timeout + EVICTION_DRAIN_CANCEL_GRACE_SECONDS
             )
             drain_tasks = [
                 asyncio.ensure_future(

@@ -674,7 +674,7 @@ async def test_eviction_drain_has_an_outer_deadline_against_a_hanging_drainer(
     """A drainer that ignores its own timeout cannot stall background-owner close."""
 
     monkeypatch.setattr(
-        background_mod, "_EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False
+        background_mod, "EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False
     )
     owners = BackgroundOwners()
     hanging = _HangingDrainer()

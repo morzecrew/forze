@@ -26,6 +26,9 @@ from datetime import timedelta
 import uvicorn
 
 from forze.application.execution import ExecutionRuntime
+from forze.application.execution.context.background import (
+    EVICTION_DRAIN_CANCEL_GRACE_SECONDS,
+)
 from forze.application.execution.lifecycle.run import DRAIN_PHASE_CANCEL_GRACE_SECONDS
 from forze.application.execution.lifecycle.serving import SignalDrain
 from forze.base.exceptions import exc
@@ -118,11 +121,12 @@ async def serve_uvicorn(
     a *drain_budget* instead (:func:`drain_ahead_of_uvicorn`).
 
     An orderly exit takes up to ``announce_delay + drain_budget + 1 s`` (a phase that
-    ignores its cancellation) ``+ graceful timeout + runtime.drain_timeout +
-    runtime.shutdown_step_timeout × (3 + lifecycle steps)`` — the three being cancelling the
-    operations ``drain_timeout`` left running, stopping the background loops, and closing
-    detached background work. That worst case has to fit in the orchestrator's grace
-    period; it is logged, figure by figure, when the server starts.
+    ignores its cancellation) ``+ 1 s`` (an eviction drain that ignores its cancellation)
+    ``+ graceful timeout + runtime.drain_timeout + runtime.shutdown_step_timeout × (4 +
+    lifecycle steps)`` — the four being cancelling the operations ``drain_timeout`` left
+    running, stopping the background loops, closing detached background work, and the
+    bounded eviction drain after that close's grace. That worst case has to fit in the
+    orchestrator's grace period; it is logged, figure by figure, when the server starts.
 
     :param config: The uvicorn configuration. ``timeout_graceful_shutdown`` is set to
         *graceful_timeout*, rounded up to whole seconds, when unset; a value already set is
@@ -185,15 +189,16 @@ def _log_exit_budget(
         announce_delay.total_seconds(),
         drain_budget.total_seconds(),
         DRAIN_PHASE_CANCEL_GRACE_SECONDS,
+        EVICTION_DRAIN_CANCEL_GRACE_SECONDS,
         float(config.timeout_graceful_shutdown),
         runtime.drain_timeout.total_seconds(),
-        step_timeout * (3 + steps),
+        step_timeout * (4 + steps),
     )
 
     _logger.info(
         "Worst-case exit %.1fs: announce %.1fs + drain %.1fs + abandoned phase %.1fs "
-        "+ graceful %.1fs + drain_timeout %.1fs + shutdown %.1fs (%.1fs x (3 + %d step(s))); "
-        "fit it inside the orchestrator's grace period",
+        "+ eviction unwind %.1fs + graceful %.1fs + drain_timeout %.1fs + shutdown %.1fs "
+        "(%.1fs x (4 + %d step(s))); fit it inside the orchestrator's grace period",
         sum(figures),
         *figures,
         step_timeout,
