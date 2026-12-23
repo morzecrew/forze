@@ -44,3 +44,7 @@ entries:
   at: "2026-12-23T03:10:21Z"
   note: |-
     PR #1223 round 2 (CodeAnt 5027028722 + CodeRabbit review X2): SUPERSEDES p0 n:8's claim that signature_missing/unsigned_refused carry check/path in message TEXT. Code-verified mechanism: offline verify_archive reports check and path in structured VerificationFailure fields (import_.py:2225 for archive_unsigned_refused, path="manifest.json"; :2200 for archive_signature_missing, path="manifest.sig"), not in message text; importer _load raises archive_unsigned_refused with message naming no path and no details (import_.py:509-513), and archive_signature_missing names manifest.sig in text with no check field (import_.py:491-495). Row 15 wording "naming the check and path, never content" verdict: verify_archive's structured fields satisfy it, but the importer path is UNMET for archive_unsigned_refused (no check, no path). Code gap tracked in #1224 https://github.com/morzecrew/forze/issues/1224; no code change in PR #1223 (telltale-only). Original owner-delegated disposition that no details dict is required for the offline report stands only for verify_archive.
+- n: 11
+  at: "2026-12-23T03:51:30Z"
+  note: |-
+    U1 #1224 importer archive errors: archive_signature_missing and archive_unsigned_refused now carry structured details check=authenticity with path manifest.sig / manifest.json, mirroring offline verify_archive; codes and message text unchanged, no archive content. Red-first test at 565b3e5e0 (details None) now green; signed + portability suites 200 passed; changelog Fixed entry added.

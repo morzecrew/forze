@@ -492,6 +492,7 @@ class ArchiveImporter:
             raise exc.precondition(
                 "Format 3 manifest has no manifest.sig — the archive's signature is missing.",
                 code="archive_signature_missing",
+                details={"check": "authenticity", "path": "manifest.sig"},
             )
 
         manifest_v2 = Manifest.model_validate_json(raw_text)
@@ -507,6 +508,7 @@ class ArchiveImporter:
                 "Archive is unsigned (format 2); trust settings refuse it unless "
                 "allow_legacy_unsigned=True.",
                 code="archive_unsigned_refused",
+                details={"check": "authenticity", "path": "manifest.json"},
             )
 
         return _LoadedArchive(

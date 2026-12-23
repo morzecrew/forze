@@ -188,6 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Importer archive errors name the check and path they failed on.** `archive_signature_missing` and `archive_unsigned_refused` carry `check` and `path` details (`manifest.sig` / `manifest.json`), matching offline verification, without archive content.
+
 - **A token or API-key config under `MIN_TOKEN_BYTES` is refused when minting,** with `configuration`, even for a custom config that skips the shipped constructor checks; a length of 16 is still accepted and warns below 32.
 
 - **A production posture exemption no longer lets authn secrets be shared across purposes:** an exempted shared record is refused at runtime construction with `core.crypto.shared_secret_reused`, as uncovered records already are.
