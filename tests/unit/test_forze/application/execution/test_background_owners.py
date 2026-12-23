@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import MagicMock
 
+import pytest
+
+from forze.application.execution.context import background as background_mod
 from forze.application.execution.context.background import BackgroundOwners
 
 # ----------------------- #
@@ -71,3 +75,38 @@ class TestBackgroundOwners:
         # A collected owner (no live background work keeping it alive) drops out silently.
         assert ref() is None
         assert await reg.close(grace=1.0) == 0
+
+
+# ----------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_failing_eviction_drainer_is_logged_and_close_still_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = RuntimeError("drain boom")
+
+    class _FailingDrainer:
+        closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+        async def drain_evictions(self, *, timeout: float) -> bool:
+            raise error
+
+    mock_logger = MagicMock()
+    monkeypatch.setattr(background_mod, "logger", mock_logger)
+    reg = BackgroundOwners()
+    owner = _FailingDrainer()
+    reg.register(owner)
+
+    assert await reg.close(grace=1.0, eviction_drain_timeout=0.1) == 1
+    assert owner.closed
+
+    calls = mock_logger.error.call_args_list
+    assert any(
+        "failed to drain evictions at shutdown" in str(call.args[0])
+        and call.kwargs.get("exc_info") is error
+        for call in calls
+    )

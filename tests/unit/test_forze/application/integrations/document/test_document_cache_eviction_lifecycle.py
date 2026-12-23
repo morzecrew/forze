@@ -14,6 +14,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import UUID
 
 import attrs
@@ -22,6 +23,7 @@ from pydantic import BaseModel
 
 from forze.application.contracts.document import KeyedUpdate
 from forze.application.contracts.execution import Handler, LifecycleStep
+from forze.application.execution import runtime as runtime_mod
 from forze.application.execution.context import background as background_mod
 from forze.application.execution.context.background import BackgroundOwners
 from forze.application.execution.lifecycle import LifecyclePlan
@@ -873,3 +875,175 @@ async def test_cancellation_during_background_close_still_finishes_eviction_befo
     assert order == ["eviction_done", "teardown"]
     assert not backend.delete_lost
     assert str(pk) not in backend.entries
+
+
+# ----------------------- #
+# Coverage of drain_evictions branches
+
+
+@pytest.mark.asyncio
+async def test_drain_evictions_returns_true_when_nothing_is_pending() -> None:
+    coord = _coord(_DictCache())
+
+    assert await coord.drain_evictions(timeout=1.0) is True
+
+
+@pytest.mark.asyncio
+async def test_drain_evictions_cancels_a_pending_eviction_on_non_positive_timeout() -> None:
+    coord = _coord(_DictCache())
+    eviction = asyncio.create_task(asyncio.Event().wait())
+    coord.track_eviction(eviction)
+
+    assert await coord.drain_evictions(timeout=0.0) is False
+    assert eviction.cancelled()
+
+
+# ----------------------- #
+# Coverage of shutdown cancellation during cancel_in_flight and drainable stop
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class _StubbornHandler(Handler[str, str]):
+    started: asyncio.Event
+    cancel_seen: asyncio.Event
+    release: asyncio.Event
+
+    async def __call__(self, args: str) -> str:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancel_seen.set()
+            await self.release.wait()
+            raise
+        return args
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_cancel_in_flight_logs_and_still_tears_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_logger = MagicMock()
+    monkeypatch.setattr(runtime_mod, "logger", mock_logger)
+    order: list[str] = []
+
+    async def _teardown(_ctx: Any) -> None:
+        order.append("teardown")
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client", shutdown=_teardown)).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(0),
+        shutdown_step_timeout=timedelta(seconds=1.0),
+    )
+    handler = _StubbornHandler(
+        started=asyncio.Event(),
+        cancel_seen=asyncio.Event(),
+        release=asyncio.Event(),
+    )
+    registry = OperationRegistry(handlers={"op": lambda _ctx: handler}).freeze()
+    op_task: asyncio.Task[Any] | None = None
+    cancel_task: asyncio.Task[Any] | None = None
+
+    async def _run_scope() -> None:
+        nonlocal op_task, cancel_task
+        main = asyncio.current_task()
+        assert main is not None
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            op_task = asyncio.create_task(registry.resolve("op", ctx)("x"))
+            await handler.started.wait()
+
+            async def _cancel_in_cancel_in_flight() -> None:
+                await handler.cancel_seen.wait()
+                main.cancel()
+
+            cancel_task = asyncio.create_task(_cancel_in_cancel_in_flight())
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_scope()
+
+    assert order == ["teardown"]
+    warnings = [str(call.args[0]) for call in mock_logger.warning.call_args_list]
+    assert any(
+        "Shutdown interrupted while cancelling in-flight operations" in warning
+        for warning in warnings
+    )
+
+    handler.release.set()
+    for task in (op_task, cancel_task):
+        if task is not None and not task.done():
+            task.cancel()
+    await asyncio.gather(
+        *(task for task in (op_task, cancel_task) if task is not None),
+        return_exceptions=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_drainables_stop_logs_and_still_tears_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_logger = MagicMock()
+    monkeypatch.setattr(runtime_mod, "logger", mock_logger)
+    order: list[str] = []
+
+    class _BlockingLoop:
+        def __init__(self) -> None:
+            self.stop_started = asyncio.Event()
+            self.cancelled = asyncio.Event()
+
+        @property
+        def loop_name(self) -> str:
+            return "blocking-loop"
+
+        async def stop(self, *, deadline: float) -> bool:
+            self.stop_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                raise
+            return True
+
+    async def _teardown(_ctx: Any) -> None:
+        order.append("teardown")
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client", shutdown=_teardown)).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(0),
+        shutdown_step_timeout=timedelta(seconds=1.0),
+    )
+    loop = _BlockingLoop()
+    cancel_task: asyncio.Task[Any] | None = None
+
+    async def _run_scope_cancelling() -> None:
+        nonlocal cancel_task
+        main = asyncio.current_task()
+        assert main is not None
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            ctx.drainables.register(loop)
+
+            async def _cancel_in_stop_all() -> None:
+                await loop.stop_started.wait()
+                main.cancel()
+
+            cancel_task = asyncio.create_task(_cancel_in_stop_all())
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_scope_cancelling()
+
+    assert order == ["teardown"]
+    warnings = [str(call.args[0]) for call in mock_logger.warning.call_args_list]
+    assert any(
+        "Shutdown interrupted while stopping background loops" in warning for warning in warnings
+    )
+    await asyncio.wait_for(loop.cancelled.wait(), timeout=0.5)
+    if cancel_task is not None and not cancel_task.done():
+        cancel_task.cancel()
+    if cancel_task is not None:
+        await asyncio.gather(cancel_task, return_exceptions=True)
