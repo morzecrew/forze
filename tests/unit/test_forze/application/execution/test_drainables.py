@@ -317,3 +317,112 @@ async def test_cancelling_stop_all_during_unwind_propagates(
         if loop_task is not None:
             with suppress(asyncio.CancelledError, TimeoutError):
                 await asyncio.wait_for(loop_task, timeout=0.5)
+
+
+@pytest.mark.asyncio
+async def test_a_late_failure_of_an_abandoned_stop_is_logged_with_its_loop_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        drainable_mod,
+        "DRAINABLE_STOP_CANCEL_GRACE_SECONDS",
+        0.02,
+        raising=False,
+    )
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+    error = RuntimeError("late boom")
+    loop_task: asyncio.Task[bool] | None = None
+
+    @final
+    @attrs.define(slots=True, kw_only=True)
+    class _LateFailing:
+        name: str
+
+        @property
+        def loop_name(self) -> str:
+            return self.name
+
+        async def stop(self, *, deadline: float) -> bool:
+            nonlocal loop_task
+            loop_task = asyncio.current_task()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+                raise error from None
+
+    registry = Drainables()
+    registry.register(_LateFailing(name="late-fail"))
+
+    logger_mock = MagicMock()
+    with patch("forze.application.execution.context.drainable.logger", logger_mock):
+        stopped = await asyncio.wait_for(registry.stop_all(grace=0.01), timeout=0.5)
+        assert stopped.count == 0
+        await asyncio.wait_for(cancelled.wait(), timeout=0.2)
+        release.set()
+        assert loop_task is not None
+        with suppress(RuntimeError):
+            await asyncio.wait_for(loop_task, timeout=0.5)
+        await asyncio.sleep(0)
+
+    assert any(
+        "late-fail" in str(call) and call.kwargs.get("exc_info") is error
+        for call in logger_mock.error.call_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_abandoned_stop_callbacks_ignore_clean_and_cancelled_completions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        drainable_mod,
+        "DRAINABLE_STOP_CANCEL_GRACE_SECONDS",
+        0.02,
+        raising=False,
+    )
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+    tasks: list[asyncio.Task[bool]] = []
+
+    @final
+    @attrs.define(slots=True, kw_only=True)
+    class _Abandoned:
+        name: str
+        fail: bool
+
+        @property
+        def loop_name(self) -> str:
+            return self.name
+
+        async def stop(self, *, deadline: float) -> bool:
+            task = asyncio.current_task()
+            assert task is not None
+            tasks.append(task)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+                if self.fail:
+                    raise
+            return False
+
+    registry = Drainables()
+    registry.register(_Abandoned(name="clean-exit", fail=False))
+    registry.register(_Abandoned(name="cancelled-exit", fail=True))
+
+    logger_mock = MagicMock()
+    with patch("forze.application.execution.context.drainable.logger", logger_mock):
+        stopped = await asyncio.wait_for(registry.stop_all(grace=0.01), timeout=0.5)
+        assert stopped.count == 0
+        await asyncio.wait_for(cancelled.wait(), timeout=0.2)
+        release.set()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=0.5)
+        await asyncio.sleep(0)
+
+    assert all(call.kwargs.get("exc_info") is None for call in logger_mock.error.call_args_list)
