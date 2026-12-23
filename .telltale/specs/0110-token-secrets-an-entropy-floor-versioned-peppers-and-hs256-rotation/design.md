@@ -12,7 +12,7 @@
   - the Argon2id password costs.
 
   Four changes:
-  - **A 32-byte floor under strict presets.** The default floor is left to a release decision.
+  - **A 32-byte floor under strict presets.** Row 1 is settled and shipped (#1219): shared-purpose secrets are refused by default, and the default floor follows warn-then-raise (warn 16..31, default stays 16 this release, mint <16 refused).
   - **Versioned peppers.** Each pepper becomes a ring of one active key and at most two previous
     ones. New digests are tagged with the key's id, and legacy untagged digests verify unchanged
     until their tokens expire or are reissued.
@@ -86,8 +86,10 @@ previous ones, each named by an id.
   is still stored under it.
 
 **Strict presets.** They require 32 random bytes for every machine-generated bearer secret, a named
-active pepper, distinct secrets per purpose, and a `kid` on an HMAC issuer. The default floor stays
-16 until the maintainers decide otherwise.
+active pepper, distinct secrets per purpose, and a `kid` on an HMAC issuer. Row 1 is settled and
+shipped (#1219): the default floor follows warn-then-raise (lengths 16..31 warn, minting under 16
+is refused, the default stays 16 this release), and secrets shared across purposes are refused by
+default.
 
 **Passwords.** `PasswordConfig` refuses impossible costs at construction. The docs calibrate costs
 with `python -m argon2`, which the locked argon2-cffi already ships.
@@ -115,8 +117,8 @@ with `python -m argon2`, which the locked argon2-cffi already ships.
   every shipped default is already 32: refresh `refresh_token.py:28`, invite `invite_token.py:16`,
   reset `reset_token.py:21`, challenge `challenge_token.py:12`, API key `api_key.py:41`. The shared
   model's random-bearer row asks for 32 under both profiles. The floor permits only what a
-  deployment configures on purpose. A strict preset should refuse that, and the default is a
-  release decision.
+  deployment configures on purpose. A strict preset refuses that, and row 1 settled the default
+  (warn-then-raise 16→32, shipped in #1219).
 - **Password costs are fixed and unchecked.** `PasswordConfig` carries constants with no
   validators (`password.py:18-22`). A value Argon2 cannot run with fails at the first hash, not at
   boot, and the docs say nothing about matching the costs to the host.
@@ -245,7 +247,8 @@ with `python -m argon2`, which the locked argon2-cffi already ships.
   bearer-secret purpose (RFC 0100) refuses a configured `length` under 32 for refresh, invite,
   reset, challenge and API-key tokens, and for RFC 0058's session id once it exists. The refusal is
   a `fail` finding naming the config, never a value.
-- **The default floor.** `MIN_TOKEN_BYTES` stays 16 until the release decision in row 1.
+- **The default floor.** `MIN_TOKEN_BYTES` stays 16 this release; lengths 16..31 warn and minting
+  under 16 is refused at both sinks (row 1 settled warn-then-raise 16→32, shipped in #1219).
 - **The floor gates minting, never verification.** `verify_token` does not look at a token's
   length, and a digest hides it. A token minted at 16 bytes before a floor change verifies until it
   expires. An API key minted short stays valid until it is revoked or reissued.
@@ -454,8 +457,8 @@ contributes posture findings (`posture_findings`, `module.py:545`).
 | `authn.password` | `password_hash` | `argon2id` t/m/p | the preset's own thresholds |
 
 Secrets shared across purposes become a strict-preset `fail` (any two peppers, or a pepper and an
-HS256 secret). The default behaviour is unchanged: refusing reuse outright would break deployments
-that feed one secret to every field, and that is part of row 1's release decision.
+HS256 secret). Row 1 also settled the default: shared-purpose secrets are refused by default,
+non-strict presets included and non-exemptable (#1219 shipped).
 
 ### Alternatives considered
 
@@ -476,7 +479,8 @@ that feed one secret to every field, and that is part of row 1's release decisio
 - **Reusing `StateMacKeys` as the ring.** It has no ids, and its accept-under-any rule needs the
   MAC in hand. Digest lookups need to know which key to compute before the row is found.
 - **Raising the default floor to 32 in P1.** It is the shared model's target, but it is the second
-  breaking change to the same field in two releases. It is left to row 1.
+  breaking change to the same field in two releases. Row 1 settled it as warn-then-raise, shipped in
+  #1219 (default stays 16 this release).
 
 ## 6. Tests
 
@@ -505,8 +509,9 @@ that feed one secret to every field, and that is part of row 1's release decisio
 - **Floor and evidence (P3):**
   - a strict preset refuses `length=16`, an unnamed active pepper, a shared secret and a kid-less
     HMAC issuer, each as a finding naming keys only;
-  - the default refuses none of them;
-  - `test_token_length_floor.py` keeps asserting 16 until row 1 is decided.
+  - the default refuses shared-purpose secrets (non-exemptable), warns on 16..31-byte lengths, and
+    refuses minting under 16 at both sinks (row 1, shipped in #1219);
+  - `test_token_length_floor.py` asserts the shipped defaults (16 stays accepted this release).
 - **Passwords** (`test_authn_crypto_services.py`): each impossible cost refused at construction;
   defaults accepted; a cost change rehashes on the next login (existing test, extended).
 - **Downgrade** (F4 gate): a digest re-tagged with another configured id, or between a tag and
@@ -515,7 +520,8 @@ that feed one secret to every field, and that is part of row 1's release decisio
   secret with one named pepper. For that pair, a digest moved between the bare and the tagged
   form verifies, because one secret computed both, and a second test asserts it.
 - **Tenant and purpose** (F4 gate): one secret fed to the refresh and invite peppers is a
-  strict-preset `fail` naming both keys and no value, and is accepted by default (row 1).
+  strict-preset `fail` naming both keys and no value, and is refused by default too (non-exemptable,
+  row 1, shipped in #1219).
 
 Not tested: brute-force cost against recovery codes. It is arithmetic, stated in the docs.
 
@@ -573,8 +579,6 @@ Not tested: brute-force cost against recovery codes. It is arithmetic, stated in
 
 ## 10. Unresolved questions
 
-- **The default floor, and refusal of shared secrets by default** (row 1). A maintainers' release
-  decision: the 16-byte floor shipped as a breaking change in 0.26.0.
 - **`$in` or a loop per call site** (row 7). Implementation settles it per port.
 - **Whether a runtime calibration helper is ever needed** (row 11). Settled by demand.
 
@@ -594,7 +598,8 @@ The decision rows are in [decisions.yaml](decisions.yaml).
   in every adapter, `webauthn_handle_key`), the pepper tests and the rotation docs. It also gives RFC
   0058's session id, when built, a versioned pepper from day one.
 - **P3, after RFC 0100:** §5.1's strict-preset floor and §5.8's evidence.
-- **Release decision (row 1):** the default floor, and default refusal of shared secrets. Either
-  can ride any release after P1.
+- **Release decision (row 1):** settled and shipped in #1219 — warn-then-raise default (16→32;
+  default stays 16 this release, lengths 16..31 warn, mint <16 refused at both sinks) and
+  shared-purpose secrets refused by default (non-exemptable).
 - **Demand-gated:** HS512 and HMAC-SHA512 digests, API-key and recovery-code re-digest on use, and
   a runtime calibration helper.

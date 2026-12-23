@@ -35,7 +35,7 @@ decisions:
 - id: 8
   grade: LOCKED
   text: |-
-    An ML-DSA access token never rides a browser cookie, and no token is split across cookies. The browser's post-quantum path is RFC 0058's opaque session; until it ships, browsers keep a classical token. A strict preset's `signature` requirement fails it (`property_missing`); only a requirement that lists the suite in `permitted_suites` reads it as legacy, and report mode shows the gap. Grounded in a measurement: an ML-DSA-65 token is 4,878 bytes against a 4 KB cookie. Locked because the carrier guard, the machine-client scope of P2 and RFC 0058's sequencing all rest on it.
+    An ML-DSA access token never rides a browser cookie, and no token is split across cookies. The browser's post-quantum path is RFC 0058's opaque session; until it ships, browsers keep a classical token. A strict preset's `signature` requirement fails it (`property_missing`); report mode shows the gap. Legacy reading applies only via live `legacy_suites` (`legacy_allowed_until`); a requirement listing the suite in `permitted_suites` yields `satisfied`; permitted/legacy overlap is forbidden. Grounded in a measurement: an ML-DSA-65 token is 4,878 bytes against a 4 KB cookie. Locked because the carrier guard, the machine-client scope of P2 and RFC 0058's sequencing all rest on it.
   history:
   - at: "2026-12-22T14:53:14Z"
     field: text
@@ -44,6 +44,12 @@ decisions:
     why: |-
       Owner settled D-1758/D-1760 via dialogue 2026-12-22: amend row 8's clause (strict preset signature requirement fails a classical browser token; only permitted_suites listing reads it legacy; report mode shows the gap) rather than add a preset (RFC 0100 row 18 forbids changing shipped presets).
     from: p3#18
+  - at: "2026-12-23T03:10:04Z"
+    field: text
+    was: |-
+      An ML-DSA access token never rides a browser cookie, and no token is split across cookies. The browser's post-quantum path is RFC 0058's opaque session; until it ships, browsers keep a classical token. A strict preset's `signature` requirement fails it (`property_missing`); only a requirement that lists the suite in `permitted_suites` reads it as legacy, and report mode shows the gap. Grounded in a measurement: an ML-DSA-65 token is 4,878 bytes against a 4 KB cookie. Locked because the carrier guard, the machine-client scope of P2 and RFC 0058's sequencing all rest on it.
+    why: |-
+      PR #1223 round 2 (CodeAnt 5027028714): correct row 8's legacy mechanism to code-verified behavior (assurance.py:283,876,930; test_crypto_evidence.py:1031): legacy reading only via live legacy_suites with legacy_allowed_until, permitted_suites pass yields satisfied, permitted/legacy overlap forbidden. Owner authorization granted 2026-12-23 ('Approve --owner amend') for this LOCKED row only.
 - id: 9
   grade: OPEN
   text: |-
@@ -146,7 +152,14 @@ decisions:
 - id: 29
   grade: ASSUMED
   text: |-
-    One `AccessTokenService` instance is bound to one (crypto policy, security floor) pair. The verify cache is per-service and its key carries `floor_revision` but no policy identity (row 7), so a service must never be shared across differing policies or floors: a stricter per-call policy could otherwise reuse cached claims admitted under a looser one. Wiring builds the service per execution context, the house dep-keys providing that context's policy and floor; a shared singleton across policies is refused. Hit-path `_verify_allowed` stays redundant once the service is policy-bound and the key carries `floor_revision`. (Owner settled #1213 2026-12-22: enforce this invariant rather than amend row 7's tuple; an audit confirms the wiring holds it.)
+    One `AccessTokenService` instance is bound to one (crypto policy, security floor) pair. The verify cache is per-service and its key carries `floor_revision` but no policy identity (row 7), so a service must never be shared across differing policies or floors: a stricter per-call policy could otherwise reuse cached claims admitted under a looser one. Wiring builds one `AccessTokenService` per registry freeze (shared across execution contexts); policy and floor are injected per call, not built per execution context. Hit-path `_verify_allowed` stays redundant once the service is policy-bound and the key carries `floor_revision`. (Owner settled #1213 2026-12-22: enforce this invariant rather than amend row 7's tuple; an audit confirms the wiring holds it.)
   paths:
   - "src/forze_identity/authn/execution/deps/**"
   - src/forze_identity/authn/services/access_token.py
+  history:
+  - at: "2026-12-23T03:10:08Z"
+    field: text
+    was: |-
+      One `AccessTokenService` instance is bound to one (crypto policy, security floor) pair. The verify cache is per-service and its key carries `floor_revision` but no policy identity (row 7), so a service must never be shared across differing policies or floors: a stricter per-call policy could otherwise reuse cached claims admitted under a looser one. Wiring builds the service per execution context, the house dep-keys providing that context's policy and floor; a shared singleton across policies is refused. Hit-path `_verify_allowed` stays redundant once the service is policy-bound and the key carries `floor_revision`. (Owner settled #1213 2026-12-22: enforce this invariant rather than amend row 7's tuple; an audit confirms the wiring holds it.)
+    why: |-
+      PR #1223 round 2 (CodeRabbit top-level X1 / 0109 decisions.yaml:149): correct construction claim to code-verified wiring — one AccessTokenService per registry freeze shared across execution contexts, policy/floor injected per call (module.py:760, registry.py:637-638, deps.py:396-409, access_token.py:711-712); matches archived forza-34 audit.
