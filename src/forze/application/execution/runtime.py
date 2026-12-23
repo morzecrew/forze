@@ -839,28 +839,42 @@ class ExecutionRuntime:
                     logger.exception("Drain failed; shutting down without it")
 
             try:
+                drained = False
+
                 try:
-                    if not await ctx.drain_gate.drain(self.drain_timeout.total_seconds()):
-                        # Drain expired with work still running. Cancel the stragglers and let them
-                        # unwind (rollback, release connections) *before* lifecycle teardown closes
-                        # the clients they hold — otherwise they run on against closing resources.
-                        cancelled = await ctx.drain_gate.cancel_in_flight(
-                            grace=self.shutdown_step_timeout.total_seconds()
-                        )
-                        logger.warning(
-                            "Drain timeout (%.1fs) expired with %d operation(s) still in flight; "
-                            "cancelled them before lifecycle shutdown",
-                            self.drain_timeout.total_seconds(),
-                            cancelled,
-                        )
+                    drained = await ctx.drain_gate.drain(self.drain_timeout.total_seconds())
 
                 except asyncio.CancelledError as error:
                     # A second signal during draining must not skip teardown: record it and
                     # let the remaining shutdown run before raising it from the finally block.
                     interrupted = interrupted or error
                     logger.warning(
-                        "Shutdown interrupted during drain; tearing down before letting it through"
+                        "Shutdown interrupted during drain; cancelling in-flight operations "
+                        "before letting it through"
                     )
+
+                if not drained:
+                    # Drain expired (or was interrupted) with work still running. Cancel the
+                    # stragglers and let them unwind (rollback, release connections) *before*
+                    # lifecycle teardown closes the clients they hold — otherwise they run on
+                    # against closing resources.
+                    try:
+                        cancelled = await ctx.drain_gate.cancel_in_flight(
+                            grace=self.shutdown_step_timeout.total_seconds()
+                        )
+                    except asyncio.CancelledError as error:
+                        interrupted = interrupted or error
+                        logger.warning(
+                            "Shutdown interrupted while cancelling in-flight operations; "
+                            "tearing down before letting it through"
+                        )
+                    else:
+                        logger.warning(
+                            "Drain %s with %d operation(s) still in flight; cancelled them "
+                            "before lifecycle shutdown",
+                            "interrupted" if interrupted is not None else "timed out",
+                            cancelled,
+                        )
 
                 # Bring the background loops (relays, consumers, durable pollers) to a stop
                 # *between units of work*, before anything is torn down. Two reasons this is here
@@ -884,17 +898,27 @@ class ExecutionRuntime:
                 # against a closing cache/gateway. Always runs, drain-timeout or not. A
                 # committed-write eviction that outlived the grace gets one more bounded
                 # window to finish before lifecycle teardown closes its backing client.
-                try:
-                    await ctx.background_owners.close(
+                # Shield the bounded close+drain from a cancellation so it finishes before
+                # teardown; the cancellation is recorded and re-raised after teardown.
+                close_task = asyncio.ensure_future(
+                    ctx.background_owners.close(
                         grace=self.shutdown_step_timeout.total_seconds(),
                         eviction_drain_timeout=self.shutdown_step_timeout.total_seconds(),
                     )
-                except asyncio.CancelledError as error:
-                    interrupted = interrupted or error
-                    logger.warning(
-                        "Shutdown interrupted while closing background owners; tearing down "
-                        "before letting it through"
-                    )
+                )
+
+                while not close_task.done():
+                    try:
+                        await asyncio.shield(close_task)
+
+                    except asyncio.CancelledError as error:
+                        interrupted = interrupted or error
+                        logger.warning(
+                            "Shutdown interrupted while closing background owners; awaiting "
+                            "the bounded close and eviction drain before teardown"
+                        )
+
+                close_task.result()
 
                 await self.lifecycle.shutdown(
                     ctx, step_timeout=self.shutdown_step_timeout.total_seconds()

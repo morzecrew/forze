@@ -16,14 +16,16 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
+import attrs
 import pytest
 from pydantic import BaseModel
 
 from forze.application.contracts.document import KeyedUpdate
-from forze.application.contracts.execution import LifecycleStep
+from forze.application.contracts.execution import Handler, LifecycleStep
 from forze.application.execution.context import background as background_mod
 from forze.application.execution.context.background import BackgroundOwners
 from forze.application.execution.lifecycle import LifecyclePlan
+from forze.application.execution.operations.registry import OperationRegistry
 from forze.application.execution.runtime import ExecutionRuntime
 from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.document import _command as command_mod
@@ -693,9 +695,14 @@ async def test_eviction_drain_has_an_outer_deadline_against_a_hanging_drainer(
 
 
 @pytest.mark.asyncio
-async def test_cancellation_during_background_close_still_runs_lifecycle_teardown() -> None:
+async def test_cancellation_during_background_close_still_runs_lifecycle_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A cancellation during background-owner close (incl. eviction drain) still tears down."""
 
+    monkeypatch.setattr(
+        background_mod, "EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False
+    )
     order: list[str] = []
 
     async def _teardown(_ctx: Any) -> None:
@@ -705,7 +712,7 @@ async def test_cancellation_during_background_close_still_runs_lifecycle_teardow
     runtime = ExecutionRuntime(
         lifecycle=plan,
         drain_timeout=timedelta(0),
-        shutdown_step_timeout=timedelta(seconds=1.0),
+        shutdown_step_timeout=timedelta(seconds=0.05),
     )
 
     class _DrainOwner:
@@ -734,3 +741,139 @@ async def test_cancellation_during_background_close_still_runs_lifecycle_teardow
         await task
 
     assert order == ["teardown"]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_drain_still_cancels_in_flight_operations_before_teardown() -> None:
+    """A cancelled drain still cancels in-flight operations before clients tear down."""
+
+    order: list[str] = []
+
+    @attrs.define(slots=True, kw_only=True, frozen=True)
+    class _StuckHandler(Handler[str, str]):
+        started: asyncio.Event
+        cancelled: asyncio.Event
+
+        async def __call__(self, args: str) -> str:
+            self.started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                order.append("op_cancelled")
+                self.cancelled.set()
+                raise
+            return args
+
+    async def _teardown(_ctx: Any) -> None:
+        order.append("teardown")
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client", shutdown=_teardown)).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(seconds=10.0),
+        shutdown_step_timeout=timedelta(seconds=0.5),
+    )
+    handler = _StuckHandler(started=asyncio.Event(), cancelled=asyncio.Event())
+    registry = OperationRegistry(handlers={"op": lambda _ctx: handler}).freeze()
+    op_task: asyncio.Task[Any] | None = None
+    cancel_task: asyncio.Task[Any] | None = None
+
+    async def _run_scope() -> None:
+        nonlocal op_task, cancel_task
+        main = asyncio.current_task()
+        assert main is not None
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            op_task = asyncio.create_task(registry.resolve("op", ctx)("x"))
+            await handler.started.wait()
+
+            async def _cancel_mid_drain() -> None:
+                while not ctx.drain_gate.draining:  # noqa: ASYNC110
+                    await asyncio.sleep(0)
+                await asyncio.sleep(0.02)
+                main.cancel()
+
+            cancel_task = asyncio.create_task(_cancel_mid_drain())
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_scope()
+
+    observed = list(order)
+    for task in (op_task, cancel_task):
+        if task is not None and not task.done():
+            task.cancel()
+    await asyncio.gather(
+        *(task for task in (op_task, cancel_task) if task is not None),
+        return_exceptions=True,
+    )
+
+    assert observed == ["op_cancelled", "teardown"]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_background_close_still_finishes_eviction_before_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled background-owner close keeps its bounded drain alive before teardown."""
+
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.001, raising=False)
+    order: list[str] = []
+    backend = _TeardownSensitiveDeleteCache(delay=0.15, order=order)
+    pk = _PK
+    store: dict[UUID, _Doc] = {pk: _Doc(id=pk, rev=1)}
+    coord = _coord(backend)
+    await coord.set_one(store[pk])
+
+    close_started = asyncio.Event()
+
+    class _MarkerOwner:
+        async def aclose(self) -> None:
+            close_started.set()
+            await asyncio.Event().wait()
+
+    async def _teardown(_ctx: Any) -> None:
+        backend.closed = True
+        order.append("teardown")
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client", shutdown=_teardown)).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(0),
+        shutdown_step_timeout=timedelta(seconds=0.1),
+    )
+    harness = CommandHarness(_RowsWriteGateway(store), coord)
+    marker = _MarkerOwner()
+    cancel_task: asyncio.Task[Any] | None = None
+
+    async def _run_scope() -> None:
+        nonlocal cancel_task
+        main = asyncio.current_task()
+        assert main is not None
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            ctx.background_owners.register(coord)
+            ctx.background_owners.register(marker)
+            await harness.kill(pk)
+            await backend.delete_started.wait()
+
+            async def _cancel_mid_close() -> None:
+                await close_started.wait()
+                main.cancel()
+
+            cancel_task = asyncio.create_task(_cancel_mid_close())
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_scope()
+
+    if cancel_task is not None and not cancel_task.done():
+        cancel_task.cancel()
+    await asyncio.gather(
+        *(task for task in (cancel_task,) if task is not None),
+        return_exceptions=True,
+    )
+    await asyncio.wait_for(backend.settled.wait(), timeout=0.5)
+
+    assert order == ["eviction_done", "teardown"]
+    assert not backend.delete_lost
+    assert str(pk) not in backend.entries
