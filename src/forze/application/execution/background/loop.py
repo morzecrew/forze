@@ -34,6 +34,16 @@ teardown and supplies its own deadline, so this is what a step falls back on whe
 """
 
 
+def _stopped_cleanly(task: asyncio.Task[None]) -> bool:
+    if not task.done() or task.cancelled():
+        return False
+
+    return task.exception() is None
+
+
+# ....................... #
+
+
 @final
 @attrs.define(slots=True, kw_only=True)
 class BackgroundLoopControl:
@@ -153,13 +163,20 @@ class BackgroundLoopControl:
         any ``await task`` is also what keeps that second call from raising ``CancelledError``
         out of a lifecycle hook — which would abort teardown of every remaining step.
 
-        :returns: ``True`` when the loop reached a unit boundary and stopped on its own.
+        A retry reports the task's historical outcome, not a fresh clean: a loop cancelled or
+        failed during its stop still reports ``False``.
+
+        :returns: ``True`` only when the loop task is done, was not cancelled, and raised no
+            exception — it reached a unit boundary and stopped on its own.
         """
 
         task = self.task
 
-        if task is None or task.done():
+        if task is None:
             return True
+
+        if task.done():
+            return _stopped_cleanly(task)
 
         self.request_stop()
 
@@ -175,7 +192,7 @@ class BackgroundLoopControl:
             await asyncio.wait_for(asyncio.shield(task), timeout=budget)
 
         if task.done():
-            return True
+            return _stopped_cleanly(task)
 
         logger.warning(
             "Background loop %s did not reach a stopping point within %.1fs; cancelling it "
