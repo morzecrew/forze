@@ -5,7 +5,7 @@ import math
 import weakref
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Final, Protocol, cast, runtime_checkable
 from uuid import UUID
 
 import attrs
@@ -51,6 +51,9 @@ from .l1 import L1Store, LruTtlStore, register_l1_store
 
 CACHE_PAYLOAD_DOMAIN = "cache"
 """AAD domain isolating cache-entry ciphertext from other contexts (messaging, etc.)."""
+
+EVICTION_CANCEL_UNWIND_SECONDS: Final[float] = 1.0
+"""Bounded allowance for cancelled eviction tasks to unwind after the drain bound."""
 
 # ....................... #
 
@@ -425,9 +428,19 @@ class DocumentCache[R: BaseModel]:
         for task in pending:
             task.cancel()
 
-        # Cancellation is only requested until the task unwinds; await the unwind so
-        # teardown never closes a client underneath a still-cancelling eviction.
-        await asyncio.wait(pending)
+        # Cancellation is only requested until the task unwinds; await the unwind within
+        # a bounded allowance so teardown never closes a client underneath a still-
+        # cancelling eviction and a cancellation-suppressing task cannot hang the drain.
+        await asyncio.wait(pending, timeout=EVICTION_CANCEL_UNWIND_SECONDS)
+        unfinished = [task for task in pending if not task.done()]
+
+        if unfinished:
+            logger.error(
+                "Committed-write eviction for %s did not unwind after cancellation "
+                "(%d task(s) still running); abandoning before backing-client teardown",
+                self.document_name,
+                len(unfinished),
+            )
 
         return False
 

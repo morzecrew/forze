@@ -858,23 +858,31 @@ class ExecutionRuntime:
                     # stragglers and let them unwind (rollback, release connections) *before*
                     # lifecycle teardown closes the clients they hold — otherwise they run on
                     # against closing resources.
-                    try:
-                        cancelled = await ctx.drain_gate.cancel_in_flight(
+                    # Shield the bounded cancellation from a second signal so it finishes
+                    # unwinding before teardown; the cancellation is recorded and re-raised.
+                    cancel_task = asyncio.ensure_future(
+                        ctx.drain_gate.cancel_in_flight(
                             grace=self.shutdown_step_timeout.total_seconds()
                         )
-                    except asyncio.CancelledError as error:
-                        interrupted = interrupted or error
-                        logger.warning(
-                            "Shutdown interrupted while cancelling in-flight operations; "
-                            "tearing down before letting it through"
-                        )
-                    else:
-                        logger.warning(
-                            "Drain %s with %d operation(s) still in flight; cancelled them "
-                            "before lifecycle shutdown",
-                            "interrupted" if interrupted is not None else "timed out",
-                            cancelled,
-                        )
+                    )
+
+                    while not cancel_task.done():
+                        try:
+                            await asyncio.shield(cancel_task)
+                        except asyncio.CancelledError as error:
+                            interrupted = interrupted or error
+                            logger.warning(
+                                "Shutdown interrupted while cancelling in-flight operations; "
+                                "awaiting the bounded cancellation before teardown"
+                            )
+
+                    cancelled = cancel_task.result()
+                    logger.warning(
+                        "Drain %s with %d operation(s) still in flight; cancelled them "
+                        "before lifecycle shutdown",
+                        "interrupted" if interrupted is not None else "timed out",
+                        cancelled,
+                    )
 
                 # Bring the background loops (relays, consumers, durable pollers) to a stop
                 # *between units of work*, before anything is torn down. Two reasons this is here
@@ -882,14 +890,23 @@ class ExecutionRuntime:
                 # unacked message, an uncommitted offset or a stranded outbox row; and a loop whose
                 # graceful stop needs its database — the relay draining its outbox — still has an
                 # open pool at this point, which reverse-wave hook ordering cannot guarantee.
-                try:
-                    await ctx.drainables.stop_all(grace=self.shutdown_step_timeout.total_seconds())
-                except asyncio.CancelledError as error:
-                    interrupted = interrupted or error
-                    logger.warning(
-                        "Shutdown interrupted while stopping background loops; tearing down "
-                        "before letting it through"
-                    )
+                # Shield the bounded stop from a second signal so loops finish stopping
+                # before teardown; the cancellation is recorded and re-raised.
+                stop_task = asyncio.ensure_future(
+                    ctx.drainables.stop_all(grace=self.shutdown_step_timeout.total_seconds())
+                )
+
+                while not stop_task.done():
+                    try:
+                        await asyncio.shield(stop_task)
+                    except asyncio.CancelledError as error:
+                        interrupted = interrupted or error
+                        logger.warning(
+                            "Shutdown interrupted while stopping background loops; "
+                            "awaiting the bounded stop before teardown"
+                        )
+
+                stop_task.result()
 
                 # Cancel detached background work (e.g. document-cache early refreshes) before
                 # teardown closes the clients it uses — a straggler would otherwise run on

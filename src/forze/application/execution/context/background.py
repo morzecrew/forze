@@ -48,7 +48,8 @@ class SupportsEvictionDrain(Protocol):
     """An owner whose committed-write evictions must finish before backing-client teardown."""
 
     async def drain_evictions(self, *, timeout: float) -> bool:
-        """Wait at most *timeout* seconds for pending evictions; True when none remain."""
+        """Wait at most *timeout* seconds for pending evictions, plus a bounded cancel-unwind
+        allowance; True when none remain."""
         ...  # pragma: no cover
 
 
@@ -161,8 +162,6 @@ class BackgroundOwners:
         drainers = [owner for owner in owners if isinstance(owner, SupportsEvictionDrain)]
 
         if drainers and eviction_drain_timeout > 0.0:
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + eviction_drain_timeout + EVICTION_DRAIN_CANCEL_GRACE_SECONDS
             drain_tasks = [
                 asyncio.ensure_future(
                     cast(SupportsEvictionDrain, owner).drain_evictions(
@@ -171,30 +170,25 @@ class BackgroundOwners:
                 )
                 for owner in drainers
             ]
+            _, pending = await asyncio.wait(
+                drain_tasks,
+                timeout=eviction_drain_timeout + EVICTION_DRAIN_CANCEL_GRACE_SECONDS,
+            )
 
-            try:
-                async with asyncio.timeout_at(deadline):
-                    results: list[Any] = await asyncio.gather(*drain_tasks, return_exceptions=True)
-
-            except TimeoutError:
-                for drain_task in drain_tasks:
+            if pending:
+                for drain_task in pending:
                     drain_task.cancel()
 
-                await asyncio.wait(
-                    drain_tasks,
-                    timeout=max(0.0, deadline - loop.time()),
-                )
-
+                await asyncio.wait(pending, timeout=0)
                 logger.error(
                     "Eviction drain exceeded %.1fs; cancelled remaining drain calls",
                     eviction_drain_timeout,
                 )
-                results = [
-                    drain_task.exception()
-                    if drain_task.done() and not drain_task.cancelled()
-                    else None
-                    for drain_task in drain_tasks
-                ]
+
+            results = [
+                drain_task.exception() if drain_task.done() and not drain_task.cancelled() else None
+                for drain_task in drain_tasks
+            ]
 
             for owner, result in zip(drainers, results, strict=True):
                 if isinstance(result, BaseException):

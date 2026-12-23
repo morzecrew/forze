@@ -31,6 +31,7 @@ from forze.application.execution.operations.registry import OperationRegistry
 from forze.application.execution.runtime import ExecutionRuntime
 from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.document import _command as command_mod
+from forze.application.integrations.document import cache as cache_mod
 from tests.unit._gateway_codec_helpers import codec_for
 from tests.unit.test_forze.application.integrations.document.test_command_orchestration import (
     CommandHarness,
@@ -1047,3 +1048,189 @@ async def test_cancellation_during_drainables_stop_logs_and_still_tears_down(
         cancel_task.cancel()
     if cancel_task is not None:
         await asyncio.gather(cancel_task, return_exceptions=True)
+
+
+# ----------------------- #
+# Bot round 6 — bounded cleanup/unwind before teardown
+
+
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class _UnwindingHandler(Handler[str, str]):
+    started: asyncio.Event
+    cancel_seen: asyncio.Event
+
+    async def __call__(self, args: str) -> str:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancel_seen.set()
+            await asyncio.sleep(0.05)
+            ORDER.append("op_unwound")
+            raise
+        return args
+
+
+ORDER: list[str] = []
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_cancel_in_flight_awaits_op_unwind_before_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ORDER.clear()
+    mock_logger = MagicMock()
+    monkeypatch.setattr(runtime_mod, "logger", mock_logger)
+
+    async def _teardown(_ctx: Any) -> None:
+        ORDER.append("teardown")
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client", shutdown=_teardown)).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(0),
+        shutdown_step_timeout=timedelta(seconds=1.0),
+    )
+    handler = _UnwindingHandler(started=asyncio.Event(), cancel_seen=asyncio.Event())
+    registry = OperationRegistry(handlers={"op": lambda _ctx: handler}).freeze()
+    op_task: asyncio.Task[Any] | None = None
+    cancel_task: asyncio.Task[Any] | None = None
+
+    async def _run_scope() -> None:
+        nonlocal op_task, cancel_task
+        main = asyncio.current_task()
+        assert main is not None
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            op_task = asyncio.create_task(registry.resolve("op", ctx)("x"))
+            await handler.started.wait()
+
+            async def _cancel_in_cancel_in_flight() -> None:
+                await handler.cancel_seen.wait()
+                main.cancel()
+
+            cancel_task = asyncio.create_task(_cancel_in_cancel_in_flight())
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_scope()
+
+    observed = list(ORDER)
+    for task in (op_task, cancel_task):
+        if task is not None and not task.done():
+            task.cancel()
+    await asyncio.gather(
+        *(task for task in (op_task, cancel_task) if task is not None),
+        return_exceptions=True,
+    )
+
+    assert observed == ["op_unwound", "teardown"]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_drainables_stop_awaits_loop_stop_before_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ORDER.clear()
+    mock_logger = MagicMock()
+    monkeypatch.setattr(runtime_mod, "logger", mock_logger)
+
+    class _FinishingLoop:
+        def __init__(self) -> None:
+            self.stop_started = asyncio.Event()
+
+        @property
+        def loop_name(self) -> str:
+            return "finishing-loop"
+
+        async def stop(self, *, deadline: float) -> bool:
+            self.stop_started.set()
+            await asyncio.sleep(0.05)
+            ORDER.append("loop_stopped")
+            return True
+
+    async def _teardown(_ctx: Any) -> None:
+        ORDER.append("teardown")
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client", shutdown=_teardown)).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(0),
+        shutdown_step_timeout=timedelta(seconds=1.0),
+    )
+    loop = _FinishingLoop()
+    cancel_task: asyncio.Task[Any] | None = None
+
+    async def _run_scope() -> None:
+        nonlocal cancel_task
+        main = asyncio.current_task()
+        assert main is not None
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            ctx.drainables.register(loop)
+
+            async def _cancel_in_stop_all() -> None:
+                await loop.stop_started.wait()
+                main.cancel()
+
+            cancel_task = asyncio.create_task(_cancel_in_stop_all())
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_scope()
+
+    observed = list(ORDER)
+    if cancel_task is not None and not cancel_task.done():
+        cancel_task.cancel()
+    if cancel_task is not None:
+        await asyncio.gather(cancel_task, return_exceptions=True)
+
+    assert observed == ["loop_stopped", "teardown"]
+
+
+class _CancelSuppressingDeleteCache(_DictCache):
+    """Hard delete swallows cancellation until the test releases it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.delete_started = asyncio.Event()
+        self.cancel_seen = asyncio.Event()
+        self.release = asyncio.Event()
+        self.task: asyncio.Task[Any] | None = None
+
+    async def delete_many(self, keys: Sequence[str], *, hard: bool) -> None:
+        self.task = asyncio.current_task()
+        self.delete_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancel_seen.set()
+            await self.release.wait()
+
+
+@pytest.mark.asyncio
+async def test_drain_evictions_bounds_the_cancel_unwind_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cache_mod, "EVICTION_CANCEL_UNWIND_SECONDS", 0.02, raising=False)
+    mock_logger = MagicMock()
+    monkeypatch.setattr(cache_mod, "logger", mock_logger)
+    backend = _CancelSuppressingDeleteCache()
+    coord = _coord(backend)
+    harness = CommandHarness(_RowsWriteGateway({}), coord)
+    await harness.kill(_PK)
+    await backend.delete_started.wait()
+    started_at = asyncio.get_running_loop().time()
+    outcome: Any = None
+    try:
+        outcome = await asyncio.wait_for(coord.drain_evictions(timeout=0.05), timeout=0.5)
+    finally:
+        backend.release.set()
+        if backend.task is not None:
+            await asyncio.gather(backend.task, return_exceptions=True)
+    elapsed = asyncio.get_running_loop().time() - started_at
+
+    assert outcome is False
+    assert elapsed < 0.5
+    errors = [str(call.args[0]) for call in mock_logger.error.call_args_list]
+    assert any("did not unwind after cancellation" in message for message in errors)

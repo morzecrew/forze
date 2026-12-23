@@ -110,3 +110,45 @@ async def test_a_failing_eviction_drainer_is_logged_and_close_still_completes(
         and call.kwargs.get("exc_info") is error
         for call in calls
     )
+
+
+@pytest.mark.asyncio
+async def test_outer_deadline_still_bounds_a_drainer_swallowing_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drainer ignoring CancelledError cannot hold background-owner close open."""
+
+    monkeypatch.setattr(background_mod, "EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False)
+    release = asyncio.Event()
+    swallowed = asyncio.Event()
+
+    class _SwallowingDrainer:
+        async def aclose(self) -> None:
+            pass
+
+        async def drain_evictions(self, *, timeout: float) -> bool:
+            task = asyncio.current_task()
+            assert task is not None
+            self.task = task
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                swallowed.set()
+                await release.wait()
+                return True
+
+    owner = _SwallowingDrainer()
+    reg = BackgroundOwners()
+    reg.register(owner)
+
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+    closed = await asyncio.wait_for(reg.close(grace=0.01, eviction_drain_timeout=0.05), timeout=0.5)
+    elapsed = loop.time() - started_at
+
+    assert closed == 1
+    assert elapsed < 0.5
+    await asyncio.wait_for(swallowed.wait(), timeout=0.2)
+
+    release.set()
+    await asyncio.wait_for(owner.task, timeout=0.5)
