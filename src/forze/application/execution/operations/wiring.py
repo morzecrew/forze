@@ -33,10 +33,12 @@ from typing import TYPE_CHECKING
 
 import attrs
 
+from forze.application.contracts.crypto import CryptoPolicyDepKey
 from forze.application.contracts.deps import FallbackReport
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import StrKey
 
+from ..deps.shared_secrets import SHARED_REUSE_CODE, shared_crypto_secret_reuse
 from ..posture import ProductionPosture, WiringFinding
 
 if TYPE_CHECKING:
@@ -88,10 +90,10 @@ class WiringReport:
     """Failures, one per operation that did not resolve cleanly."""
 
     findings: tuple[WiringFinding, ...] = ()
-    """Declaration-time refusals — a production posture's, and what it escalated from the deps
-    modules' own safety checks. Not operations that failed to resolve, so not in
-    :attr:`failures`; still refusals, so :attr:`ok` and :meth:`raise_if_failed` count them. Each
-    names a target and a rule, never a value."""
+    """Declaration-time refusals — a production posture's, what it escalated from the deps
+    modules' own safety checks, and the runtime's shared-purpose secret refusal. Not operations
+    that failed to resolve, so not in :attr:`failures`; still refusals, so :attr:`ok` and
+    :meth:`raise_if_failed` count them. Each names a target and a rule, never a value."""
 
     fallbacks: FallbackReport | None = None
     """What the checked context owes to fallback registrations — always set by
@@ -169,6 +171,23 @@ def check_wiring(
 
     keys = tuple(ops) if ops is not None else tuple(registry.handlers)
     ctx = context_factory()
+    shared_secret_findings = (
+        tuple(
+            WiringFinding(
+                source="crypto",
+                target=f"crypto:shared_secret:{component}",
+                rule=f"{SHARED_REUSE_CODE}: {component} shares its secret with {others}",
+                exemptable=False,
+            )
+            for component, others in shared_crypto_secret_reuse(
+                ctx.deps.crypto_assessment,
+                ctx.deps.store.plain_deps.get(CryptoPolicyDepKey),
+                posture,
+            )
+        )
+        if ctx.deps.crypto_assessment is not None
+        else ()
+    )
 
     failures: list[WiringFailure] = []
     for op in keys:
@@ -195,7 +214,10 @@ def check_wiring(
     return WiringReport(
         checked=keys,
         failures=tuple(failures),
-        findings=posture.findings(ctx.deps.posture_findings) if posture is not None else (),
+        findings=(
+            *shared_secret_findings,
+            *(posture.findings(ctx.deps.posture_findings) if posture is not None else ()),
+        ),
         fallbacks=ctx.deps.store.fallback_report(),
     )
 

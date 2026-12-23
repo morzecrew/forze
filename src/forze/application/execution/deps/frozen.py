@@ -118,6 +118,7 @@ class FrozenDepsRegistry:
             otel_port_tracer=self.otel_port_tracer,
             inventory_guard=self.inventory_guard,
             posture_findings=self.posture_findings,
+            crypto_assessment=self.crypto_assessment,
         )
 
 
@@ -154,6 +155,11 @@ class FrozenDeps:
     posture_findings: tuple[WiringFinding, ...] = ()
     """The frozen registry's module safety findings, carried to each scope so
     :func:`~forze.application.execution.check_wiring` reads them from its context."""
+
+    crypto_assessment: CryptoAssessment | None = None
+    """The frozen registry's crypto evidence, carried to each scope so
+    :func:`~forze.application.execution.check_wiring` can report the shared-secret refusal
+    the runtime raises."""
 
     _resolution: ResolutionContext = attrs.field(
         default=attrs.Factory(
