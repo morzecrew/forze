@@ -18,11 +18,34 @@ while they stop, so a loop whose graceful stop needs its database (the relay's d
 """
 
 import asyncio
-from typing import Protocol, final, runtime_checkable
+from functools import partial
+from typing import Final, Protocol, final, runtime_checkable
 
 import attrs
 
 from forze.application._logger import logger
+from forze.application.execution.context.background import EVICTION_DRAIN_CANCEL_GRACE_SECONDS
+
+# ----------------------- #
+
+
+DRAINABLE_STOP_CANCEL_GRACE_SECONDS: Final[float] = EVICTION_DRAIN_CANCEL_GRACE_SECONDS
+"""Unwind window after the stop grace before a loop ignoring cancellation is abandoned."""
+
+
+def _log_late_stop_failure(loop_name: str, task: asyncio.Task[bool]) -> None:
+    if task.cancelled():
+        return
+
+    error = task.exception()
+
+    if error is not None:
+        logger.error(
+            "Background loop %s failed after shutdown abandoned it",
+            loop_name,
+            exc_info=error,
+        )
+
 
 # ----------------------- #
 
@@ -110,15 +133,21 @@ class Drainables:
     # ....................... #
 
     async def stop_all(self, *, grace: float) -> StoppedLoops:
-        """Stop every registered loop concurrently, bounded overall by *grace* seconds.
+        """Stop every registered loop concurrently, bounded overall by *grace* plus an unwind allowance.
 
         Concurrent because these are independent workers on independent backends; a relay
         draining its outbox has no reason to wait for a consumer to finish its message. Each
         loop bounds itself against the shared deadline, and failures are isolated — one wedged
         loop must not keep the others from stopping cleanly.
 
-        :returns: which loops stopped cleanly (see :class:`StoppedLoops` — a caller acting
-            on a stopped loop's resources must know *which*, not merely *how many*).
+        Loops still stopping when *grace* elapses are cancelled; those still running after
+        ``DRAINABLE_STOP_CANCEL_GRACE_SECONDS`` are abandoned, logged, and excluded from
+        ``clean``. Their eventual failure is logged against their ``loop_name``. The total
+        wait is bounded by *grace* plus that unwind allowance.
+
+        :returns: which loops stopped cleanly within *grace* (see :class:`StoppedLoops` — a
+            caller acting on a stopped loop's resources must know *which*, not merely *how
+            many*).
         """
 
         loops = list(self._loops)
@@ -131,22 +160,45 @@ class Drainables:
         tasks = [asyncio.ensure_future(one.stop(deadline=deadline)) for one in loops]
 
         try:
-            async with asyncio.timeout_at(deadline):
-                await asyncio.gather(*tasks, return_exceptions=True)
+            completed, pending = await asyncio.wait(tasks, timeout=grace)
 
-        except TimeoutError:
-            # The grace elapsed with a loop still stopping. Cancel it and let it unwind within
-            # whatever is left of the *same* deadline — never a second window — then move on:
-            # teardown must not hang on a wedged loop.
+        except asyncio.CancelledError:
             for task in tasks:
                 task.cancel()
 
-            await asyncio.wait(tasks, timeout=max(0.0, deadline - clock.time()))
+            raise
 
+        if pending:
+            # The grace elapsed with a loop still stopping. Cancel it and let it unwind within
+            # one bounded window — never wait on a loop that suppresses cancellation.
+            for task in pending:
+                task.cancel()
+
+            unfinished = [one for one, task in zip(loops, tasks, strict=True) if task in pending]
             logger.warning(
-                "Background loops did not all stop within %.1fs; cancelled the stragglers",
+                "Background loops did not all stop within %.1fs; cancelled the stragglers: %s",
                 grace,
+                ", ".join(one.loop_name for one in unfinished),
             )
+
+            _, still_pending = await asyncio.wait(
+                pending,
+                timeout=DRAINABLE_STOP_CANCEL_GRACE_SECONDS,
+            )
+
+            if still_pending:
+                logger.error(
+                    "Background loops still running %.1fs after cancellation; abandoned: %s",
+                    DRAINABLE_STOP_CANCEL_GRACE_SECONDS,
+                    ", ".join(
+                        one.loop_name
+                        for one, task in zip(loops, tasks, strict=True)
+                        if task in still_pending
+                    ),
+                )
+                for one, task in zip(loops, tasks, strict=True):
+                    if task in still_pending:
+                        task.add_done_callback(partial(_log_late_stop_failure, one.loop_name))
 
         clean: list[DrainableLoop] = []
 
@@ -165,7 +217,7 @@ class Drainables:
                 )
                 continue
 
-            if task.result():
+            if task in completed and task.result():
                 clean.append(one)
 
         logger.info("Stopped %d of %d background loop(s)", len(clean), len(loops))
