@@ -472,13 +472,22 @@ class AccessTokenService:
         family_id: UUID | None = None,
         epoch: int | None = None,
         context: AuthnContext | None = None,
+        policy: CryptoPolicy | None = None,
+        floor: SecurityFloorState | None = None,
     ) -> str:
         """Sign an access token.
 
         :param context: The identity's authentication context; its methods become ``amr`` and
             its time ``auth_time``. ``None``, or a context recording no check (a session id
             alone), issues neither.
+        :param policy: Crypto policy whose ``verify`` suite set must admit the signing suite.
+        :param floor: Security floor whose ``verify`` admissions must admit the signing suite.
+        :raises jwt.InvalidAlgorithmError: the signing suite is not admitted for ``verify`` under
+            *policy* or *floor*, as the wired verifier would refuse every token it signed.
         """
+
+        if not _verify_allowed(self.signer.algorithm, policy=policy, floor=floor):
+            raise jwt.InvalidAlgorithmError("The issuer's suite is not permitted for verify")
 
         now = utcnow()
         exp = now + self.config.expires_in

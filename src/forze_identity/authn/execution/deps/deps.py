@@ -938,6 +938,13 @@ class ConfigurableTokenLifecycle:
                 "Token lifecycle requires kernel.access_token_secret and kernel.refresh_token_pepper",
             )
 
+        policy = (
+            ctx.deps.provide(CryptoPolicyDepKey) if ctx.deps.exists(CryptoPolicyDepKey) else None
+        )
+        floor = (
+            ctx.deps.provide(SecurityFloorDepKey) if ctx.deps.exists(SecurityFloorDepKey) else None
+        )
+
         return TokenLifecycleAdapter(
             access_svc=self.shared.access_svc,
             refresh_svc=self.shared.refresh_svc,
@@ -947,6 +954,8 @@ class ConfigurableTokenLifecycle:
             events=_resolve_events(ctx, spec),
             revocation=_session_revocation(ctx, spec, self.shared),
             key_revocation=_caller_key_revocation(ctx, self.shared),
+            policy=policy,
+            floor=floor,
         )
 
 

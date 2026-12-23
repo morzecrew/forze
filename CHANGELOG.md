@@ -284,6 +284,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Issuance, refresh and reissue refuse a signing suite not admitted for `verify` before signing anything.** A suite withdrawn from the crypto policy or floor can no longer mint a token the verifier rejects, and a refused refresh or reissue keeps the old session and family usable.
+
 - **An access token no longer verifies from the cache after a security-floor raise or a withdrawal of its verification suite.** The verify cache now keys on the floor revision, and a miss refuses a suite withdrawn from `verify` as `invalid_access_token` without caching the refusal.
 
 - **Security floor raise and grant require a transaction that can isolate their `ALLOWED` audit row.** Incompatible wiring raises `configuration` (`core.tx.not_enlisted`); nested writes without savepoints raise `precondition` (`tx_nested_rollback_unsupported`) before either write.

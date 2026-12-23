@@ -1185,7 +1185,7 @@ owner = "RFC 0109"
 [[site]]
 path = "src/forze_identity/authn/services/access_token.py"
 function = "AccessTokenService.issue_token"
-primitives = ["jwt.utils.base64url_encode"]
+primitives = ["jwt.InvalidAlgorithmError", "jwt.utils.base64url_encode"]
 purpose = "signature"
 algorithm = "JWS compact serialization; the signer port signs"
 strength = "the configured signer's key"
