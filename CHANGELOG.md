@@ -206,6 +206,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A document hard delete now beats a cache fill queued before it, and shutdown finishes an unfinished delete eviction instead of cancelling it.** A miss queued before `kill`/`kill_many` cannot publish the deleted document after commit, and a timed-out eviction completes during runtime shutdown.
 
+- **A document hard delete now supersedes queued cache fills from any port, and its eviction finishes before cache clients close.** Query and command coordinators for one spec share fill state, and an eviction outliving shutdown grace gets one bounded extra drain before backing-client teardown.
+
 - **A Kafka consumer re-admitted under a later guard falls back across its bootstrap servers.** When the server the client opened on no longer passes a strict key-exchange check, consumer admission retries every configured server in the order listed under that guard, preserving the TLS floor and CA; a fallback refusal names each server's shortfall by position, never its host.
 
 - **An `HttpClient` refuses a late service lane when an environment proxy endpoint changed since it opened,** not only when the proxy schemes changed. The refusal is `configuration` before admitting the service, and the client's repr omits proxy credentials.

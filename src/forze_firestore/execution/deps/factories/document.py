@@ -23,6 +23,7 @@ from forze.application.execution import ExecutionContext
 from forze.application.execution.domain import domain_dispatcher_provider
 from forze.application.integrations.crypto import resolve_document_codecs
 from forze.application.integrations.document import DocumentCache
+from forze.application.integrations.document.cache import shared_fill_registry
 from forze.base.exceptions import exc
 from forze.domain.models import BaseDTO, Document
 
@@ -131,6 +132,7 @@ class ConfigurableFirestoreReadOnlyDocument(DocumentQueryDepPort[R]):
         cc = DocumentCache[R](
             read_model_type=read.model_type,
             document_name=spec.name,
+            fill_registry=shared_fill_registry(ctx.background_owners, str(spec.name)),
             cache=cache,
             after_commit=after_commit,
             cache_spec=spec.cache,
@@ -231,6 +233,7 @@ class ConfigurableFirestoreDocument(DocumentCommandDepPort[R, D, C, U]):
         cc = DocumentCache[R](
             read_model_type=read.model_type,
             document_name=spec.name,
+            fill_registry=shared_fill_registry(ctx.background_owners, str(spec.name)),
             cache=cache,
             after_commit=after_commit,
             cache_spec=spec.cache,

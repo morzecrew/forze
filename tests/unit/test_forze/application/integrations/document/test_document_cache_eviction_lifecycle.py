@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -19,7 +20,10 @@ import pytest
 from pydantic import BaseModel
 
 from forze.application.contracts.document import KeyedUpdate
+from forze.application.contracts.execution import LifecycleStep
 from forze.application.execution.context.background import BackgroundOwners
+from forze.application.execution.lifecycle import LifecyclePlan
+from forze.application.execution.runtime import ExecutionRuntime
 from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.document import _command as command_mod
 from tests.unit._gateway_codec_helpers import codec_for
@@ -460,3 +464,131 @@ async def test_a_pre_delete_fetch_completing_after_delete_is_superseded() -> Non
         await fn()
 
     assert str(pk) not in backend.entries
+
+
+# ----------------------- #
+# #1221 F2 — eviction drain ordered before backing-client teardown
+
+
+class _TeardownSensitiveDeleteCache(_DictCache):
+    """Hard delete is lost if client teardown runs before the eviction finishes."""
+
+    def __init__(self, *, delay: float, order: list[str]) -> None:
+        super().__init__()
+        self._delay = delay
+        self._order = order
+        self.closed = False
+        self.delete_started = asyncio.Event()
+        self.delete_finished = asyncio.Event()
+        self.settled = asyncio.Event()
+        self.delete_lost = False
+
+    async def delete_many(self, keys: Sequence[str], *, hard: bool) -> None:
+        self.delete_started.set()
+        try:
+            await asyncio.sleep(self._delay)
+            if self.closed:
+                self.delete_lost = True
+                self._order.append("eviction_lost")
+                raise RuntimeError("backing client closed before eviction finished")
+            await super().delete_many(keys, hard=hard)
+            self.delete_finished.set()
+            self._order.append("eviction_done")
+        finally:
+            self.settled.set()
+
+
+class _WedgedDeleteCache(_DictCache):
+    """Hard delete that never completes on its own."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.delete_started = asyncio.Event()
+        self.delete_cancelled = asyncio.Event()
+
+    async def delete_many(self, keys: Sequence[str], *, hard: bool) -> None:
+        self.delete_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.delete_cancelled.set()
+            raise
+
+
+@pytest.mark.asyncio
+async def test_eviction_finishes_before_teardown_when_shutdown_grace_expires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Grace expiry cancels aclose, but the ordered eviction drain still finishes the
+    committed delete before lifecycle teardown closes its backing client."""
+
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.001, raising=False)
+    order: list[str] = []
+    backend = _TeardownSensitiveDeleteCache(delay=0.15, order=order)
+    pk = _PK
+    store: dict[UUID, _Doc] = {pk: _Doc(id=pk, rev=1)}
+    coord = _coord(backend)
+    await coord.set_one(store[pk])
+
+    async def _teardown(_ctx: Any) -> None:
+        backend.closed = True
+        order.append("teardown")
+
+    plan = LifecyclePlan.from_steps(
+        LifecycleStep(id="client", shutdown=_teardown)
+    ).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(0),
+        shutdown_step_timeout=timedelta(seconds=0.1),
+    )
+    harness = CommandHarness(_RowsWriteGateway(store), coord)
+
+    async with runtime.scope():
+        runtime.get_context().background_owners.register(coord)
+        await harness.kill(pk)
+        await backend.delete_started.wait()
+        assert not backend.delete_finished.is_set()
+
+    # Give an orphaned eviction a moment to settle so its loss is observable, not a
+    # task leaked past the loop.
+    await asyncio.wait_for(backend.settled.wait(), timeout=0.5)
+
+    assert order == ["eviction_done", "teardown"]
+    assert not backend.delete_lost
+    assert str(pk) not in backend.entries
+
+
+@pytest.mark.asyncio
+async def test_eviction_drain_after_grace_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wedged eviction stalls shutdown no longer than grace plus the bounded extra drain."""
+
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.001, raising=False)
+    backend = _WedgedDeleteCache()
+    pk = _PK
+    store: dict[UUID, _Doc] = {pk: _Doc(id=pk, rev=1)}
+    coord = _coord(backend)
+    await coord.set_one(store[pk])
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client")).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(0),
+        shutdown_step_timeout=timedelta(seconds=0.05),
+    )
+    harness = CommandHarness(_RowsWriteGateway(store), coord)
+
+    loop = asyncio.get_running_loop()
+    started_at = 0.0
+    async with runtime.scope():
+        runtime.get_context().background_owners.register(coord)
+        await harness.kill(pk)
+        await backend.delete_started.wait()
+        started_at = loop.time()
+
+    elapsed = loop.time() - started_at
+
+    assert elapsed < 1.0
+    await asyncio.wait_for(backend.delete_cancelled.wait(), timeout=0.5)

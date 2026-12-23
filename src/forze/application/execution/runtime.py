@@ -863,8 +863,13 @@ class ExecutionRuntime:
 
                 # Cancel detached background work (e.g. document-cache early refreshes) before
                 # teardown closes the clients it uses — a straggler would otherwise run on
-                # against a closing cache/gateway. Always runs, drain-timeout or not.
-                await ctx.background_owners.close(grace=self.shutdown_step_timeout.total_seconds())
+                # against a closing cache/gateway. Always runs, drain-timeout or not. A
+                # committed-write eviction that outlived the grace gets one more bounded
+                # window to finish before lifecycle teardown closes its backing client.
+                await ctx.background_owners.close(
+                    grace=self.shutdown_step_timeout.total_seconds(),
+                    eviction_drain_timeout=self.shutdown_step_timeout.total_seconds(),
+                )
 
                 await self.lifecycle.shutdown(
                     ctx, step_timeout=self.shutdown_step_timeout.total_seconds()

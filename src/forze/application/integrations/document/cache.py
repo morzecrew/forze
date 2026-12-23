@@ -80,6 +80,46 @@ class _QueuedFill:
 # ....................... #
 
 
+class QueuedFillRegistry:
+    """Per-spec registry of queued post-commit fills shared by all of a spec's ports.
+
+    Query and command coordinators for the same document spec keep separate caches but
+    share one registry, so a committed delete through either port marks fills queued
+    through any port superseded. Tickets are weak: a ticket whose transaction rolled
+    back (and whose callback was dropped) is collected with its closure.
+    """
+
+    __slots__ = ("__weakref__", "_tickets")
+
+    def __init__(self) -> None:
+        self._tickets: weakref.WeakSet[_QueuedFill] = weakref.WeakSet()
+
+    def add(self, ticket: _QueuedFill) -> None:
+        self._tickets.add(ticket)
+
+    def mark_superseded(self, keys: set[str]) -> None:
+        for ticket in list(self._tickets):
+            if ticket.key in keys:
+                ticket.superseded = True
+
+
+def shared_fill_registry(scope: Any, spec_name: str) -> QueuedFillRegistry:
+    """Return the scope's queued-fill registry for one document spec.
+
+    *scope* is the execution scope's shared-value holder (``ctx.background_owners``):
+    the registry lives exactly as long as the scope, so separate ports of one spec
+    share it without leaking state across runtimes.
+    """
+
+    return cast(
+        QueuedFillRegistry,
+        scope.shared(f"document.queued_fill_registry:{spec_name}", QueuedFillRegistry),
+    )
+
+
+# ....................... #
+
+
 @runtime_checkable
 class _ReadModelWithIdAndRev(Protocol):
     id: UUID
@@ -222,13 +262,15 @@ class DocumentCache[R: BaseModel]:
     )
     """Per-key count of invalidations in flight; reads bypass cached entries for those keys."""
 
-    _queued_fills: weakref.WeakSet[_QueuedFill] = attrs.field(
-        factory=weakref.WeakSet,
-        init=False,
+    fill_registry: QueuedFillRegistry = attrs.field(
+        factory=QueuedFillRegistry,
         repr=False,
-        eq=False,
     )
-    """Queued post-commit fills; a hard delete marks matching tickets superseded.
+    """Per-spec queued-fill registry; a hard delete marks matching tickets superseded.
+
+    Factories pass the scope's registry for the document spec (see
+    :func:`shared_fill_registry`) so a delete through one port also supersedes fills
+    queued by another. The default creates an instance-local registry.
 
     The callback closure holds the ticket strongly, so a ticket whose transaction rolls
     back (and whose callback is dropped) is collected with its closure."""
@@ -347,6 +389,43 @@ class DocumentCache[R: BaseModel]:
                     self.document_name,
                     exc_info=True,
                 )
+
+    # ....................... #
+
+    async def drain_evictions(self, *, timeout: float) -> bool:
+        """Wait up to *timeout* seconds for committed-write evictions to finish.
+
+        Called after the shutdown grace has expired so an unfinished eviction still
+        completes before backing clients are torn down. Returns ``True`` when no
+        eviction remains pending; at the bound any still-running eviction is cancelled
+        and logged, so shutdown is never unbounded and nothing runs on against closing
+        clients.
+        """
+
+        pending = [task for task in self._eviction_tasks if not task.done()]
+
+        if not pending:
+            return True
+
+        if timeout > 0.0:
+            await asyncio.wait(pending, timeout=timeout)
+
+        pending = [task for task in pending if not task.done()]
+
+        if not pending:
+            return True
+
+        logger.error(
+            "Committed-write eviction for %s still running after the %.1fs drain bound; "
+            "cancelling it before backing-client teardown",
+            self.document_name,
+            timeout,
+        )
+
+        for task in pending:
+            task.cancel()
+
+        return False
 
     # ....................... #
 
@@ -810,15 +889,13 @@ class DocumentCache[R: BaseModel]:
     # ....................... #
 
     def _mark_fills_superseded(self, keys: set[str]) -> None:
-        for ticket in list(self._queued_fills):
-            if ticket.key in keys:
-                ticket.superseded = True
+        self.fill_registry.mark_superseded(keys)
 
     # ....................... #
 
     def _begin_fill(self, key: str) -> _QueuedFill:
         ticket = _QueuedFill(key)
-        self._queued_fills.add(ticket)
+        self.fill_registry.add(ticket)
         return ticket
 
     # ....................... #
