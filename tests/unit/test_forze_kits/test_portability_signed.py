@@ -634,6 +634,52 @@ async def test_rewritten_format2_refused_with_trust_and_legacy_with_flag(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_importer_archive_errors_carry_structured_check_and_path(tmp_path: Path) -> None:
+    """RFC 0113 row 15: importer archive errors name check and path, never archive content."""
+
+    tenant = uuid4()
+    secret_marker = f"archive-content-{uuid4()}"
+    source = _fresh()
+    corpus = order_corpus(1)
+    order_id, create = corpus[0]
+    marked = [(order_id, create.model_copy(update={"label": secret_marker}))]
+    async with source.scope():
+        seeded = await seed_orders(source.get_context(), marked, tenant=tenant)
+
+    signers, keyset = _archive_signers()
+    archive = tmp_path / "signed"
+    await _export(source, archive, tenant, signers=signers, keyset=keyset)
+    (archive / "manifest.sig").unlink()
+
+    target = _fresh()
+    with pytest.raises(CoreException) as missing:
+        await _import(target, archive, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
+    assert missing.value.code == "archive_signature_missing"
+    assert missing.value.details == {"check": "authenticity", "path": "manifest.sig"}
+    assert missing.value.summary == (
+        "Format 3 manifest has no manifest.sig — the archive's signature is missing."
+    )
+    assert secret_marker not in missing.value.summary
+    assert secret_marker not in str(missing.value.details)
+    await _assert_empty(target, tenant, list(seeded))
+
+    plain = tmp_path / "plain"
+    await _export(source, plain, tenant)
+    target2 = _fresh()
+    with pytest.raises(CoreException) as unsigned:
+        await _import(target2, plain, tenant=tenant, trust=ArchiveTrust(keyset=keyset))
+    assert unsigned.value.code == "archive_unsigned_refused"
+    assert unsigned.value.details == {"check": "authenticity", "path": "manifest.json"}
+    assert unsigned.value.summary == (
+        "Archive is unsigned (format 2); trust settings refuse it unless "
+        "allow_legacy_unsigned=True."
+    )
+    assert secret_marker not in unsigned.value.summary
+    assert secret_marker not in str(unsigned.value.details)
+    await _assert_empty(target2, tenant, list(seeded))
+
+
+@pytest.mark.asyncio
 async def test_policy_requires_signed_export_and_trustless_import(tmp_path: Path) -> None:
     tenant = uuid4()
     source = _fresh()
