@@ -690,3 +690,47 @@ async def test_eviction_drain_has_an_outer_deadline_against_a_hanging_drainer(
     assert closed == 1
     assert elapsed < 0.5
     await asyncio.wait_for(hanging.drain_cancelled.wait(), timeout=0.2)
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_background_close_still_runs_lifecycle_teardown() -> None:
+    """A cancellation during background-owner close (incl. eviction drain) still tears down."""
+
+    order: list[str] = []
+
+    async def _teardown(_ctx: Any) -> None:
+        order.append("teardown")
+
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client", shutdown=_teardown)).freeze()
+    runtime = ExecutionRuntime(
+        lifecycle=plan,
+        drain_timeout=timedelta(0),
+        shutdown_step_timeout=timedelta(seconds=1.0),
+    )
+
+    class _DrainOwner:
+        def __init__(self) -> None:
+            self.drain_started = asyncio.Event()
+
+        async def aclose(self) -> None:
+            pass
+
+        async def drain_evictions(self, *, timeout: float) -> bool:
+            self.drain_started.set()
+            await asyncio.Event().wait()
+            return True
+
+    owner = _DrainOwner()
+
+    async def _run_scope() -> None:
+        async with runtime.scope():
+            runtime.get_context().background_owners.register(owner)
+
+    task = asyncio.create_task(_run_scope())
+    await owner.drain_started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert order == ["teardown"]
