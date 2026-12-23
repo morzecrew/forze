@@ -188,6 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Runtime shutdown returns within its budget when a background loop ignores cancellation.** `Drainables.stop_all` now cancels unfinished loops after the grace, waits one bounded unwind window, logs the loops it abandons, and returns the loops that stopped cleanly.
+
 - **Importer archive errors name the check and path they failed on.** `archive_signature_missing` and `archive_unsigned_refused` carry `check` and `path` details (`manifest.sig` / `manifest.json`), matching offline verification, without archive content.
 
 - **`check_wiring` reports shared-purpose secret reuse the runtime refuses.** With the same frozen deps, the refusal lands in `WiringReport.findings` (`core.crypto.shared_secret_reused`), unconditionally including when no posture is supplied, so `ok` is false and `raise_if_failed` fails before deployment; an enforcing policy judged by a production posture still delegates as at runtime. `FrozenDeps.resolve()` now carries `crypto_assessment`.

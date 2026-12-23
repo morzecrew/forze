@@ -11,6 +11,7 @@ before teardown begins and while its clients are still open.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from typing import final
 from unittest.mock import MagicMock, patch
 
@@ -19,6 +20,7 @@ import pytest
 
 from forze.application.execution import DepsRegistry, ExecutionRuntime
 from forze.application.execution.context import DrainableLoop, Drainables
+from forze.application.execution.context import drainable as drainable_mod
 from forze_mock import MockDepsModule
 
 # ----------------------- #
@@ -162,3 +164,156 @@ async def test_the_runtime_stops_registered_loops_at_shutdown() -> None:
 
 def test_the_fake_satisfies_the_protocol() -> None:
     assert isinstance(_FakeLoop(name="x"), DrainableLoop)
+
+
+@pytest.mark.asyncio
+async def test_a_loop_swallowing_cancellation_cannot_hold_stop_all_past_grace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A loop that suppresses CancelledError must not wedge shutdown past the budget.
+    monkeypatch.setattr(
+        drainable_mod,
+        "DRAINABLE_STOP_CANCEL_GRACE_SECONDS",
+        0.02,
+        raising=False,
+    )
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    @final
+    @attrs.define(slots=True, kw_only=True)
+    class _Stubborn:
+        name: str
+        task: asyncio.Task[bool] | None = attrs.field(default=None, init=False)
+
+        @property
+        def loop_name(self) -> str:
+            return self.name
+
+        async def stop(self, *, deadline: float) -> bool:
+            self.task = asyncio.current_task()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+            return False
+
+    stubborn = _Stubborn(name="stubborn")
+    healthy = _FakeLoop(name="healthy")
+    registry = Drainables()
+    registry.register(stubborn)
+    registry.register(healthy)
+
+    logger_mock = MagicMock()
+    clock = asyncio.get_running_loop()
+    started_at = clock.time()
+
+    try:
+        with patch("forze.application.execution.context.drainable.logger", logger_mock):
+            stopped = await asyncio.wait_for(registry.stop_all(grace=0.01), timeout=0.5)
+    finally:
+        release.set()
+        if stubborn.task is not None:
+            with suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(stubborn.task, timeout=0.5)
+
+    elapsed = clock.time() - started_at
+    assert elapsed < 0.5
+    assert stopped.count == 1
+    assert stopped.clean == (healthy,)
+    assert cancelled.is_set()
+    assert any("stubborn" in str(call) for call in logger_mock.warning.call_args_list)
+    assert any("stubborn" in str(call) for call in logger_mock.error.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_stop_all_propagates_despite_a_stubborn_loop() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    loop_task: asyncio.Task[bool] | None = None
+
+    @final
+    @attrs.define(slots=True, kw_only=True)
+    class _Swallowing:
+        name: str
+
+        @property
+        def loop_name(self) -> str:
+            return self.name
+
+        async def stop(self, *, deadline: float) -> bool:
+            nonlocal loop_task
+            loop_task = asyncio.current_task()
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await release.wait()
+            return False
+
+    registry = Drainables()
+    registry.register(_Swallowing(name="swallow"))
+
+    sweep = asyncio.create_task(registry.stop_all(grace=5.0))
+    await started.wait()
+    sweep.cancel()
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await sweep
+    finally:
+        release.set()
+        if loop_task is not None:
+            with suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(loop_task, timeout=0.5)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_stop_all_during_unwind_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        drainable_mod,
+        "DRAINABLE_STOP_CANCEL_GRACE_SECONDS",
+        5.0,
+        raising=False,
+    )
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+    loop_task: asyncio.Task[bool] | None = None
+
+    @final
+    @attrs.define(slots=True, kw_only=True)
+    class _Stubborn:
+        name: str
+
+        @property
+        def loop_name(self) -> str:
+            return self.name
+
+        async def stop(self, *, deadline: float) -> bool:
+            nonlocal loop_task
+            loop_task = asyncio.current_task()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+            return False
+
+    registry = Drainables()
+    registry.register(_Stubborn(name="stubborn"))
+
+    sweep = asyncio.create_task(registry.stop_all(grace=0.01))
+    await asyncio.wait_for(cancelled.wait(), timeout=0.5)
+    sweep.cancel()
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(sweep, timeout=0.5)
+    finally:
+        release.set()
+        if loop_task is not None:
+            with suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(loop_task, timeout=0.5)
