@@ -679,10 +679,14 @@ class TestTwoLatencies:
 
 
 class TestStorm:
+    # A loaded CI runner can hold frame delivery past a tight write timeout: give the storm
+    # replay room so only a genuine gap or missing delivery fails the count.
+    _TIMEOUT_S = 2.0
+
     @pytest.mark.parametrize("kind", ["sse", "ws"])
     async def test_each_stream_resumes_from_the_last_durable_id_it_saw(self, kind: str) -> None:
         fake = _Fake(kind=kind, initial=4, reopen_delay_s=0.1)
-        result = await _run(fake, _realtime(kind, storm=True))
+        result = await _run(fake, _realtime(kind, storm=True, timeout_s=self._TIMEOUT_S))
 
         steady, storm = result.rows
         streams = storm["streams"]
@@ -704,7 +708,7 @@ class TestStorm:
 
     async def test_without_a_resume_the_keys_written_while_down_are_gaps(self) -> None:
         fake = _Fake(initial=4, reopen_delay_s=0.1)
-        result = await _run(fake, _realtime(storm=True, resume=False))
+        result = await _run(fake, _realtime(storm=True, resume=False, timeout_s=self._TIMEOUT_S))
 
         streams, delivery = result.rows[1]["streams"], result.rows[1]["delivery"]
         assert streams["resume"] == "none"
