@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- ...
+
+### Changed
+
+- ...
+
+### Fixed
+
+- ...
+
+## [0.29.0] - 2026-12-23
+
+### Added
+
 - **Signed portability archives (format 3).** Pass `signers` and `keyset` to `export_archive` / `ArchiveExporter` and the archive becomes format `"3"`: a detached `manifest.sig` over the exact `manifest.json` bytes, with per-file size and SHA-384 digests, plaintext per-route object lists, `export_id`, `created_at`, `signature_policy` and `support_files`. `ArchiveImporter` takes `trust=ArchiveTrust(keyset, pinned=..., allow_legacy_unsigned=..., max_age=...)`; the report gains `authenticity`, `export_id` and `signed_by`. Every byte and the storage indexes verify before the first write, and no DEK unwraps before every byte verified. `verify_archive()` checks an archive offline with no KMS or network. Format 2 stays the default and byte-identical; `core.crypto.policy_denied` refuses signed-archive and encryption-suite violations.
 
 - **Crypto suite and assurance types.** A fixed catalogue gives each forze construction and TLS group a suite id and a wire code; `KeyIdentity` names one resolved key version; `CryptoPolicy`, the report-mode `COMPATIBLE` preset and `assess()` judge evidence against requirements. Nothing is wired into a runtime yet.
@@ -3723,7 +3737,8 @@ Execution and mapping refactor, middleware-first usecases, split search/cache/do
 
 - Packaging metadata for PyOCI classifiers.
 
-[unreleased]: https://github.com/morzecrew/forze/compare/v0.28.0...HEAD
+[unreleased]: https://github.com/morzecrew/forze/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/morzecrew/forze/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/morzecrew/forze/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/morzecrew/forze/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/morzecrew/forze/compare/v0.25.0...v0.26.0
