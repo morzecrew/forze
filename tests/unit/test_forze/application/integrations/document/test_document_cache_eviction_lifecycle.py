@@ -537,9 +537,7 @@ async def test_eviction_finishes_before_teardown_when_shutdown_grace_expires(
         backend.closed = True
         order.append("teardown")
 
-    plan = LifecyclePlan.from_steps(
-        LifecycleStep(id="client", shutdown=_teardown)
-    ).freeze()
+    plan = LifecyclePlan.from_steps(LifecycleStep(id="client", shutdown=_teardown)).freeze()
     runtime = ExecutionRuntime(
         lifecycle=plan,
         drain_timeout=timedelta(0),
@@ -675,9 +673,7 @@ async def test_eviction_drain_has_an_outer_deadline_against_a_hanging_drainer(
 ) -> None:
     """A drainer that ignores its own timeout cannot stall background-owner close."""
 
-    monkeypatch.setattr(
-        background_mod, "EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False
-    )
+    monkeypatch.setattr(background_mod, "EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False)
     owners = BackgroundOwners()
     hanging = _HangingDrainer()
     owners.register(hanging)
@@ -700,9 +696,7 @@ async def test_cancellation_during_background_close_still_runs_lifecycle_teardow
 ) -> None:
     """A cancellation during background-owner close (incl. eviction drain) still tears down."""
 
-    monkeypatch.setattr(
-        background_mod, "EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False
-    )
+    monkeypatch.setattr(background_mod, "EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False)
     order: list[str] = []
 
     async def _teardown(_ctx: Any) -> None:
@@ -744,7 +738,9 @@ async def test_cancellation_during_background_close_still_runs_lifecycle_teardow
 
 
 @pytest.mark.asyncio
-async def test_cancellation_during_drain_still_cancels_in_flight_operations_before_teardown() -> None:
+async def test_cancellation_during_drain_still_cancels_in_flight_operations_before_teardown() -> (
+    None
+):
     """A cancelled drain still cancels in-flight operations before clients tear down."""
 
     order: list[str] = []

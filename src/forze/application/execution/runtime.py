@@ -883,9 +883,7 @@ class ExecutionRuntime:
                 # graceful stop needs its database — the relay draining its outbox — still has an
                 # open pool at this point, which reverse-wave hook ordering cannot guarantee.
                 try:
-                    await ctx.drainables.stop_all(
-                        grace=self.shutdown_step_timeout.total_seconds()
-                    )
+                    await ctx.drainables.stop_all(grace=self.shutdown_step_timeout.total_seconds())
                 except asyncio.CancelledError as error:
                     interrupted = interrupted or error
                     logger.warning(

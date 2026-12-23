@@ -162,9 +162,7 @@ class BackgroundOwners:
 
         if drainers and eviction_drain_timeout > 0.0:
             loop = asyncio.get_running_loop()
-            deadline = (
-                loop.time() + eviction_drain_timeout + EVICTION_DRAIN_CANCEL_GRACE_SECONDS
-            )
+            deadline = loop.time() + eviction_drain_timeout + EVICTION_DRAIN_CANCEL_GRACE_SECONDS
             drain_tasks = [
                 asyncio.ensure_future(
                     cast(SupportsEvictionDrain, owner).drain_evictions(
@@ -176,9 +174,7 @@ class BackgroundOwners:
 
             try:
                 async with asyncio.timeout_at(deadline):
-                    results: list[Any] = await asyncio.gather(
-                        *drain_tasks, return_exceptions=True
-                    )
+                    results: list[Any] = await asyncio.gather(*drain_tasks, return_exceptions=True)
 
             except TimeoutError:
                 for task in drain_tasks:

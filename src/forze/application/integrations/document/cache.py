@@ -1330,9 +1330,7 @@ class DocumentCache[R: BaseModel]:
 
             for x in miss_res:
                 key = str(cast(_ReadModelWithIdAndRev, x).id)
-                miss_tickets.append(
-                    fill_tickets.get(key) or self._begin_fill(self._fill_key(key))
-                )
+                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(self._fill_key(key)))
 
             await self._defer_fill_tickets(
                 miss_tickets,
