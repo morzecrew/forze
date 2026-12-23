@@ -18,9 +18,13 @@ import pytest
 from forze.application.contracts.cache import CacheDepKey, CacheSpec
 from forze.application.contracts.document import DocumentSpec
 from forze.application.execution import Deps, ExecutionContext
+from forze.application.execution.context.background import BackgroundOwners
 from forze.application.execution.context.transaction import TransactionContext
+from forze.application.integrations.document import DocumentCache
+from forze.application.integrations.document.cache import shared_fill_registry
 from forze.domain.models import BaseDTO, CreateDocumentCmd, Document, ReadDocument
 from tests.support.execution_context import context_from_deps
+from tests.unit._gateway_codec_helpers import codec_for
 
 # ----------------------- #
 
@@ -281,3 +285,64 @@ async def test_firestore_query_port_fill_is_superseded_by_command_port_delete(
         return query.document_cache, command.document_cache
 
     await _exercise_cross_port(monkeypatch, ctx, _spec(), backend, build)
+
+
+# ----------------------- #
+# #1221 bot round 2 — tenant-scoped queued-fill keys
+
+
+@pytest.mark.asyncio
+async def test_cross_tenant_delete_does_not_suppress_another_tenants_same_pk_fill() -> None:
+    backend = _DictCache()
+    owners = BackgroundOwners()
+    registry = shared_fill_registry(owners, "thing")
+    tenant = ["t-b"]
+    deferred: list[Callable[[], Awaitable[None]]] = []
+
+    async def _defer(cb: Callable[[], Awaitable[None]]) -> None:
+        deferred.append(cb)
+
+    def make_coord() -> DocumentCache[_Read]:
+        return DocumentCache(
+            read_model_type=_Read,
+            read_codec=codec_for(_Read),
+            document_name="thing",
+            cache=backend,
+            after_commit=_defer,
+            tenant_key=lambda: tenant[0],
+            fill_registry=registry,
+        )
+
+    query = make_coord()
+    command = make_coord()
+    fills: list[list[int]] = []
+
+    async def fill_for(pk: UUID) -> Callable[[list[int]], Awaitable[None]]:
+        async def _fill(kept: list[int]) -> None:
+            fills.append(kept)
+            backend.entries[str(pk)] = b"filled"
+
+        return _fill
+
+    # Tenant B queues a fill for pk.
+    await query.defer_fill([_PK], await fill_for(_PK))
+
+    # Tenant A deletes the same pk. Tenant B's fill must still run.
+    tenant[0] = "t-a"
+    await command.clear(_PK)
+    for cb in list(deferred):
+        await cb()
+    assert fills == [[0]]
+    assert str(_PK) in backend.entries
+
+    # Same-tenant delete still suppresses the fill (shipped #1217 semantics).
+    fills.clear()
+    deferred.clear()
+    backend.entries.clear()
+    tenant[0] = "t-b"
+    await query.defer_fill([_OTHER], await fill_for(_OTHER))
+    await command.clear(_OTHER)
+    for cb in list(deferred):
+        await cb()
+    assert fills == []
+    assert str(_OTHER) not in backend.entries

@@ -398,8 +398,8 @@ class DocumentCache[R: BaseModel]:
         Called after the shutdown grace has expired so an unfinished eviction still
         completes before backing clients are torn down. Returns ``True`` when no
         eviction remains pending; at the bound any still-running eviction is cancelled
-        and logged, so shutdown is never unbounded and nothing runs on against closing
-        clients.
+        and awaited to unwind (and logged), so shutdown is bounded and nothing runs on
+        against closing clients.
         """
 
         pending = [task for task in self._eviction_tasks if not task.done()]
@@ -424,6 +424,10 @@ class DocumentCache[R: BaseModel]:
 
         for task in pending:
             task.cancel()
+
+        # Cancellation is only requested until the task unwinds; await the unwind so
+        # teardown never closes a client underneath a still-cancelling eviction.
+        await asyncio.wait(pending)
 
         return False
 
@@ -468,6 +472,15 @@ class DocumentCache[R: BaseModel]:
     # ....................... #
 
     def _l1_key(self, pk: Any) -> str:
+        tenant = self.tenant_key() if self.tenant_key is not None else None
+
+        return f"{tenant or ''}:{pk}"
+
+    # ....................... #
+
+    def _fill_key(self, pk: Any) -> str:
+        """Tenant-scoped queued-fill key, mirroring :meth:`_l1_key`."""
+
         tenant = self.tenant_key() if self.tenant_key is not None else None
 
         return f"{tenant or ''}:{pk}"
@@ -935,7 +948,7 @@ class DocumentCache[R: BaseModel]:
         *fill* receives the indices of keys not superseded by a delete.
         """
 
-        tickets = [self._begin_fill(str(key)) for key in keys]
+        tickets = [self._begin_fill(self._fill_key(key)) for key in keys]
         await self._defer_fill_tickets(tickets, fill)
 
     # ....................... #
@@ -1045,7 +1058,7 @@ class DocumentCache[R: BaseModel]:
 
             return
 
-        keys = {str(pk) for pk in pks}
+        keys = {self._fill_key(pk) for pk in pks}
         self._mark_fills_superseded(keys)
 
         for pk in pks:
@@ -1114,7 +1127,7 @@ class DocumentCache[R: BaseModel]:
 
         # Register the fill ticket before the cache/fetch awaits so a delete that
         # completes while this read is in flight still supersedes its queued fill.
-        miss_ticket = self._begin_fill(str(pk))
+        miss_ticket = self._begin_fill(self._fill_key(pk))
 
         if self._l1 is not None and not self._l1_push:
             await self._subscribe_invalidation_push()
@@ -1194,7 +1207,7 @@ class DocumentCache[R: BaseModel]:
         desynchronization is the early-refresh election's job.
         """
 
-        fill_ticket = ticket if ticket is not None else self._begin_fill(key)
+        fill_ticket = ticket if ticket is not None else self._begin_fill(self._fill_key(key))
         timing: dict[str, float] = {}
 
         async def _load() -> R:
@@ -1238,7 +1251,7 @@ class DocumentCache[R: BaseModel]:
 
         # Register fill tickets before the cache/fetch awaits so a delete completing
         # while this read is in flight still supersedes its queued fill.
-        fill_tickets = {str(pk): self._begin_fill(str(pk)) for pk in pks}
+        fill_tickets = {str(pk): self._begin_fill(self._fill_key(pk)) for pk in pks}
 
         l1_docs: dict[UUID, R] = {}
 
@@ -1317,7 +1330,9 @@ class DocumentCache[R: BaseModel]:
 
             for x in miss_res:
                 key = str(cast(_ReadModelWithIdAndRev, x).id)
-                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(key))
+                miss_tickets.append(
+                    fill_tickets.get(key) or self._begin_fill(self._fill_key(key))
+                )
 
             await self._defer_fill_tickets(
                 miss_tickets,

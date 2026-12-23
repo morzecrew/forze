@@ -17,7 +17,7 @@ closed.
 import asyncio
 import weakref
 from collections.abc import Callable
-from typing import Any, Protocol, TypeVar, cast, final, runtime_checkable
+from typing import Any, Final, Protocol, TypeVar, cast, final, runtime_checkable
 
 import attrs
 
@@ -26,6 +26,9 @@ from forze.application._logger import logger
 # ----------------------- #
 
 T = TypeVar("T")
+
+_EVICTION_DRAIN_CANCEL_GRACE_SECONDS: Final[float] = 1.0
+"""Unwind window after the eviction drain bound before a stalled drain call is abandoned."""
 
 
 @runtime_checkable
@@ -106,7 +109,8 @@ class BackgroundOwners:
         (e.g. a document cache with committed-write evictions) get at most
         *eviction_drain_timeout* extra seconds to finish those evictions before the
         caller tears down their backing clients. The extra wait is bounded and shared by
-        all such owners; its expiry cancels what remains and logs it.
+        all such owners, with one unwind window after it for a drain call that ignores
+        its timeout; expiry cancels what remains and logs it.
         """
 
         owners = list(self._owners)
@@ -157,15 +161,42 @@ class BackgroundOwners:
         drainers = [owner for owner in owners if isinstance(owner, SupportsEvictionDrain)]
 
         if drainers and eviction_drain_timeout > 0.0:
-            results = await asyncio.gather(
-                *(
+            loop = asyncio.get_running_loop()
+            deadline = (
+                loop.time() + eviction_drain_timeout + _EVICTION_DRAIN_CANCEL_GRACE_SECONDS
+            )
+            drain_tasks = [
+                asyncio.ensure_future(
                     cast(SupportsEvictionDrain, owner).drain_evictions(
                         timeout=eviction_drain_timeout
                     )
-                    for owner in drainers
-                ),
-                return_exceptions=True,
-            )
+                )
+                for owner in drainers
+            ]
+
+            try:
+                async with asyncio.timeout_at(deadline):
+                    results: list[Any] = await asyncio.gather(
+                        *drain_tasks, return_exceptions=True
+                    )
+
+            except TimeoutError:
+                for task in drain_tasks:
+                    task.cancel()
+
+                await asyncio.wait(
+                    drain_tasks,
+                    timeout=max(0.0, deadline - loop.time()),
+                )
+
+                logger.error(
+                    "Eviction drain exceeded %.1fs; cancelled remaining drain calls",
+                    eviction_drain_timeout,
+                )
+                results = [
+                    task.exception() if task.done() and not task.cancelled() else None
+                    for task in drain_tasks
+                ]
 
             for owner, result in zip(drainers, results, strict=True):
                 if isinstance(result, BaseException):

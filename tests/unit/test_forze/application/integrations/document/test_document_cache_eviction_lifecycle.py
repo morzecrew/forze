@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from forze.application.contracts.document import KeyedUpdate
 from forze.application.contracts.execution import LifecycleStep
+from forze.application.execution.context import background as background_mod
 from forze.application.execution.context.background import BackgroundOwners
 from forze.application.execution.lifecycle import LifecyclePlan
 from forze.application.execution.runtime import ExecutionRuntime
@@ -592,3 +593,100 @@ async def test_eviction_drain_after_grace_is_bounded(
 
     assert elapsed < 1.0
     await asyncio.wait_for(backend.delete_cancelled.wait(), timeout=0.5)
+
+
+# ----------------------- #
+# #1221 bot round 2 — drain bound hygiene
+
+
+class _CancelCleanupDeleteCache(_DictCache):
+    """Hard delete that takes async cleanup work to unwind after cancellation."""
+
+    def __init__(self, *, cleanup: float, order: list[str]) -> None:
+        super().__init__()
+        self._cleanup = cleanup
+        self._order = order
+        self.delete_started = asyncio.Event()
+        self.unwound = asyncio.Event()
+
+    async def delete_many(self, keys: Sequence[str], *, hard: bool) -> None:
+        self.delete_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(self._cleanup)
+            self._order.append("eviction_unwound")
+            self.unwound.set()
+            raise
+
+
+@pytest.mark.asyncio
+async def test_cancelled_leftover_eviction_is_awaited_before_close_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the drain bound, cancellation is awaited to unwind before teardown proceeds."""
+
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.001, raising=False)
+    order: list[str] = []
+    backend = _CancelCleanupDeleteCache(cleanup=0.01, order=order)
+    pk = _PK
+    store: dict[UUID, _Doc] = {pk: _Doc(id=pk, rev=1)}
+    coord = _coord(backend)
+    await coord.set_one(store[pk])
+
+    harness = CommandHarness(_RowsWriteGateway(store), coord)
+    await harness.kill(pk)
+    await backend.delete_started.wait()
+
+    owners = BackgroundOwners()
+    owners.register(coord)
+    await owners.close(grace=0.02, eviction_drain_timeout=0.05)
+
+    awaited_at_close = backend.unwound.is_set()
+    if not awaited_at_close:
+        await asyncio.wait_for(backend.unwound.wait(), timeout=0.5)
+
+    assert awaited_at_close
+    assert order == ["eviction_unwound"]
+
+
+class _HangingDrainer:
+    """Owner whose drain call ignores its timeout entirely."""
+
+    def __init__(self) -> None:
+        self.drain_cancelled = asyncio.Event()
+
+    async def aclose(self) -> None:
+        pass
+
+    async def drain_evictions(self, *, timeout: float) -> bool:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.drain_cancelled.set()
+            raise
+
+
+@pytest.mark.asyncio
+async def test_eviction_drain_has_an_outer_deadline_against_a_hanging_drainer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drainer that ignores its own timeout cannot stall background-owner close."""
+
+    monkeypatch.setattr(
+        background_mod, "_EVICTION_DRAIN_CANCEL_GRACE_SECONDS", 0.02, raising=False
+    )
+    owners = BackgroundOwners()
+    hanging = _HangingDrainer()
+    owners.register(hanging)
+
+    loop = asyncio.get_running_loop()
+    started_at = loop.time()
+    closed = await asyncio.wait_for(
+        owners.close(grace=0.01, eviction_drain_timeout=0.05), timeout=0.5
+    )
+    elapsed = loop.time() - started_at
+
+    assert closed == 1
+    assert elapsed < 0.5
+    await asyncio.wait_for(hanging.drain_cancelled.wait(), timeout=0.2)
