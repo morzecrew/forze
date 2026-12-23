@@ -406,3 +406,42 @@ class TestLifecycleShutdownTimeout:
         # Scope exit runs shutdown in its ``finally``; the wedged hook is
         # abandoned after ``shutdown_step_timeout`` so exit completes.
         await asyncio.wait_for(_run(), timeout=5.0)
+
+    @pytest.mark.asyncio
+    async def test_runtime_shutdown_logs_loop_stop_clean_and_total(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        class _Loop:
+            def __init__(self, name: str, *, clean: bool) -> None:
+                self._name = name
+                self._clean = clean
+
+            @property
+            def loop_name(self) -> str:
+                return self._name
+
+            async def stop(self, *, deadline: float) -> bool:
+                del deadline
+                return self._clean
+
+        spy = MagicMock()
+        monkeypatch.setattr("forze.application.execution.runtime.logger", spy)
+
+        rt = ExecutionRuntime(
+            drain_timeout=timedelta(0),
+            shutdown_step_timeout=timedelta(seconds=1),
+        )
+
+        async with rt.scope():
+            ctx = rt.get_context()
+            ctx.drainables.register(_Loop("clean", clean=True))
+            ctx.drainables.register(_Loop("wedged", clean=False))
+
+        logged = [call for call in spy.info.call_args_list if call.kwargs.get("total") == 2]
+
+        assert logged, spy.info.call_args_list
+        assert logged[0].kwargs["clean"] == 1
+        assert logged[0].kwargs["total"] == 2
+        assert logged[0].kwargs.get("non_clean") == ["wedged"]

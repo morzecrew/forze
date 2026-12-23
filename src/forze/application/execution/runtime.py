@@ -906,7 +906,17 @@ class ExecutionRuntime:
                             "awaiting the bounded stop before teardown"
                         )
 
-                stop_task.result()
+                stopped = stop_task.result()
+                clean_ids = {id(loop) for loop in stopped.clean}
+                non_clean = [
+                    loop.loop_name for loop in ctx.drainables.loops if id(loop) not in clean_ids
+                ]
+                logger.info(
+                    "Background loops stopped",
+                    clean=stopped.count,
+                    total=stopped.total,
+                    non_clean=non_clean,
+                )
 
                 # Cancel detached background work (e.g. document-cache early refreshes) before
                 # teardown closes the clients it uses — a straggler would otherwise run on

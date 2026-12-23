@@ -328,7 +328,7 @@ async def _ack_stream_plane(
 # ....................... #
 
 
-async def _stop_in_process_loops(ctx: ExecutionContext, *, deadline: float) -> int:
+async def _stop_in_process_loops(ctx: ExecutionContext, *, deadline: float) -> QuiescePlane | None:
     """Stop the loops this process owns, then ask each one that can to flush.
 
     Stopping a relay ends its ticks — and its ``stop`` only drains on its own when
@@ -342,6 +342,10 @@ async def _stop_in_process_loops(ctx: ExecutionContext, *, deadline: float) -> i
     out or was cancelled mid-unit is NOT flushed (the drain assumes nothing else in this
     process is claiming the route); its plane reports residual instead.
 
+    The returned plane is ``residual`` (naming the loops) whenever ``stop_all`` did not
+    report every loop clean — a loop still running is not at rest, and quiesce must not
+    attest past it.
+
     An **external** relay — a cron job, a worker in another process, the shape production
     usually takes — is not here to be stopped or flushed. Nothing in-process can reach it,
     and quiesce goes back to doing the only thing it can: waiting and reporting.
@@ -350,7 +354,7 @@ async def _stop_in_process_loops(ctx: ExecutionContext, *, deadline: float) -> i
     loops = ctx.drainables.loops
 
     if not loops:
-        return 0
+        return None
 
     logger.info(
         "Quiesce stopping %d in-process background loop(s)",
@@ -382,7 +386,17 @@ async def _stop_in_process_loops(ctx: ExecutionContext, *, deadline: float) -> i
             # a failed flush must not hide the sweep: the plane reports residual instead
             logger.exception("Quiesce flush failed for loop", loop=loop.loop_name)
 
-    return stopped.count
+    clean_ids = {id(loop) for loop in stopped.clean}
+    non_clean = [loop.loop_name for loop in loops if id(loop) not in clean_ids]
+
+    if non_clean:
+        return QuiescePlane(
+            name="loops",
+            state="residual",
+            detail="did not stop cleanly: " + ", ".join(non_clean),
+        )
+
+    return QuiescePlane(name="loops", state="settled")
 
 
 # ....................... #
@@ -617,7 +631,10 @@ async def quiesce(
     if close_gate:
         # Only when we are already committing to a one-way quiesce. Stopping the loops is
         # destructive — they do not restart — so a pure observation must leave them alone.
-        await _stop_in_process_loops(ctx, deadline=deadline)
+        loops_plane = await _stop_in_process_loops(ctx, deadline=deadline)
+
+        if loops_plane is not None:
+            planes.append(loops_plane)
 
     if outboxes is None:
         outboxes = _inventoried_outboxes(runtime)
