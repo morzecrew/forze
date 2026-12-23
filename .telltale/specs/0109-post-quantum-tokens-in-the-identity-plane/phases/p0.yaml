@@ -26,3 +26,7 @@ entries:
   at: "2026-12-23T01:52:54Z"
   note: |-
     Row 29 disposition (owner delegated 2026-12-23): LEAVE as-is. The forza-34 audit confirmed the one-AccessTokenService-per-(policy,floor) invariant holds structurally — fresh service per registry freeze, singleton CryptoPolicyDepKey/SecurityFloorDepKey per context, per-call policy injection — so no explicit cross-policy guard code and no row amendment.
+- n: 5
+  at: "2026-12-23T04:17:27Z"
+  note: |-
+    U4/verifier post-issuance veto (#1215) built at 579fc9022: issue_token now gates on verify-admission (per-call policy/floor, _verify_allowed) before signing and raises jwt.InvalidAlgorithmError (same class as the verify veto, no new code); TokenLifecycleAdapter receives policy/floor from deps (ConfigurableTokenLifecycle ctx.deps pattern) and passes them to issue/refresh/reissue. Ordering verified: refresh/reissue retire the old session only after successful issuance, so a refusal keeps the old session and family usable. Existing verify-cache guard untouched; crypto census row for issue_token primitives appended with owner approval (jwt.InvalidAlgorithmError). Tests: test_token_lifecycle_admission.py (6) + test_forze_identity/authn + test_forze_authn green; ruff/mypy/pre-commit quality green.
