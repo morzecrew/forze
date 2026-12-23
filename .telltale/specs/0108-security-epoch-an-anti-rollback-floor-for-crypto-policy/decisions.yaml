@@ -61,9 +61,19 @@ decisions:
   text: |-
     Whether RFC 0100's strict presets require a configured floor with a persisted witness. Settled by RFC 0100, against how many deployments bind a document backend that can hold the record. **Settled for now by row 17.**
 - id: 15
-  grade: OPEN
+  grade: ASSUMED
   text: |-
-    The default grant ceiling, proposed at 72 hours. Settled by the first recovery drill run against a real deployment's restore time.
+    The default grant ceiling is 72 hours (owner settled 2026-12-22, keeping the proposal without waiting for the recovery drill; a later drill may refine it).
+  history:
+  - at: "2026-12-22T16:01:00Z"
+    field: text
+    was: |-
+      The default grant ceiling, proposed at 72 hours. Settled by the first recovery drill run against a real deployment's restore time.
+    why: Owner chose Keep 72h via dialogue 2026-12-22.
+  - at: "2026-12-22T16:01:00Z"
+    field: grade
+    was: OPEN
+    why: "Settled default; a later recovery drill may refine it with reason."
 - id: 16
   grade: ASSUMED
   text: The floor is deployment-wide. Per-tenant floors are demand-gated.

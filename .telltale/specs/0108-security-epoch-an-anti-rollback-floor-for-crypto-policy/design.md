@@ -553,8 +553,8 @@ Mapped to the F4 gate names of [RFC 0098](../0098-cryptographic-resilience-progr
 
 ## 10. Unresolved questions
 
-- **Whether strict presets require a configured floor** (row 14), and the default grant ceiling
-  (row 15).
+- **Whether strict presets require a configured floor** (row 14). The default grant ceiling
+  (row 15) is settled at 72 hours (owner, 2026-12-22).
 
 ## 11. Decisions
 

@@ -91,7 +91,15 @@ decisions:
 - id: 22
   grade: ASSUMED
   text: |-
-    A group list binds per transport. Each static HTTP service a strict requirement selects gets its own client and transport with that requirement's list; the rest keep the shared client, and two requirements are never merged into one context. A requirement on `"forze_http:"` sets the shared client's context, so every service still on it handshakes under that list (§5.6).
+    A group list binds per transport. Each static HTTP service a strict requirement selects gets its own client and transport with that requirement's list; the rest keep the shared client, and two requirements are never merged into one context. A requirement on `"forze_http:"` sets the shared client's context, so every service still on it handshakes under that list (§5.6). A request under several services' base URLs goes through the first of those services' clients, then the shared client, whose list every one of them permits, whatever order they were declared in; where none is, it goes through the first one's and is refused, each service being judged on the context that carries the request.
+  history:
+  - at: "2026-12-22T14:52:35Z"
+    field: text
+    was: |-
+      A group list binds per transport. Each static HTTP service a strict requirement selects gets its own client and transport with that requirement's list; the rest keep the shared client, and two requirements are never merged into one context. A requirement on `"forze_http:"` sets the shared client's context, so every service still on it handshakes under that list (§5.6).
+    why: |-
+      Owner settled p2#30 option (a) via dialogue 2026-12-22; apply drafted p2#31 text (multi-service base-URL routing: first service client, then shared client whose list all permit; else first declared and refused).
+    from: p2#31
 - id: 23
   grade: ASSUMED
   text: |-
@@ -167,3 +175,8 @@ decisions:
   text: |-
     (supersedes p2#22's wording) An HttpClient builds a service's own client after it opened only under the proxy environment it opened with: where the full proxy-environment snapshot kept at open (schemes and endpoints) differs from the environment now, admit_service refuses with a configuration error, before admitting, rather than build a client that routes differently from its admitted leg. A service joining an open client and every client built as the HttpClient opens are unaffected.
   from: p2#44
+declined:
+- from: p2#29
+  at: "2026-12-22T14:52:35Z"
+  why: |-
+    Row 12 already amended by rows 26/27/33; the tenant re-probe departure stands, no further text change (owner confirmed no-op 2026-12-22).

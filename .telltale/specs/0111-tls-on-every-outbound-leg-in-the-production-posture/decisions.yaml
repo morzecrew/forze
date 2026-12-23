@@ -7,7 +7,15 @@ decisions:
 - id: 1
   grade: LOCKED
   text: |-
-    In production, every outbound network leg forze opens is TLS with the peer's chain and hostname verified. The exceptions are a leg the posture exempts by target with a reason, and a plaintext loopback or Unix leg declared by a `LocalLeg`. Credential legs an SDK opens internally (Google's OAuth token endpoints, AWS STS, instance-metadata and container-credential endpoints) are outside any adapter's view, and are listed rather than judged (§8). The floor does not depend on whether the leg carries a credential. Locked because RFC 0112's evidence and RFC 0100's transport requirement are layered on this floor; a credential-conditional floor would leave data legs outside both.
+    In production, every outbound network leg forze opens is TLS with the peer's chain and hostname verified. The exceptions are a leg the posture exempts by target with a reason, and a plaintext loopback or Unix leg declared by a `LocalLeg`. Credential legs an SDK opens internally (Google's OAuth token endpoints, AWS STS, instance-metadata and container-credential endpoints), and a destination DuckDB opens only because a statement names it (a URL in a query, a raw scan, a raw `CREATE SECRET`, a bootstrap statement, and the endpoint an `s3://` or `gs://` path reaches through a raw secret or DuckDB's defaults), are outside any adapter's view, and are listed rather than judged (§8). The floor does not depend on whether the leg carries a credential. Locked because RFC 0112's evidence and RFC 0100's transport requirement are layered on this floor; a credential-conditional floor would leave data legs outside both.
+  history:
+  - at: "2026-12-22T14:53:14Z"
+    field: text
+    was: |-
+      In production, every outbound network leg forze opens is TLS with the peer's chain and hostname verified. The exceptions are a leg the posture exempts by target with a reason, and a plaintext loopback or Unix leg declared by a `LocalLeg`. Credential legs an SDK opens internally (Google's OAuth token endpoints, AWS STS, instance-metadata and container-credential endpoints) are outside any adapter's view, and are listed rather than judged (§8). The floor does not depend on whether the leg carries a credential. Locked because RFC 0112's evidence and RFC 0100's transport requirement are layered on this floor; a credential-conditional floor would leave data legs outside both.
+    why: |-
+      Owner settled D-1868/D-1869 via dialogue 2026-12-22: amend row 1's exceptions to list a destination DuckDB opens only because a statement names it (query URL, raw scan, CREATE SECRET, bootstrap, s3://gs:// endpoint) as not judged, like SDK-internal credential legs; rather than parse SQL to judge it.
+    from: p3#26
 - id: 2
   grade: LOCKED
   text: |-

@@ -18,3 +18,11 @@ entries:
     D-1761 built: passkey crypto evidence records carry not_enforced (cap at unknown, never pass), a stored passkey on an algorithm removed from WebAuthnConfig.algorithms still logs in, not_enforced's docstring now covers an unenforced guard leaving a path unbounded, and authn docs name the cause; no new Limitation/FindingReason code.
   evidence: tests/unit/test_forze_identity/authn/test_crypto_evidence.py:1151-1172
   action: decided
+- n: 3
+  at: "2026-12-23T01:52:54Z"
+  note: |-
+    P3 wiring settled (#1212, owner ack via dialogue 2026-12-22): AccessTokenService reaches the security floor and crypto policy through the house dep-key pattern (SecurityFloorDepKey/CryptoPolicyDepKey read from ctx.deps, provide-if-exists), with optional constructor policy/floor fields defaulting to None (revision=0, _verify_allowed(None,None)=True — configs.py builds without them, no behavior change). Suite denial raises jwt.InvalidAlgorithmError mapped to invalid_access_token (design §5.3). Verify-cache inputs (kid, suite, key, issuer, audience, floor_revision); miss-path admission; failures uncached; floor.drop_expired() before the revision read at verify start.
+- n: 4
+  at: "2026-12-23T01:52:54Z"
+  note: |-
+    Row 29 disposition (owner delegated 2026-12-23): LEAVE as-is. The forza-34 audit confirmed the one-AccessTokenService-per-(policy,floor) invariant holds structurally — fresh service per registry freeze, singleton CryptoPolicyDepKey/SecurityFloorDepKey per context, per-call policy injection — so no explicit cross-policy guard code and no row amendment.
