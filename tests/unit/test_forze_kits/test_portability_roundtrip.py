@@ -349,6 +349,71 @@ async def test_full_scope_unattested_is_fuzzy_when_explicitly_allowed(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_full_scope_non_clean_loops_is_fuzzy_and_importable(tmp_path: Path) -> None:
+    """A quiesce with a non-clean loop attests nothing: export refuses by default,
+    stamps fuzzy when allowed, and the additive loops plane round-trips through import."""
+    from datetime import timedelta
+
+    from forze_kits.integrations.quiesce import quiesce
+
+    class _Wedged:
+        @property
+        def loop_name(self) -> str:
+            return "wedged"
+
+        async def stop(self, *, deadline: float) -> bool:
+            del deadline
+            return False
+
+    source = _runtime(MockState())
+    await _seed_untenanted(source, count=1)
+
+    async with source.scope():
+        ctx = source.get_context()
+        ctx.drainables.register(_Wedged())
+        report = await quiesce(
+            source,
+            outboxes=(),
+            timeout=timedelta(milliseconds=100),
+            poll=timedelta(milliseconds=10),
+        )
+
+    assert not report.attested
+    assert any(plane.name == "loops" and plane.state == "residual" for plane in report.planes)
+
+    with pytest.raises(CoreException, match="loops"):
+        async with source.scope():
+            await export_archive(
+                source,
+                tmp_path / "refused",
+                scope=FullScope(quiesce=report, tenants=UNTENANTED),
+            )
+
+    archive = tmp_path / "fuzzy"
+    async with source.scope():
+        await export_archive(
+            source,
+            archive,
+            scope=FullScope(quiesce=report, tenants=UNTENANTED),
+            allow_fuzzy=True,
+        )
+
+    manifest = _manifest(archive)
+    assert manifest.consistency == "fuzzy"
+    assert manifest.quiesce_attestation is not None
+    assert manifest.quiesce_attestation["attested"] is False
+    assert any(
+        plane["name"] == "loops" and plane["state"] == "residual"
+        for plane in manifest.quiesce_attestation["planes"]
+    )
+
+    target = _runtime(MockState())
+    result = await _import(target, archive)
+
+    assert result.total_imported == 1
+
+
+@pytest.mark.asyncio
 async def test_full_scope_round_trips_every_row(tmp_path: Path) -> None:
     """The whole-system walk carries every document, unbound by any tenant, and import restores
     them — the same fidelity as a per-tenant round-trip, over the full set."""

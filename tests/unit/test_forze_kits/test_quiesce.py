@@ -941,3 +941,76 @@ async def test_a_cancelled_flush_propagates_instead_of_being_swallowed() -> None
                 timeout=timedelta(milliseconds=150),
                 poll=timedelta(milliseconds=10),
             )
+
+
+@pytest.mark.asyncio
+async def test_a_loop_that_did_not_stop_cleanly_blocks_attestation() -> None:
+    # Quiesce cannot attest a standstill while a stopped-in-name-only loop is still
+    # running: the residual "loops" plane names it and blocks attestation.
+    class _Loop:
+        def __init__(self, name: str, *, clean: bool) -> None:
+            self._name = name
+            self._clean = clean
+
+        @property
+        def loop_name(self) -> str:
+            return self._name
+
+        async def stop(self, *, deadline: float) -> bool:
+            del deadline
+            return self._clean
+
+    runtime = _runtime()
+
+    async with runtime.scope():
+        ctx = runtime.get_context()
+        ctx.drainables.register(_Loop("clean", clean=True))
+        ctx.drainables.register(_Loop("wedged", clean=False))
+
+        report = await quiesce(
+            runtime,
+            outboxes=[OUTBOX],
+            timeout=timedelta(milliseconds=150),
+            poll=timedelta(milliseconds=10),
+        )
+
+    loops = next(plane for plane in report.planes if plane.name == "loops")
+
+    assert loops.state == "residual"
+    assert loops.detail == "did not stop cleanly: wedged"
+    assert not report.attested
+
+    with pytest.raises(CoreException, match="loops"):
+        report.raise_if_unattested()
+
+
+@pytest.mark.asyncio
+async def test_a_cleanly_stopped_loop_settles_the_loops_plane() -> None:
+    # All loops stopped cleanly: the loops plane is settled and existing attestation
+    # semantics stay unchanged.
+    class _Loop:
+        @property
+        def loop_name(self) -> str:
+            return "clean"
+
+        async def stop(self, *, deadline: float) -> bool:
+            del deadline
+            return True
+
+    runtime = _runtime()
+
+    async with runtime.scope():
+        ctx = runtime.get_context()
+        ctx.drainables.register(_Loop())
+
+        report = await quiesce(
+            runtime,
+            outboxes=[OUTBOX],
+            timeout=timedelta(milliseconds=150),
+            poll=timedelta(milliseconds=10),
+        )
+
+    loops = next(plane for plane in report.planes if plane.name == "loops")
+
+    assert loops.state == "settled"
+    assert report.attested
