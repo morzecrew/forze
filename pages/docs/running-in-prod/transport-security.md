@@ -26,14 +26,11 @@ leg is read from, the settings it treats as verification off, and how to make it
 | `forze_s3` | clients, tenant clients, a storage's own client, each client a `DeferredS3Client` builds for a credential set | `forze_s3:S3Client`, `forze_s3:DeferredS3Client` |
 | `forze_gcs` | clients, tenant clients | `forze_gcs:GCSClient` |
 | `forze_socketio` | the Redis backplane, each time it connects | `forze_socketio:FanoutRedisManager` |
-| `forze_bigquery` | clients, tenant clients | `forze_bigquery:BigQueryClient` |
 | `forze_clickhouse` | clients, tenant clients | `forze_clickhouse:ClickHouseClient` |
 | `forze_duckdb` | the extension repository, typed object stores and `http(s)` sources; a tenant's catalog, identity provider, vended store and DuckLake metadata database | `forze_duckdb:DuckDbClient` |
-| `forze_firestore` | clients, tenant clients | `forze_firestore:FirestoreClient` |
 | `forze_meilisearch` | clients, tenant clients | `forze_meilisearch:MeilisearchClient` |
 | `forze_neo4j` | clients, tenant clients | `forze_neo4j:Neo4jClient` |
 | `forze_temporal` | clients, tenant clients | `forze_temporal:TemporalClient` |
-| `forze_inngest` | the Event API and REST API each client and tenant client sends to | `forze_inngest:InngestClient` |
 | `forze_sandbox` | the container daemon, for each run | `forze_sandbox:ContainerEngine` |
 | `forze` | the OTLP exporters `bootstrap_telemetry` installed | `forze:OTLPSpanExporter`, `forze:OTLPMetricExporter` |
 | `forze_fastapi` | each inbound request that did not arrive over TLS, through `InboundTransportGuard` ([FastAPI](../integrations/fastapi.md#refuse-requests-that-did-not-arrive-over-tls)) | `forze_fastapi:InboundTransportGuard` |
@@ -251,19 +248,6 @@ runs in. Either one refusing halts the run.
 - **Policy fills:** as for Redis, into the backplane's Redis options, only where neither the URL
   nor `redis_options` sets them.
 
-## BigQuery
-
-- **Read from:** the API root, `https://www.googleapis.com/bigquery/v2` unless
-  `BIGQUERY_EMULATOR_HOST` replaces it. An address without a scheme is `http`.
-- **Verification off:** never. An emulator (a loopback host, or any host under
-  `allow_insecure_emulator=True`) is reached without credentials, and over `https` it is still
-  verified. Over `http` on loopback it is a local leg.
-- **Passes with:** the default root, or an `https` emulator host whose certificate verifies.
-- **Trust roots:** the system's store.
-- **Policy fills:** `ca_file` or a TLS 1.3 floor builds the verifying context of the HTTP session
-  the client runs on, so token requests take it too. The session reads no proxy from the
-  environment, and closes with the client.
-
 ## ClickHouse
 
 - **Read from:** `ClickHouseConfig.secure` and `port`, or a tenant's. `secure=True` is HTTPS, and
@@ -315,15 +299,6 @@ runs in. Either one refusing halts the run.
   `s3://` or `gs://` path reaches through a raw secret. A `DeltaSource` over `http(s)` is read by
   the `delta` extension's own client, so its leg is undetermined.
 
-## Firestore
-
-- **Read from:** `FIRESTORE_EMULATOR_HOST`; unset, the SDK reaches `firestore.googleapis.com:443`.
-- **Verification off:** an emulator host, which the SDK reaches on an insecure gRPC channel:
-  plaintext, a local leg on loopback and a `plaintext transport` finding otherwise.
-- **Passes with:** no emulator host: gRPC's TLS, chain and hostname verified against gRPC's roots.
-- **TLS floor:** TLS 1.2. The SDK takes no policy `ca_file` or TLS 1.3 floor, so a TLS 1.3 policy
-  floor is a `TLS floor below policy` finding.
-
 ## Meilisearch
 
 - **Read from:** the URL. `http://` is plaintext and `https://` is TLS.
@@ -359,21 +334,6 @@ runs in. Either one refusing halts the run.
 - **TLS floor:** TLS 1.2. The SDK's Rust core takes no context and no option from the policy, so
   `ca_file` is not used and a TLS 1.3 policy floor is a `TLS floor below policy` finding.
 - **Proxied:** never; the core reads no proxy from the environment.
-
-## Inngest
-
-- **Read from:** the Event API and REST API origins the SDK resolved: its arguments, then
-  `INNGEST_EVENT_API_BASE_URL`, `INNGEST_API_BASE_URL`, `INNGEST_BASE_URL` or `INNGEST_DEV`, then
-  the Dev Server (`http://127.0.0.1:8288`, a local leg) or Inngest Cloud.
-- **When:** `inngest_lifecycle_step` judges both legs at startup. A client that was never
-  initialized judges them, under the default guard, before its first send. A
-  `RoutedInngestClient` judges a tenant's two legs before it builds the tenant's client, under
-  the guard the step hands it.
-- **Passes with:** `https` origins, which verify the chain and the hostname.
-- **Trust roots:** httpx's bundle (certifi's, or `SSL_CERT_FILE`).
-- **TLS floor:** TLS 1.2. The SDK builds its own HTTP clients, so no policy context reaches them,
-  `ca_file` is not used, and a TLS 1.3 policy floor is a `TLS floor below policy` finding.
-- **Proxied:** an environment proxy carries the SDK's requests.
 
 ## Sandbox containers
 
@@ -440,12 +400,12 @@ refuses one that does not negotiate them.
 | Leg | Status |
 |-----|--------|
 | `forze_http`, `forze_inference`, `forze_identity` (OIDC discovery, JWKS and the rest) | Probed. Each new connection an `HttpClient` opens also reports the group it negotiated, so a classical group seen there fails the target even when the probe was accepted. A connection on an injected transport reports, and is never probed. |
-| RabbitMQ, Kafka, Google Cloud Storage, BigQuery | Probed: aiormq, aiokafka and aiohttp take a context forze builds. Not probed where the client's handshake differs from the probe's: a RabbitMQ URL that turns off verification with `no_verify_ssl`, a CA file the URL or `ssl_cafile` names beside the policy's `ca_file`, a client certificate a RabbitMQ URL names beside it, a GCS emulator, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with. Those are `unknown` (`unobservable`). |
+| RabbitMQ, Kafka, Google Cloud Storage | Probed: aiormq, aiokafka and aiohttp take a context forze builds. Not probed where the client's handshake differs from the probe's: a RabbitMQ URL that turns off verification with `no_verify_ssl`, a CA file the URL or `ssl_cafile` names beside the policy's `ca_file`, a client certificate a RabbitMQ URL names beside it, a GCS emulator, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with. Those are `unknown` (`unobservable`). |
 | Meilisearch, Neo4j | Probed: httpx2 and the Neo4j driver take a context forze builds. Not probed for a `+ssc` URI, or an open client judged again under a policy whose `ca_file` differs from the one it was opened with: those are `unknown` (`unobservable`). |
 | Postgres, MongoDB, Redis, the Socket.IO backplane | `unknown` (`unobservable`): libpq, pymongo and redis-py run their handshakes on contexts forze does not build. |
-| ClickHouse, DuckDB, Inngest, sandbox containers, OTLP exporters | `unknown` (`unobservable`): clickhouse-connect, DuckDB's HTTP clients and its `postgres` extension, the Inngest SDK, the daemon client and requests take no context from forze. |
+| ClickHouse, DuckDB, sandbox containers, OTLP exporters | `unknown` (`unobservable`): clickhouse-connect, DuckDB's HTTP clients and its `postgres` extension, the daemon client and requests take no context from forze. |
 | AWS KMS, S3, SQS, SageMaker, Vault | `unknown` (`unobservable`): aiobotocore and hvac take no context from forze. |
-| Google Cloud and Yandex Cloud KMS, Firestore | `unknown` (`unobservable`): gRPC runs its own TLS stack. |
+| Google Cloud and Yandex Cloud KMS | `unknown` (`unobservable`): gRPC runs its own TLS stack. |
 | Temporal | `unknown` (`unobservable`): the SDK's Rust core runs its own TLS stack. |
 | A proxied leg | `unknown` (`unobservable`), with `parameters["route"]` set to `proxied`: a probe cannot follow the proxy. |
 | A declared local leg | `unknown` (`unobservable`), with `parameters["route"]` set to `local_gateway`. |
@@ -555,7 +515,7 @@ its record then stays `unknown`, and its key exchange is whatever its driver neg
   metadata and container credential endpoints, which are link-local `http` by design.
   google-auth fetches tokens from Google's token endpoints, and the Yandex Cloud SDK exchanges
   credentials with its IAM endpoint. forze holds none of their settings. gcloud-aio, under
-  BigQuery and Google Cloud Storage, fetches tokens on the client's judged session, and from
+  Google Cloud Storage, fetches tokens on the client's judged session, and from
   the instance metadata server over `http` when no key file is given.
 - **The wire.** Each leg is judged from its configuration before it connects. Only the key
   exchange is observed on a connection, as

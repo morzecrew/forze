@@ -296,7 +296,7 @@ class TestValidateRuntimeSortFields:
         )
 
     def test_none_is_noop(self) -> None:
-        validate_runtime_sort_fields(None, model=_Doc, backend="firestore")
+        validate_runtime_sort_fields(None, model=_Doc, backend="mongo")
 
     def test_unknown_field_raises(self) -> None:
         # A caller-supplied runtime sort on an unknown field is a precondition (HTTP 400),

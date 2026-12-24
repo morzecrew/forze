@@ -24,7 +24,7 @@
 
 For configurable keys without a convenience wrapper, use `ctx.deps.resolve_configurable(ctx, DepKey, spec, route=spec.name)`.
 
-**Counters never join your transaction.** `ctx.counter(spec)` allocations commit independently on every backend (Redis, Postgres, Mongo, Firestore) — a rolled-back transaction does not give the number back. That is the point: a sequence that could be rolled back would reissue an id it already handed out. Treat an allocated number as spent, and let gaps happen. Counters resolve through the bound tenant and fold the spec route into the stored key, so two specs sharing one relation keep separate sequences. Postgres additionally needs an app-migrated counter table.
+**Counters never join your transaction.** `ctx.counter(spec)` allocations commit independently on every backend (Redis, Postgres, Mongo) — a rolled-back transaction does not give the number back. That is the point: a sequence that could be rolled back would reissue an id it already handed out. Treat an allocated number as spent, and let gaps happen. Counters resolve through the bound tenant and fold the spec route into the stored key, so two specs sharing one relation keep separate sequences. Postgres additionally needs an app-migrated counter table.
 
 See [Execution reference](https://morzecrew.github.io/forze/latest/writing-operation/wiring/).
 
@@ -81,7 +81,7 @@ async with ctx.tx_ctx.scope(TxRoute.DEFAULT) as tx:
 - **Nested scope:** only its savepoint rolls back, with the work it deferred, and the outer
   scope carries on. That needs savepoints, which the manager reports as
   `TxCapabilities.savepoints`: Postgres and the mock's `transactions="strict"` have them.
-  Mongo, Firestore, Neo4j and the mock's default `journal` do not, and `rollback_only()`
+  Mongo, Neo4j and the mock's default `journal` do not, and `rollback_only()`
   raises `precondition` (`tx_nested_rollback_unsupported`) at the call.
 - **A route on another client** opens a transaction of its own that commits when its scope
   exits, which the root cannot undo. Under a root already marked it rolls back too, but once

@@ -79,8 +79,8 @@ A generated update asks for the same with `strict_revision=True` on `AggregateKi
 `build_document_registry`.
 
 An update that changes nothing writes nothing. Postgres checks its revision under
-a row lock, and Firestore in its transaction's read; both keep the row until
-commit. Mongo checks the revision it read and keeps nothing, since it locks a
+a row lock, keeping the row until commit. Mongo checks the revision it read and
+keeps nothing, since it locks a
 document only by writing it. Inside a Mongo transaction that read is the
 transaction's snapshot, so a writer can still commit before yours. Touch at the
 revision when the check must last until commit there.
@@ -89,7 +89,7 @@ revision when the check must last until commit there.
 `touch_many(pks, revs=...)` takes one revision per id. Every row is checked
 before any is written. A row a concurrent writer moves after that check is
 refused at its own write, and only a transaction undoes the rows written before
-it. Postgres opens one of its own; Mongo, Firestore and the in-memory store do
+it. Postgres opens one of its own; Mongo and the in-memory store do
 not. Run a strict bulk write in a transaction when it must be all or nothing.
 The in-memory store keeps no history, so it is always this strict.
 

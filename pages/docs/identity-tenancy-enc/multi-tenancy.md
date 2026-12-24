@@ -145,7 +145,7 @@ Each integration derives the tier its wiring reaches, and the **backend sets the
 ceiling** — an in-process store can't route a per-tenant connection. Three shapes
 cover it:
 
-- A **column store** (Postgres / Mongo / Firestore documents, most analytics) spans
+- A **column store** (Postgres / Mongo documents, most analytics) spans
   the whole ladder: `tagged` (column) → `namespace` (schema/collection resolver) →
   `dedicated` (routed client).
 - A **key/path store** (Redis, S3/GCS, queues) spans the same ladder: `tagged` (a

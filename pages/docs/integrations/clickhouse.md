@@ -5,8 +5,8 @@ summary: Named, parameterized warehouse queries on ClickHouse
 ---
 
 `forze[clickhouse]` implements the analytics contracts on ClickHouse — named,
-parameterized SQL against pre-provisioned tables, plus optional append. Like
-[BigQuery](bigquery.md), this is warehouse reads, not document storage.
+parameterized SQL against pre-provisioned tables, plus optional append. This is
+warehouse reads, not document storage.
 
 ## Install
 

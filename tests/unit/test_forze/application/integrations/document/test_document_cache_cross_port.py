@@ -253,40 +253,6 @@ async def test_mongo_query_port_fill_is_superseded_by_command_port_delete(
     await _exercise_cross_port(monkeypatch, ctx, _spec(), backend, build)
 
 
-@pytest.mark.asyncio
-async def test_firestore_query_port_fill_is_superseded_by_command_port_delete(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pytest.importorskip("forze_firestore")
-
-    from forze_firestore.execution.deps import (
-        ConfigurableFirestoreDocument,
-        ConfigurableFirestoreReadOnlyDocument,
-    )
-    from forze_firestore.execution.deps.configs import (
-        FirestoreDocumentConfig,
-        FirestoreReadOnlyDocumentConfig,
-    )
-    from forze_firestore.execution.deps.keys import FirestoreClientDepKey
-
-    backend = _DictCache()
-    ctx = _ctx(backend, {FirestoreClientDepKey: object()})
-
-    def build(c: ExecutionContext, spec: DocumentSpec) -> tuple[Any, Any]:
-        query = ConfigurableFirestoreReadOnlyDocument(
-            config=FirestoreReadOnlyDocumentConfig(read=("(default)", "coll")),
-        )(c, spec)
-        command = ConfigurableFirestoreDocument(
-            config=FirestoreDocumentConfig(
-                read=("(default)", "r"),
-                write=("(default)", "w"),
-            ),
-        )(c, spec)
-        return query.document_cache, command.document_cache
-
-    await _exercise_cross_port(monkeypatch, ctx, _spec(), backend, build)
-
-
 # ----------------------- #
 # #1221 bot round 2 — tenant-scoped queued-fill keys
 

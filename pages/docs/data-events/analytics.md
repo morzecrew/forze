@@ -27,7 +27,7 @@ port — `run` / `run_page` / `run_cursor`, plus `project_run` / `select_run`:
 ```
 
 The physical mapping — the SQL, the warehouse table, the lake source — lives in the wiring,
-below the line. Swap DuckDB-over-Parquet for ClickHouse or BigQuery and the handler doesn't
+below the line. Swap DuckDB-over-Parquet for ClickHouse or Postgres and the handler doesn't
 change.
 
 ## Ingest

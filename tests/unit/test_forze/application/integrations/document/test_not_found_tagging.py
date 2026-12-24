@@ -15,7 +15,6 @@ import pytest
 
 from forze.application.integrations.document import DocumentAdapter, DocumentNotFoundTagging
 from forze.base.exceptions import CoreException, ExceptionKind, exc
-from forze_firestore.adapters.document import FirestoreDocumentAdapter
 from forze_mock.adapters.document import MockDocumentAdapter
 from forze_mongo.adapters.document import MongoDocumentAdapter
 from forze_postgres.adapters.document import PostgresDocumentAdapter
@@ -29,7 +28,6 @@ from forze_postgres.adapters.document import PostgresDocumentAdapter
         DocumentAdapter,
         PostgresDocumentAdapter,
         MongoDocumentAdapter,
-        FirestoreDocumentAdapter,
         MockDocumentAdapter,
     ],
     ids=lambda adapter: adapter.__name__,

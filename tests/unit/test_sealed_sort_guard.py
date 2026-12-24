@@ -53,7 +53,6 @@ _GUARDED_PREFIXES: tuple[str, ...] = (
     "forze/application/integrations/document/",
     "forze_postgres/",
     "forze_mongo/",
-    "forze_firestore/",
     "forze_mock/",
 )
 

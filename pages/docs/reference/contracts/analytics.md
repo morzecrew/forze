@@ -45,7 +45,7 @@ either direction, so the author declares it:
 | Value | Meaning |
 |-------|---------|
 | `PROJECTED` | recomputed from a plane that is itself exported (documents, say). A portable export does not carry it; the application recomputes it on the target. |
-| `SYSTEM_OF_RECORD` | the warehouse holds the only copy — the usual shape when events are ingested straight into ClickHouse or BigQuery. A portable export **refuses**: the query port exposes only your named queries, so there is no full-scan read to carry it with and nothing to rebuild it from. Use your warehouse's own tooling. |
+| `SYSTEM_OF_RECORD` | the warehouse holds the only copy — the usual shape when events are ingested straight into ClickHouse or Postgres. A portable export **refuses**: the query port exposes only your named queries, so there is no full-scan read to carry it with and nothing to rebuild it from. Use your warehouse's own tooling. |
 | `UNDECLARED` *(default)* | nobody has said. **Legal at runtime** — it changes nothing about how the port behaves — but a portable export refuses rather than guess. |
 
 It costs nothing until you try to run a portable export of the application:
@@ -83,7 +83,6 @@ enforces it:
 |---------|-------------|-----------------|
 | Postgres | `SET LOCAL statement_timeout`, enforced by the server: it stops a long statement, not a stalled connection, which the pool and TCP keepalives cover. It only tightens: a lower `statement_timeout` already in force (the pool's, or an invocation deadline's) still wins. Out of a transaction it goes in one round trip with the query; inside one, in a savepoint that puts the caller's value back | whole milliseconds, 1 ms to about 24.8 days |
 | ClickHouse | the `max_execution_time` setting, so the server stops the query. It replaces the client's own `timeout` for the query, but may not exceed it: the client's transport waits `ClickHouseConfig.timeout` plus 5 s, and a longer route is refused at wiring | whole seconds, up to `ClickHouseConfig.timeout` |
-| BigQuery | how long the client waits for the job: one deadline over the query call, the polling and the results. BigQuery does not stop the job when the wait ends, so cap its cost with `maximum_bytes_billed` | whole seconds |
 | DuckDB | interrupting the query's cursor in process. A wait for a free executor slot counts against it | any positive value |
 
 ## Ingest port  (`ctx.analytics.ingest(spec)`)
@@ -101,5 +100,4 @@ reach for the [procedures](procedure.md) port rather than per-row writes.
 |---------|-------|-------------|
 | Postgres | tables / views | [Postgres](../../integrations/postgres.md) |
 | ClickHouse | columnar warehouse | [ClickHouse](../../integrations/clickhouse.md) |
-| BigQuery | serverless warehouse | [BigQuery](../../integrations/bigquery.md) |
 | DuckDB | in-process / data-lake (query-only; tenancy ceiling `tagged`) | [DuckDB](../../integrations/duckdb.md) |

@@ -70,8 +70,8 @@ Uncovered planes are declared rather than omitted, which is the part worth readi
 | Gap | Engines with no differential | Why it matters |
 | --- | --- | --- |
 | `queue` | RabbitMQ, SQS | two brokers, no comparison of publish/consume/nack/redelivery |
-| `analytics` | BigQuery, ClickHouse, DuckDB, Postgres | four engines answer the same ports |
-| `durable_function` | Postgres, Inngest | replay determinism and step idempotency uncompared |
+| `analytics` | ClickHouse, DuckDB, Postgres | three engines answer the same ports |
+| `durable_function` | Postgres, Mongo | replay determinism and step idempotency uncompared |
 | `kms` | Vault (plus the AWS/GCP/Yandex/local backends) | wrap/unwrap/rotate under one AAD |
 
 Read that table as the honest complement to the green matrices above: those planes are tested,

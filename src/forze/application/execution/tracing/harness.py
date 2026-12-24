@@ -15,8 +15,7 @@ Other dry-run strategies:
   scripted ports backed by ``forze_mock.adapters.MockState``.
 
 The validator contract integrations implement is
-:class:`~forze.application.execution.tracing.assertions.RuntimeTraceValidator` (for example
-``forze_firestore.execution.trace_validation``).
+:class:`~forze.application.execution.tracing.assertions.RuntimeTraceValidator`.
 """
 
 import os

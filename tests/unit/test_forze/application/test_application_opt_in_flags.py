@@ -134,10 +134,8 @@ def test_flag_takes_only_a_bool(
 
 _TENANT_AWARE_CONFIG_MODULES = (
     "forze.application.contracts.outbox.integration_config",
-    "forze_bigquery.execution.deps.configs",
     "forze_clickhouse.execution.deps.configs",
     "forze_duckdb.execution.deps.configs",
-    "forze_firestore.execution.deps.configs",
     "forze_gcs.execution.deps.configs",
     "forze_http.execution.deps.configs",
     "forze_inference.http.execution.deps.configs",

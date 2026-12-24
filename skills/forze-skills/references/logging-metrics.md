@@ -37,7 +37,7 @@ logger = get_logger("app.projects").bind(component="projects")
 logger.info("project_created", project_id=str(project_id))
 ```
 
-`ExecutionContext.inv_ctx.bind(...)` binds `execution_id`, `correlation_id`, optional `causation_id`, `invocation_surface`, `principal_id`, and `tenant_id` into logging context. `invocation_surface` names the boundary that minted the metadata (`http`, `websocket`, `socketio`, `mcp`, `cli`, `inbox`, `temporal`, `inngest`, `durable`, or `unknown` when none did); operation spans carry it as `forze.invocation_surface`. A boundary of your own passes a literal token: `mint_invocation_metadata(surface="grpc")` from `forze.application.execution.ingress`, matching `^[a-z][a-z0-9_]{0,31}$`.
+`ExecutionContext.inv_ctx.bind(...)` binds `execution_id`, `correlation_id`, optional `causation_id`, `invocation_surface`, `principal_id`, and `tenant_id` into logging context. `invocation_surface` names the boundary that minted the metadata (`http`, `websocket`, `socketio`, `mcp`, `cli`, `inbox`, `temporal`, `durable`, or `unknown` when none did); operation spans carry it as `forze.invocation_surface`. A boundary of your own passes a literal token: `mint_invocation_metadata(surface="grpc")` from `forze.application.execution.ingress`, matching `^[a-z][a-z0-9_]{0,31}$`.
 
 ## Instrument at assembly
 

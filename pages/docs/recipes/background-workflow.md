@@ -14,7 +14,7 @@ the choice is about how much you need to *observe and orchestrate* the work.
 |---|----------------|----------------------|
 | Shape | one fire-and-forget unit | multi-step, long-running |
 | Status / result | none (it just runs) | `describe` / `query` / `result` |
-| Retries / timers / signals | basic redelivery | built in (Temporal / Inngest) |
+| Retries / timers / signals | basic redelivery | built in (Temporal) |
 | Use when | "do this once, soon" | "run this process and let me track it" |
 
 Reach for a **queue** when the work is a single task you don't need to follow.
@@ -60,8 +60,8 @@ if run.status is DurableWorkflowRunStatus.COMPLETED:
 ## Notes
 
 - A durable workflow needs a real backend — [Temporal](../integrations/temporal.md)
-  or [Inngest](../integrations/inngest.md) — for its durability, retries, and
-  timers. The queue path runs on any [queue backend](../integrations/rabbitmq.md).
+  — for its durability, retries, and timers. The queue path runs on any
+  [queue backend](../integrations/rabbitmq.md).
 - On Temporal the workflow only runs once a **worker** polls its task queue — see
   [Run a Temporal worker](temporal-worker.md) for that process.
 - A stable `workflow_id` makes `start` idempotent (`raise_on_already_started`

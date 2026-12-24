@@ -36,18 +36,15 @@
         var items = [
             ["PostgreSQL", "postgresql", "postgres"],
             ["MongoDB", "mongodb", "mongo"],
-            ["Firestore", "firestore", "firestore"],
             ["Neo4j", "neo4j", "neo4j"],
             ["Redis", "redis", "redis"],
             ["Amazon S3", "aws", "s3"],
             ["Cloud Storage", "google-cloud", "gcs"],
             ["Meilisearch", "meilisearch", "meilisearch"],
-            ["BigQuery", "google-bigquery", "bigquery"],
             ["ClickHouse", "clickhouse", "clickhouse"],
             ["RabbitMQ", "rabbitmq", "rabbitmq"],
             ["Amazon SQS", "aws", "sqs"],
             ["Temporal", "temporal", "temporal"],
-            ["Inngest", "inngest", "inngest"],
             ["FastAPI", "fastapi", "fastapi"],
             ["Socket.IO", "socketdotio", "socketio"],
             ["MCP", "model-context-protocol", "mcp"],
@@ -317,7 +314,6 @@
         var adapters = [
             "PostgresDepsModule",
             "MongoDepsModule",
-            "FirestoreDepsModule",
             "RedisDepsModule",
         ];
         var idx = 0;

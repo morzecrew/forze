@@ -610,9 +610,8 @@ A decoder of your own resolves its source's gate with `plaintext_gate(ctx.deps, 
 and calls its `admit()` on a value it recognizes as not ciphertext. With no declaration
 registered, every source tolerates.
 
-Temporal payloads and Inngest events always tolerate a value that is not ciphertext; the
-declaration does not govern them. An Inngest function cannot tell whether its event's spec
-seals, so judging it would refuse events that were never sealed. Sealed series and sealed
+Temporal payloads always tolerate a value that is not ciphertext; the
+declaration does not govern them. Sealed series and sealed
 SQLite are strict already, so no allowance names them.
 
 The declaration combines with a field policy's own `reject_plaintext`, and the stricter wins:

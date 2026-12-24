@@ -25,7 +25,7 @@ The manifest lives in ``pyproject.toml``:
     [tool.conformance_manifest.planes.counter]
     scenario = "tests.support.counter_conformance:COUNTER_BATTERY"
     dep_keys = ["counter", "counter_admin"]
-    engines  = ["mock", "postgres", "redis", "mongo", "firestore"]
+    engines  = ["mock", "postgres", "redis", "mongo", "sqlite"]
 
     [tool.conformance_manifest.gaps.queue]
     dep_keys = ["queue_command", "queue_query"]

@@ -7,8 +7,8 @@ summary: Crash-resumable workflows, schedules, and event-driven functions on an 
 Durable execution runs **crash-resumable** work: a long-running workflow that survives
 process restarts, a schedule that fires it on a cron, or an event-driven function. These
 contracts are **resolved by dep key** — there is no short `ctx.*` accessor — and an engine
-integration ([Temporal](../../integrations/temporal.md) /
-[Inngest](../../integrations/inngest.md)) or the self-hosted tier (Postgres or MongoDB) provides the
+integration ([Temporal](../../integrations/temporal.md))
+or the self-hosted tier (Postgres or MongoDB) provides the
 adapter. The concept is
 [Durable execution](../../data-events/durable-execution.md); worked flows are the
 [background workflow](../../recipes/background-workflow.md) and
@@ -139,7 +139,6 @@ forward).
 | Surface | Engine | Integration |
 |---------|--------|-------------|
 | Workflows + schedules | Temporal | [Temporal](../../integrations/temporal.md) |
-| Event-driven functions | Inngest | [Inngest](../../integrations/inngest.md) |
 | Functions + steps + cron (self-hosted: run/step/schedule stores + `forze_kits` runner) | Postgres, MongoDB | [Postgres](../../integrations/postgres.md), [MongoDB](../../integrations/mongo.md) — see [Durable execution → Self-hosted](../../data-events/durable-execution.md#self-hosted-on-your-own-database) |
 | Run wakes (`DurableRunWakeSource`) | Postgres `LISTEN`, MongoDB change streams | `PostgresDurableRunWakes`, `RoutedPostgresDurableRunWakes` (one listener per routed database), `MongoDurableRunWakes` — see [Durable execution → Starting runs when they are recorded](../../data-events/durable-execution.md#starting-runs-when-they-are-recorded) |
 

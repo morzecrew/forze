@@ -126,13 +126,11 @@ nav = [
         { "Data" = [
             "integrations/postgres.md",
             "integrations/mongo.md",
-            "integrations/firestore.md",
             "integrations/neo4j.md",
             "integrations/redis.md",
             "integrations/s3.md",
             "integrations/gcs.md",
             "integrations/meilisearch.md",
-            "integrations/bigquery.md",
             "integrations/clickhouse.md",
             "integrations/duckdb.md",
             "integrations/sqlite.md",
@@ -145,7 +143,6 @@ nav = [
         ] },
         { "Workflows" = [
             "integrations/temporal.md",
-            "integrations/inngest.md",
         ] },
         { "Inbound" = [
             "integrations/fastapi.md",

@@ -116,7 +116,6 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
             ),
             EngineBehaviour(engine="redis", behaviour="64-bit signed integer counters"),
             EngineBehaviour(engine="mongo", behaviour="NumberLong; $inc refuses to overflow it"),
-            EngineBehaviour(engine="firestore", behaviour="int64 field; the client refuses more"),
         ),
         resolution=DivergenceResolution.UNIFIED,
         reason=(
@@ -141,13 +140,6 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
                 behaviour="raises precondition (core.precondition), value unchanged",
             ),
             EngineBehaviour(
-                engine="firestore",
-                behaviour=(
-                    "raises precondition (counter_value_out_of_range) — its arithmetic runs "
-                    "in Python, so the adapter knows the result before writing it"
-                ),
-            ),
-            EngineBehaviour(
                 engine="redis",
                 behaviour=(
                     "raises infrastructure (core.infrastructure) carrying the server's "
@@ -170,8 +162,8 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
             "about is the KIND, and that disagreement has teeth: the egress policy treats "
             "infrastructure as retryable, so on Redis and Mongo a permanently impossible "
             "allocation is reported as something worth retrying forever. Unifying it would "
-            "mean recognising each store's overflow from its error text, since for three of "
-            "the four engines the arithmetic happens inside the store and the adapter cannot "
+            "mean recognising each store's overflow from its error text, since for all three "
+            "engines the arithmetic happens inside the store and the adapter cannot "
             "know the result before asking. That trade — fragile text matching for a uniform "
             "kind — was rejected deliberately, so the divergence is declared here instead of "
             "being quietly smoothed over."
@@ -226,10 +218,6 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
                 ),
             ),
             EngineBehaviour(
-                engine="firestore",
-                behaviour="reset(True) stored a boolean and returned True; a bool step moved it by one",
-            ),
-            EngineBehaviour(
                 engine="postgres", behaviour="reset(True) and incr(by=True) raised internal"
             ),
             EngineBehaviour(
@@ -268,7 +256,6 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
                     "incr_batch(size=2**63) stored it, then raised OverflowError"
                 ),
             ),
-            EngineBehaviour(engine="firestore", behaviour="checked only the sum, as the mock did"),
             EngineBehaviour(
                 engine="sqlite",
                 behaviour="refused the step with counter_value_out_of_range, value unchanged",
@@ -296,34 +283,6 @@ COUNTER_DIVERGENCES: tuple[PlaneDivergence, ...] = (
         probe=(
             "tests/unit/test_forze_mock/test_mock_counter_conformance.py::"
             "test_counter_battery[check_a_step_outside_the_range_is_refused_even_when_the_sum_is_inside]"
-        ),
-    ),
-    PlaneDivergence(
-        plane="counter",
-        name="tenant-and-route-live-in-the-key",
-        observed=(
-            EngineBehaviour(
-                engine="firestore",
-                behaviour="the only engine with a test proving two tenants keep separate sequences",
-            ),
-            EngineBehaviour(
-                engine="mock",
-                behaviour="partitions per tenant in its own store, so it cannot demonstrate the rule",
-            ),
-        ),
-        resolution=DivergenceResolution.UNIFIED,
-        reason=(
-            "Tenant and route belong in the counter's key, and until now exactly one backend "
-            "asserted it while the oracle got the answer right for a reason that does not "
-            "generalise — it hard-partitions its store per tenant, so a shared-store leak is "
-            "unrepresentable there. The shared battery now drives two tenants across two "
-            "suffixes with a different number of allocations each, so a key that drops the "
-            "tenant, drops the suffix, or drops both lands on three distinguishable wrong "
-            "answers instead of one vague inequality."
-        ),
-        probe=(
-            "tests/unit/test_forze_mock/test_mock_counter_conformance.py::"
-            "test_counter_battery[check_tenants_and_suffixes_are_four_disjoint_sequences]"
         ),
     ),
 )

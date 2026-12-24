@@ -63,7 +63,7 @@ For bounded-memory **exports**, the query ports stream keyset chunks: documents 
 
 ## Adapter boundaries
 
-- Postgres, Mongo, and Firestore implement the document gateways (and history where configured). Firestore wires them via `FirestoreDepsModule(ro_documents=..., rw_documents=...)` with `FirestoreReadOnlyDocumentConfig` / `FirestoreDocumentConfig`.
+- Postgres and Mongo implement the document gateways (and history where configured). Both wire them via `PostgresDepsModule` / `MongoDepsModule(ro_documents=..., rw_documents=...)` with the matching `ReadOnlyDocumentConfig` / `DocumentConfig`.
 - Postgres implements search (FTS/PGroonga/vector); Mongo when `MongoDepsModule.searches` is wired (`text`, `atlas`, `vector`); Meilisearch via `MeilisearchDepsModule(searches={...})` with `MeilisearchSearchConfig` (plus `MeilisearchFederatedSearchConfig`). All resolve through the same facade/port surface.
 - Mock implements document/search behaviour for unit tests.
 - Use adapters in deps modules and integration tests, never in handlers.

@@ -30,7 +30,6 @@ _BOUNDARIES: dict[str, str] = {
     "forze_cli/crypto_epoch.py": "CLI",
     "forze_kits/integrations/inbox/consumer.py": "INBOX",
     "forze_temporal/interceptors/codecs.py": "TEMPORAL",
-    "forze_inngest/execution/registration.py": "INNGEST",
     "forze_kits/integrations/durable/runner.py": "DURABLE",
 }
 """Path → the ``InvocationSurface`` member every minting call in it must pass."""
@@ -41,10 +40,6 @@ _EXEMPT: dict[str, tuple[str | None, str]] = {
         "surface",
         "mint_invocation_metadata's own body",
     ),
-    # Decodes the producer's ids from the event envelope for ``_bind_invocation`` to read as
-    # causation and correlation; the decoded value is never bound. The envelope is caller
-    # data, so this is exactly where a surface must never be set: it keeps the default.
-    "forze_inngest/adapters/context.py": (None, "envelope decode, never bound"),
 }
 """Path → (the one ``surface=`` expression its calls may pass, ``None`` for none; why it is
 not a boundary). Exempt per call, not per file: a new call there is held to the same form."""

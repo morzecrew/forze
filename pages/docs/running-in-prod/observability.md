@@ -71,7 +71,6 @@ records `unknown`.
 | `cli` | `forze ops call` |
 | `inbox` | `process_with_inbox`, once per delivery |
 | `temporal` | a workflow or activity behind `forze_temporal`'s interceptors |
-| `inngest` | a `forze_inngest` function call |
 | `durable` | one attempt of a self-hosted durable run |
 | `unknown` | no boundary bound metadata |
 

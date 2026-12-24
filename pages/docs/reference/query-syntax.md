@@ -200,7 +200,7 @@ sorts = {"created_at": "desc", "id": "asc"}
 
 A key may instead be an object to control null placement —
 `{"dir": "asc", "nulls": "first"}` (`"first"` / `"last"`). Omitted, nulls sort as
-the smallest value (`asc` → first, `desc` → last); some backends (Mongo, Firestore,
+the smallest value (`asc` → first, `desc` → last); some backends (Mongo,
 Meilisearch, and search cursors on Postgres) support only that default and reject an
 explicit override. For
 [cursor pagination](../data-events/reading-data.md) directions may be mixed — each
@@ -311,7 +311,7 @@ with bind_max_in_size(50_000):
 
 The raised limit holds for the current task, never for a concurrent request. It only
 raises: a spec's higher limit still applies. Generated routes never bind it. A backend's
-own cap still refuses inside the block (Firestore's, below). On Postgres an `$in` is
+own cap still refuses inside the block. On Postgres an `$in` is
 bound as one array parameter, so a long list never nears the server's parameter cap.
 
 The limit is what bounds a caller's filter, so keep the block to your own reads:
@@ -343,21 +343,15 @@ The analytics, dynamic-read and inference ports refuse a key their run options
 refusal is a `precondition` naming the key, so a misspelt `timeout` or `row_cap` cannot
 run a call without the bound it meant to set.
 
-A backend can cap a filter lower than any spec's limits. On Firestore an `$in` takes
-at most 30 values, and a filter at most 30 disjunctions once expanded: an `$in`
-counts one per value, AND multiplies its parts' counts and OR adds them, so two
-6-value `$in`s under AND make 36. Either is refused with `query_feature_unsupported`
-before the query is sent.
-
 ## Backend notes
 
 Semantics are shared; rendering is backend-specific. Text-pattern support varies:
 
-| Operator | Postgres | MongoDB | Firestore |
-|----------|----------|---------|-----------|
-| `$like` | `LIKE` | `$regex` | not supported |
-| `$ilike` | `ILIKE` | `$regex` + `i` | not supported |
-| `$regex` | `~` | `$regex` | not supported |
+| Operator | Postgres | MongoDB |
+|----------|----------|---------|
+| `$like` | `LIKE` | `$regex` |
+| `$ilike` | `ILIKE` | `$regex` + `i` |
+| `$regex` | `~` | `$regex` |
 
 Leading-`%` patterns may need a trigram index (Postgres `pg_trgm`) to stay fast on
 large tables. On MongoDB, `$null: true` matches both explicit null and missing

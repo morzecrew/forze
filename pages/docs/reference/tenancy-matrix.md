@@ -46,11 +46,9 @@ A store read under the bound tenant scopes itself — adapters call
 | Postgres | idempotency | `tagged` (key prefix) | schema, on a tenant-aware store | `RoutedPostgresClient` | `dedicated` |
 | Postgres | [dynamic read](../data-events/dynamic-read.md) | **refused** ‡ | schema (`query_schema`) | `RoutedPostgresClient` | `dedicated` |
 | Mongo | document, search, counter | `tagged` (column) | collection | `RoutedMongoClient` | `dedicated` |
-| Firestore | document, counter | `tagged` (column) | collection | `RoutedFirestoreClient` | `dedicated` |
 | SQLite | document, counter, series | **none**: every route is deployment-wide | — | — | **`none`** (in-process) |
 | DuckDB | analytics (query-only) | `tagged` (column) | — | — | **`tagged`** (in-process) |
 | ClickHouse | analytics | `tagged` (column) | database | `RoutedClickHouseClient` | `dedicated` |
-| BigQuery | analytics | `tagged` (column) | dataset | `RoutedBigQueryClient` | `dedicated` |
 | Meilisearch | search | `tagged` (tenant filter) | per-tenant index | `RoutedMeilisearchClient` | `dedicated` |
 | Neo4j | graph | `tagged` (tenant property) | per-tenant database | `RoutedNeo4jClient` † | `dedicated` † |
 | Redis | cache, counter, idempotency, lock | `tagged` (key prefix) | per-tenant namespace | `RoutedRedisClient` | `dedicated` |
@@ -105,7 +103,6 @@ sharded, per-tenant read.
 | Inbox | **tenant-global** by default; can be `tenant_aware` | Dedup is keyed by the event id, which the relay mints globally unique, so for relayed events per-tenant isolation is **optional**; a custom `message_id` extractor gives no such guarantee. A tenant-aware inbox also carries the tenant in its dedup key, so an id reused by two tenants never collides. Runs under whatever tenant the gateway binds — the shard tenant on a tenant-aware stream — so a tenant-aware inbox works there too. |
 | Realtime end-to-end | outbox **tenant-global** → stream `tagged` (per-tenant key) | The whole path stays on the ladder: stage (tenant-global outbox, relay binds per row) → per-tenant stream key → sharded gateway (binds from the key) → tenant-scoped room. The outbox stays shared; only the stream is isolated. Ceiling `tagged`. |
 | Durable — Temporal | `namespace` via per-tenant task queue | A worker drains one task queue; per-tenant isolation means a per-tenant queue with a worker assigned to it (operator-managed), or `tagged` with the tenant in the workflow context. |
-| Durable — Inngest | `dedicated` (routed) only | No route-level marker; isolation only via a routed client. |
 
 The rule across all of these: **the reader binds the tenant.** A handler-read store
 binds it from the request; a background consumer binds it from the resource it was

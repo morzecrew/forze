@@ -57,16 +57,13 @@
 # than derived so that rule 1 has something to check for every extra.
 [extras.whole-package]
 names = [
-  "bigquery",
   "cli",
   "clickhouse",
   "dst",
   "duckdb",
   "fastapi",
-  "firestore",
   "gcs",
   "http",
-  "inngest",
   "kafka",
   "load",
   "localfs",
@@ -124,14 +121,12 @@ names = ["observability", "webauthn", "zstd"]
 "forze_kms" = { doctrine = "D1" }
 
 # Integrations already reached by an executable import.
-"forze_bigquery" = { doctrine = "D1" }
 "forze_cli" = { doctrine = "D1" }
 "forze_clickhouse" = { doctrine = "D1" }
 "forze_dst" = { doctrine = "D1" }
 "forze_fastapi" = { doctrine = "D1" }
 "forze_gcs" = { doctrine = "D1" }
 "forze_http" = { doctrine = "D1" }
-"forze_inngest" = { doctrine = "D1" }
 "forze_postgres" = { doctrine = "D1" }
 "forze_rabbitmq" = { doctrine = "D1" }
 "forze_redis" = { doctrine = "D1" }
@@ -143,7 +138,6 @@ names = ["observability", "webauthn", "zstd"]
 # The gap tranche.
 "forze_mongo" = { doctrine = "D1" }
 "forze_meilisearch" = { doctrine = "D1" }
-"forze_firestore" = { doctrine = "D1" }
 "forze_neo4j" = { doctrine = "D1" }
 "forze_socketio" = { doctrine = "D1" }
 "forze_kafka" = { doctrine = "D1" }

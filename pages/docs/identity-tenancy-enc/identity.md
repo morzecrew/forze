@@ -36,7 +36,7 @@ password login, the password). The orchestrator copies it onto `AuthnIdentity.co
 factor check sets it: a login, or a reauthentication of the current session. A refresh or a
 tenant switch carries it unchanged. An API key carries none, and neither does an external IdP's
 token under the shipped verifiers; a custom verifier can set one on its `VerifiedAssertion`. A
-boundary that rebuilds the identity from ids (MCP, Temporal, Inngest, a durable run) drops it. A
+boundary that rebuilds the identity from ids (MCP, Temporal, a durable run) drops it. A
 [step-up guard](../integrations/authn.md#step-up) reads it.
 
 This is what keeps the rest of Forze provider-agnostic: your domain, tenancy,
@@ -452,7 +452,7 @@ the window is over. The minute covers clock spread between application nodes: a 
 can create a window's key at its very start while a slow node still counts that window at
 its end. The store's own clock offset does not matter. A lapsed key reads as absent at
 once; its storage is reclaimed by Redis itself, or by the purge, TTL index or TTL policy you
-set up on Postgres, Mongo or Firestore. On Postgres, schedule the purge with
+set up on Postgres or Mongo. On Postgres, schedule the purge with
 `postgres_counter_purge_lifecycle_step(specs=[CounterSpec(name=LOCKOUT_COUNTER_ROUTE)])`; see
 [Postgres](../integrations/postgres.md#notes). On SQLite, each write deletes up to 100 lapsed
 counters of its spec, and `sqlite_counter_purge_lifecycle_step` deletes those of every spec on

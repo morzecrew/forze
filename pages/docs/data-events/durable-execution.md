@@ -9,7 +9,7 @@ retries a flaky payment, waits on a human approval, and must survive a deploy or
 the middle. In-process [sagas](events-sagas.md) coordinate steps *within* one process;
 **durable execution** runs the orchestration against a store that persists every step — so a
 crash resumes exactly where it left off, not from the top. That store can be an external
-engine ([Temporal](../integrations/temporal.md) / [Inngest](../integrations/inngest.md)) or
+engine ([Temporal](../integrations/temporal.md)) or
 the [self-hosted tier](#self-hosted-on-your-own-database) on the database you already
 operate — Postgres or MongoDB.
 
@@ -29,8 +29,8 @@ it was.
   Signals and updates push messages into a running workflow.
 - **Schedules** — fire a workflow on a cron or interval; the durable counterpart to a
   queue's delayed jobs.
-- **Functions** — event-triggered work composed of memoized **steps** (the Inngest model;
-  Inngest retries each step; the self-hosted tier runs a step once and can retry the run).
+- **Functions** — event-triggered work composed of memoized **steps**; the self-hosted
+  tier runs a step once and can retry the run.
 
 A workflow start returns a handle you observe through the query port:
 
@@ -44,8 +44,8 @@ A stable `workflow_id` makes `start` idempotent — the same id won't launch a s
 
 ## Self-hosted on your own database
 
-The external engines are *operational* dependencies — a Temporal cluster or the Inngest
-service. For the common deployment that runs one database and no engine, the self-hosted
+The external engines are *operational* dependencies — a Temporal cluster. For the
+common deployment that runs one database and no engine, the self-hosted
 tier gives you the **functions** form (memoized steps + crash recovery) and crash-resumable
 **sagas** on that database, with nothing to stand up. **Postgres and MongoDB both implement
 it**, behind the same ports and the same runner.
@@ -494,8 +494,7 @@ A run store or step journal that turns `encrypt=True` on still reads the input, 
 results it wrote in the clear. Each is one source of the deployment's
 [plaintext declaration](../identity-tenancy-enc/encryption.md#turning-tolerance-off):
 `durable:run` for the run store and `durable:step` for the step journal, one of each per
-process. An event reaching an Inngest function is not governed yet: the function cannot tell
-whether the event's spec seals, so an unsealed event runs in every mode.
+process.
 
 Under `reject`, an unsealed payload raises `core.crypto.plaintext_rejected` instead of reading.
 A run the recovery scan claims and cannot open for that reason is held and quarantined like one
@@ -565,7 +564,7 @@ The step journal is exactly-once for a step's **recorded result** — a complete
 from the journal instead of re-running. It is **not** exactly-once for arbitrary side
 effects: a body can run more than once if a worker is reclaimed (its run lease expired
 mid-body) or crashes before the result is journaled — the same at-least-once step guarantee
-as Temporal / DBOS / Inngest. **Keep step bodies idempotent** (use an idempotency key on
+as Temporal / DBOS. **Keep step bodies idempotent** (use an idempotency key on
 external calls) for exactly-once effects. The replay guarantee is checked by
 [deterministic simulation](../dst/overview.md): a seeded crash fault kills a run mid-step, the
 recovery scanner re-invokes it, and the oracle asserts every completed step replays from its
@@ -654,7 +653,7 @@ retried in place with backoff before it is journaled — compensation only runs 
 failures or exhausted retries, never a one-off blip. A throttled failure waits at least its
 `retry_after`; one longer than the schedule's last backoff is journaled at once. This tier is self-hosted only
 (Postgres or MongoDB); a full workflow engine (timers, signals, versioning) is still
-Temporal/Inngest. The relations come from your migrations; their schema and indexes, and
+Temporal. The relations come from your migrations; their schema and indexes, and
 the one index the Mongo run store needs, are in the
 [Durable execution schema](../reference/durable-schema.md). On Postgres, `forze schema`
 writes those migrations ([Upgrading forze's tables](../running-in-prod/upgrading-forze-tables.md)).
@@ -706,8 +705,7 @@ and a wall time the clocks repeat fires once, at its first occurrence — except
 every-hour expression, which fires in each real hour, both passes included.
 
 `input` is what each fire hands the run: a dict or an instance of the spec's `args_type`,
-checked against it when the spec is declared. On Inngest, `tz` maps to its `TZ=` prefix, and an `input` is refused,
-since an Inngest cron run receives no data.
+checked against it when the spec is declared.
 
 Auto-registration is **idempotent** — a restart re-uses an unchanged schedule (so it never
 resets `next_fire_at` and skips a due fire) and re-registers only when the cron or timezone
@@ -718,7 +716,7 @@ it fires once and advances to the next future one (no backfill). It's exactly-on
 replicas — each fire enqueues a run keyed `{schedule_id}:{fire_epoch}` and the next fire is a
 compare-and-set — so, like recovery, it's safe to run on every node. "Now" comes from the
 `TimeSource` seam, so schedules are deterministic under simulation. Recurring **schedules**
-are self-hosted here; a full engine's timers/signals/versioning are still Temporal/Inngest.
+are self-hosted here; a full engine's timers/signals/versioning are still Temporal.
 
 ## When to reach for it
 
