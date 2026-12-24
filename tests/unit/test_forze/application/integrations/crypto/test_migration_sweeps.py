@@ -783,3 +783,41 @@ async def test_an_object_that_opens_but_cannot_be_sealed_again_stops_the_sweep(
         await reencrypt_objects(query, command, isolate=True)
 
     assert stopped.value.code == "core.crypto.value_over_budget"
+
+
+async def test_a_data_error_from_the_throttled_fresh_read_is_isolated() -> None:
+    state = MockState()
+    people = mock_documents(state)
+    await _seed(people, 3)
+
+    class _ThrottleThenDataError:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(people, name)
+
+        def find_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+            async def gen() -> AsyncIterator[Any]:
+                self.calls += 1
+                if self.calls == 1:
+                    raise exc.throttled("rate limited", code="rate_limited")
+                if self.calls == 2:
+                    raise exc.validation("corrupt row", code="core.crypto.aead_auth_failed")
+                async for batch in people.find_stream(*args, **kwargs):
+                    yield batch
+
+            return gen()
+
+    async def retry(thunk: Any) -> Any:
+        return await thunk()
+
+    report = await verify_documents(
+        _ThrottleThenDataError(),
+        suites={WHOLE},
+        key=TARGET,
+        retry_throttled=retry,
+    )
+    assert report.read == 3
+    assert report.unreadable_items == ()
+    assert report.passed

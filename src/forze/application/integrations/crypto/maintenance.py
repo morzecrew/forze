@@ -461,7 +461,12 @@ async def _walk_documents(
 
                             return rows, fresh
 
-                        batch, stream = await retry(fetch)
+                        try:
+                            batch, stream = await retry(fetch)
+                        except CoreException as retried_error:
+                            if not (isolate and _is_data_error(retried_error)):
+                                raise
+                            break
 
                     elif not (isolate and _is_data_error(error)):
                         raise

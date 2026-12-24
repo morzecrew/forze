@@ -265,3 +265,28 @@ async def test_deprovision_without_a_passing_record_records_pending_retirement()
     row = await store.find_retirement(f"tenant-{tenant.tenant_id}")
     assert row is not None and row.pending_retirement is True
     client.transit_delete_key.assert_not_awaited()
+
+
+async def test_vault_proof_is_keyed_by_deleted_target_and_other_key_refuses() -> None:
+    seen: list[str] = []
+
+    async def proof(key_ref: KeyRef) -> bool:
+        seen.append(key_ref.key_id)
+        return True
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock()
+    tenant = _tenant()
+    await _provisioner(client, allow_deletion=True, retirement_proof=proof).deprovision(tenant)
+    assert seen == [f"tenant-{tenant.tenant_id}"]
+    client.transit_delete_key.assert_awaited_once_with(f"tenant-{tenant.tenant_id}")
+
+    async def other_only(key_ref: KeyRef) -> bool:
+        return key_ref.key_id == "other-key"
+
+    client_b = MagicMock(spec=VaultClientPort)
+    client_b.transit_delete_key = AsyncMock()
+    await _provisioner(client_b, allow_deletion=True, retirement_proof=other_only).deprovision(
+        tenant
+    )
+    client_b.transit_delete_key.assert_not_awaited()

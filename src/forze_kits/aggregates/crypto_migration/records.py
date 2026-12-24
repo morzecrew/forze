@@ -12,7 +12,11 @@ from forze.application.contracts.crypto import (
     RetirementRecord,
     retirement_gate_passes,
 )
-from forze.application.contracts.document import DocumentSpec, DocumentWriteTypes
+from forze.application.contracts.document import (
+    DocumentIndex,
+    DocumentSpec,
+    DocumentWriteTypes,
+)
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import utcnow
 from forze.domain.models import BaseDTO, Document, ReadDocument
@@ -74,6 +78,7 @@ class CryptoMigrationRecordDoc(Document):
     open_no_path_exceptions: list[str] = Field(default_factory=list)
     operator_action_at: datetime | None = None
     pending_retirement: bool = False
+    consumed: bool = False
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -101,6 +106,7 @@ class CryptoMigrationRecordCreate(BaseDTO):
     open_no_path_exceptions: list[str] = Field(default_factory=list)
     operator_action_at: datetime | None = None
     pending_retirement: bool = False
+    consumed: bool = False
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -125,6 +131,7 @@ class CryptoMigrationRecordUpdate(BaseDTO):
     open_no_path_exceptions: list[str] | None = None
     operator_action_at: datetime | None = None
     pending_retirement: bool | None = None
+    consumed: bool | None = None
     updated_at: datetime | None = None
 
 
@@ -152,6 +159,7 @@ class CryptoMigrationRecord(ReadDocument):
     open_no_path_exceptions: list[str] = Field(default_factory=list)
     operator_action_at: datetime | None = None
     pending_retirement: bool = False
+    consumed: bool = False
     updated_at: datetime
 
 
@@ -180,6 +188,10 @@ def crypto_migration_record_spec(
             domain=CryptoMigrationRecordDoc,
             create_cmd=CryptoMigrationRecordCreate,
             update_cmd=CryptoMigrationRecordUpdate,
+        ),
+        required_indexes=(
+            DocumentIndex(fields=("kind", "migration_id"), unique=True, skip_null=True),
+            DocumentIndex(fields=("kind", "key_id"), unique=True, skip_null=True),
         ),
     )
 
@@ -357,7 +369,11 @@ class MigrationRecordStore:
             await self.record_pending_retirement(key_id)
             return False
 
+        if row.consumed:
+            return False
+
         if retirement_gate_passes(self.retirement_record(row)):
+            await self.patch(row, {"consumed": True, "updated_at": utcnow()})
             return True
 
         await self.record_pending_retirement(key_id)

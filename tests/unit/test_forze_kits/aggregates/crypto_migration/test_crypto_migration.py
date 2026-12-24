@@ -36,6 +36,7 @@ from forze_kits.aggregates.crypto_migration import (
     COMPROMISE_NOTICE,
     CryptoMigrationDriver,
     CryptoMigrationKernelOp,
+    CryptoMigrationNoPathExceptionDTO,
     CryptoMigrationPlanRequestDTO,
     CryptoMigrationRecordCreate,
     CryptoMigrationRecordUpdate,
@@ -55,6 +56,7 @@ from forze_kits.integrations.durable import (
     DurableFunctionRunner,
     DurableKitsDepsModule,
     DurableScheduler,
+    resolve_durable_run_store,
 )
 from forze_mock import MockDepsModule, MockKeyManagement, MockState
 from forze_mock.adapters import MockStorageAdapter
@@ -494,6 +496,136 @@ class TestExecute:
         slow_final = next(item for item in final.surfaces if item.name == "b")
         assert slow_final.done is True and slow_final.rewritten == 2
 
+    async def test_execute_refuses_a_pending_surface_with_no_descriptor(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="ghost",
+                status="running",
+                surfaces=[{"name": "ghost", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        driver = _driver([])
+        with pytest.raises(CoreException) as caught:
+            await driver.execute(ctx, "ghost")
+        assert caught.value.code == "crypto_migration.descriptor_missing"
+        row = await store.find_migration("ghost")
+        assert row is not None and row.status != "completed"
+
+    async def test_execute_refuses_resume_when_recorded_target_mismatches(self) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        new_people = _new_store(state)
+        driver = _driver([_doc_surface(new_people)], key=NEW)
+        ctx = _ctx(state)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="target-mismatch",
+                status="failed",
+                target_suite=WHOLE,
+                target_key_id=OLD.key_id,
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as caught:
+            await driver.execute(ctx, "target-mismatch")
+        assert caught.value.code == "crypto_migration.resume_target_mismatch"
+        row = await store.find_migration("target-mismatch")
+        assert row is not None and row.status != "completed"
+        with pytest.raises(CoreException) as start_caught:
+            await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="target-mismatch"))
+        assert start_caught.value.code == "crypto_migration.resume_target_mismatch"
+
+    async def test_start_enqueues_before_writing_running_so_interrupted_start_resumes(self) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)])
+        driver.register(durable_registry)
+        ctx_no_runner = _ctx(state)
+        with pytest.raises(CoreException):
+            await driver.start(
+                ctx_no_runner, CryptoMigrationStartRequestDTO(migration_id="interrupted")
+            )
+        ctx = _ctx(state, durable=durable_deps)
+        result = await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="interrupted"))
+        assert result.status == "completed"
+
+    async def test_start_crash_between_enqueue_and_record_write_recovers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)])
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+        real_create = MigrationRecordStore.create_migration
+        failed = False
+
+        async def fail_once(self: MigrationRecordStore, payload: Any) -> Any:
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise exc.infrastructure("crash before record write")
+            return await real_create(self, payload)
+
+        monkeypatch.setattr(MigrationRecordStore, "create_migration", fail_once)
+        with pytest.raises(CoreException):
+            await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="crash-recover"))
+        # The durable run was enqueued before the record write, so resume finds it.
+        assert len(state.durable_runs) == 1
+        result = await driver.start(
+            ctx, CryptoMigrationStartRequestDTO(migration_id="crash-recover")
+        )
+        assert result.status == "completed"
+
+    async def test_start_reports_failed_not_running_when_durable_run_failed(self) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)])
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="failed-run",
+                status="failed",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        run_store = resolve_durable_run_store(ctx)
+        existing = await run_store.enqueue(
+            "wrong.function",
+            input_json={"migration_id": "failed-run"},
+            idempotency_key="crypto_migration:failed-run",
+        )
+        held = await run_store.begin(existing.run_id, lease_for=timedelta(minutes=1))
+        assert held is not None
+        await run_store.fail(existing.run_id, error="boom", fence=held.attempts)
+
+        result = await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="failed-run"))
+        assert result.status == "failed"
+        row = await store.find_migration("failed-run")
+        assert row is not None and row.status == "failed"
+
     async def test_journal_and_record_hold_ids_and_counts_only(self) -> None:
         state = MockState()
         people = _old_store(state)
@@ -736,6 +868,62 @@ class TestVerify:
         assert before.surfaces[1].verifier == "verify_objects"
         assert not before.passed
         assert before.surfaces[0].off_target == 2
+
+    async def test_waiver_backed_evidence_caps_expiry_and_is_not_verified(self) -> None:
+        state = MockState()
+        ledger = InMemoryCryptoEvidenceLedger()
+        allowed = datetime.now(UTC) + timedelta(minutes=10)
+        driver = _driver(
+            [
+                ExpirySurface(name="broker", owner="ops", retention=None),
+                NoPathSurface(name="backups", owner="ops"),
+            ],
+            evidence_ttl=timedelta(hours=1),
+        )
+        report = await driver.verify(
+            _ctx(state, ledger=ledger),
+            CryptoMigrationVerifyRequestDTO(
+                no_path_exceptions=[
+                    CryptoMigrationNoPathExceptionDTO(
+                        surface="broker", owner="ops", allowed_until=allowed
+                    ),
+                    CryptoMigrationNoPathExceptionDTO(
+                        surface="backups", owner="ops", allowed_until=allowed
+                    ),
+                ],
+            ),
+        )
+        assert report.passed
+        evidence = {record.component: record for record in ledger.crypto_evidence()}
+        for name in ("broker", "backups"):
+            record = evidence[name]
+            assert record.expires_at is not None and record.expires_at <= allowed
+            assert record.level.value != "verified"
+            assert "not_verified" in record.limitations
+
+    async def test_verify_missing_migration_record_fails_closed(self) -> None:
+        state = MockState()
+        new_people = _new_store(state)
+        await _seed(new_people, 1)
+        driver = _driver([_doc_surface(new_people)])
+        with pytest.raises(CoreException) as caught:
+            await driver.verify(
+                _ctx(state), CryptoMigrationVerifyRequestDTO(migration_id="missing")
+            )
+        assert caught.value.code == "crypto_migration.not_found"
+
+    async def test_verify_empty_surface_selection_fails_closed(self) -> None:
+        state = MockState()
+        new_people = _new_store(state)
+        await _seed(new_people, 1)
+        driver = _driver([_doc_surface(new_people)])
+        with pytest.raises(CoreException) as caught:
+            await driver.verify(_ctx(state), CryptoMigrationVerifyRequestDTO(surfaces=[]))
+        assert caught.value.code == "crypto_migration.no_surfaces"
+        empty_driver = _driver([])
+        with pytest.raises(CoreException) as caught_empty:
+            await empty_driver.verify(_ctx(state), CryptoMigrationVerifyRequestDTO())
+        assert caught_empty.value.code == "crypto_migration.no_surfaces"
 
 
 # ....................... #
@@ -988,6 +1176,32 @@ class TestRetirementRecord:
         await store.patch(row, all_pass)
         assert await proof(KeyRef(key_id="k1")) is True
 
+    async def test_a_passing_retirement_proof_is_consumed_once(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        proof = build_retirement_proof(store)
+        await proof(KeyRef(key_id="k1"))
+        row = await store.find_retirement("k1")
+        assert row is not None
+        await store.patch(
+            row,
+            {
+                "live_verified": True,
+                "restore_verified": True,
+                "retention_approved": True,
+                "retained_backups": ["b1"],
+                "accounted_backups": ["b1"],
+                "open_no_path_exceptions": [],
+                "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        assert await proof(KeyRef(key_id="k1")) is True
+        row = await store.find_retirement("k1")
+        assert row is not None and row.consumed is True
+        assert await proof(KeyRef(key_id="k1")) is False
+
     def test_migration_and_retirement_code_calls_no_destroy_api(self) -> None:
         from pathlib import Path
 
@@ -1007,6 +1221,32 @@ class TestRetirementRecord:
 
 
 class TestOperations:
+    async def test_record_spec_declares_partial_unique_indexes(self) -> None:
+        from forze.application.contracts.document import DocumentIndex
+
+        spec = crypto_migration_record_spec()
+        assert (
+            DocumentIndex(fields=("kind", "migration_id"), unique=True, skip_null=True)
+            in spec.required_indexes
+        )
+        assert (
+            DocumentIndex(fields=("kind", "key_id"), unique=True, skip_null=True)
+            in spec.required_indexes
+        )
+
+        state = MockState()
+        ctx = _ctx(state)
+        command = ctx.document.command(spec)
+        payload = CryptoMigrationRecordCreate(
+            kind="retirement",
+            key_id="same-key",
+            status="pending",
+            updated_at=datetime.now(UTC),
+        )
+        await command.create(payload)
+        with pytest.raises(CoreException):
+            await command.create(payload)
+
     def test_default_max_concurrency_is_pinned(self) -> None:
         from forze_kits.aggregates.crypto_migration import DEFAULT_MAX_CONCURRENCY
 

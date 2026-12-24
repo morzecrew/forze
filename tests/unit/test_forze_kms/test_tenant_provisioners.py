@@ -127,6 +127,61 @@ async def test_aws_deprovision_drops_alias_then_schedules_deletion() -> None:
     client.schedule_key_deletion.assert_awaited_once_with("cmk-123", pending_window_days=7)
 
 
+async def test_aws_proof_is_keyed_by_the_physical_key_id_not_the_alias() -> None:
+    seen: list[str] = []
+
+    async def proof(key_ref: KeyRef) -> bool:
+        seen.append(key_ref.key_id)
+        return True
+
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=proof)
+    client.find_key_id_by_alias = AsyncMock(return_value="cmk-physical")
+
+    await provisioner.deprovision(_TENANT)
+
+    assert seen == ["cmk-physical"]
+    client.schedule_key_deletion.assert_awaited_once_with("cmk-physical", pending_window_days=30)
+
+
+async def test_aws_proof_for_another_key_never_authorizes_deletion() -> None:
+    async def proof(key_ref: KeyRef) -> bool:
+        return key_ref.key_id == "cmk-a"
+
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=proof)
+    client.find_key_id_by_alias = AsyncMock(return_value="cmk-b")
+
+    await provisioner.deprovision(_TENANT)
+
+    client.delete_alias.assert_not_awaited()
+    client.schedule_key_deletion.assert_not_awaited()
+
+
+async def test_gcp_and_yc_proofs_are_keyed_by_the_deleted_target() -> None:
+    seen_gcp: list[str] = []
+
+    async def proof_gcp(key_ref: KeyRef) -> bool:
+        seen_gcp.append(key_ref.key_id)
+        return True
+
+    gcp_client, gcp = _gcp(allow_deletion=True, retirement_proof=proof_gcp)
+    await gcp.deprovision(_TENANT)
+    target_gcp = f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}"
+    assert seen_gcp == [target_gcp]
+    gcp_client.destroy_crypto_key_versions.assert_awaited_once_with(target_gcp)
+
+    seen_yc: list[str] = []
+
+    async def proof_yc(key_ref: KeyRef) -> bool:
+        seen_yc.append(key_ref.key_id)
+        return True
+
+    yc_client, _, yc = _yc(allow_deletion=True, retirement_proof=proof_yc)
+    yc_client.find_key_id_by_name = AsyncMock(return_value="abj-physical")
+    await yc.deprovision(_TENANT)
+    assert seen_yc == ["abj-physical"]
+    yc_client.delete_key.assert_awaited_once_with("abj-physical")
+
+
 async def test_aws_deprovision_of_an_already_gone_tenant_is_a_no_op() -> None:
     """Teardown is retried after a partial offboarding, so it must tolerate absence."""
 
@@ -393,7 +448,7 @@ async def test_aws_deprovision_without_a_passing_record_records_pending_retireme
 
     await provisioner.deprovision(_TENANT)
 
-    row = await store.find_retirement(f"alias/tenant-{_TENANT.tenant_id}")
+    row = await store.find_retirement("cmk-123")
     assert row is not None and row.pending_retirement is True
     client.schedule_key_deletion.assert_not_awaited()
 

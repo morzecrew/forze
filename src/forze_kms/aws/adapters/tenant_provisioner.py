@@ -144,11 +144,11 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if not await proof(KeyRef(key_id=alias)):
+        if not await proof(KeyRef(key_id=key_id)):
             logger.warning(
                 "Leaving AWS KMS tenant key in place: no passing retirement record",
                 tenant_id=str(tenant.tenant_id),
-                key_id=alias,
+                key_id=key_id,
             )
             return None
 
