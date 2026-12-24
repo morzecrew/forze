@@ -88,3 +88,7 @@ entries:
     Open proposals the reviewer must settle in writing: row 9 nonce strategy (proposal: 12-byte stream_nonce XOR zero-extended u64 index; frames carry no nonce; fresh DEK per stream); row 10 C2SP chunked recipe (proposal: keep forze framing); row 21 key commitment (proposal: none); row 5 header bytes vs digest in per-frame AAD (proposal: header bytes); exact bounds (p2#2; YC wrapped size unmeasured). Row 23 no cross-language reader (D3 LOCKED).
 
     Status: stage 1 complete; no v2 reader/writer, no fuzz/dispatch/parity/perf work started. Waiting for independent reviewer verdict (lead arranges), then owner ratification (A7); stage 2 starts only after that message.
+- n: 4
+  at: "2026-12-24T12:31:22Z"
+  note: |-
+    Stage 1 committed on branch sensencajo/forze-53 at 407bcd296 (base d38728af0), pushed fast-forward, PR #1247 opened. Status: done-for-stage-1; waiting for the independent AI crypto-format reviewer verdict (rows 9/10/21 + layout + bounds) and owner ratification (A7). Stage 2 not started.
