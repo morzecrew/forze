@@ -1,6 +1,6 @@
 """The kit-owned migration and retirement record, its spec, and its CAS store."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final, Literal, final
 
 import attrs
@@ -27,6 +27,13 @@ DEFAULT_MIGRATION_COLLECTION: Final[str] = "crypto_migrations"
 """Default collection holding migration and retirement records."""
 
 _CAS_ATTEMPTS: Final[int] = 8
+
+_RETIREMENT_CLAIM_LEASE: Final[timedelta] = timedelta(minutes=5)
+"""A claimed retirement proof is stale after this long, so a crash/yield cannot wedge it.
+
+The claim timestamp is the record's ``updated_at``: claim, commit and release each stamp it,
+and recording pending retirement preserves it while the row is claimed.
+"""
 
 
 # ....................... #
@@ -368,27 +375,37 @@ class MigrationRecordStore:
             return
 
         if not row.pending_retirement:
-            await self.patch(row, {"pending_retirement": True, "updated_at": utcnow()})
+            patch: dict[str, Any] = {"pending_retirement": True}
+            # While a claim is live, updated_at is the claim timestamp; do not refresh it.
+            if not row.claimed:
+                patch["updated_at"] = utcnow()
+            await self.patch(row, patch)
 
     async def proof_for(self, key_id: str) -> bool:
         """Claim a passing retirement record for one provider action.
 
         A passing record is claimed atomically with a fresh token; concurrent callers see
-        the claim and get ``False``. The claim is consumed only after the provisioner
-        succeeds (``commit_retirement``) and released on provider failure
-        (``release_retirement``), so a failed deletion stays retryable.
+        the claim and get ``False``. A claim older than the lease is stale (crash/kill or a
+        failed commit/release) and is reclaimable. Every non-consuming result records a
+        pending retirement, so a key left behind always has a normal retry path.
         """
 
         token = str(current_entropy_source().uuid4())
 
         for _ in range(_CAS_ATTEMPTS):
+            now = utcnow()
             row = await self.find_retirement(key_id)
 
             if row is None:
                 await self.record_pending_retirement(key_id)
                 return False
 
-            if row.consumed or row.claimed:
+            if row.consumed:
+                await self.record_pending_retirement(key_id)
+                return False
+
+            if row.claimed and (now - row.updated_at) < _RETIREMENT_CLAIM_LEASE:
+                await self.record_pending_retirement(key_id)
                 return False
 
             if not retirement_gate_passes(self.retirement_record(row)):
@@ -402,7 +419,7 @@ class MigrationRecordStore:
                     CryptoMigrationRecordUpdate(
                         claimed=True,
                         claim_token=token,
-                        updated_at=utcnow(),
+                        updated_at=now,
                     ),
                     merge=False,
                 )
@@ -411,7 +428,11 @@ class MigrationRecordStore:
                     raise
                 continue
 
-            return bool(updated.claim_token == token)
+            if updated.claim_token == token:
+                return True
+
+            await self.record_pending_retirement(key_id)
+            return False
 
         raise exc.internal(
             f"Retirement claim for {key_id!r} did not converge",
@@ -435,6 +456,7 @@ class MigrationRecordStore:
                         consumed=True,
                         claimed=False,
                         claim_token=None,
+                        pending_retirement=False,
                         updated_at=utcnow(),
                     ),
                     merge=False,
@@ -465,6 +487,7 @@ class MigrationRecordStore:
                     CryptoMigrationRecordUpdate(
                         claimed=False,
                         claim_token=None,
+                        pending_retirement=True,
                         updated_at=utcnow(),
                     ),
                     merge=False,

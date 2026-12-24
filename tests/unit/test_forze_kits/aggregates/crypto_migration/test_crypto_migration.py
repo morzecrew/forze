@@ -2080,3 +2080,103 @@ class TestRound8Branches:
         with pytest.raises(CoreException) as caught:
             await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="comp-failed"))
         assert caught.value.code == "crypto_migration.reason_mismatch"
+
+
+# ....................... #
+# Round 9: stale retirement claim recovery and pending recording
+
+
+class TestRound9ClaimRecovery:
+    @staticmethod
+    async def _approved_store() -> tuple[MigrationRecordStore, Any, str]:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        proof = build_retirement_proof(store)
+        key_id = "recover-key"
+        await store.create_retirement(key_id, pending=False)
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        await store.patch(
+            row,
+            {
+                "live_verified": True,
+                "restore_verified": True,
+                "retention_approved": True,
+                "retained_backups": ["b1"],
+                "accounted_backups": ["b1"],
+                "open_no_path_exceptions": [],
+                "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        return store, proof, key_id
+
+    async def test_stale_claim_is_reclaimed_after_crash(self) -> None:
+        store, proof, key_id = await self._approved_store()
+        assert await proof(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None and row.claimed is True and row.consumed is False
+        stale = datetime.now(UTC) - timedelta(hours=1)
+        await store.patch(row, {"updated_at": stale})
+        assert await proof(KeyRef(key_id=key_id)) is True
+        await commit_retirement_proof(proof, KeyRef(key_id=key_id))
+        consumed = await store.find_retirement(key_id)
+        assert consumed is not None and consumed.consumed is True
+
+    async def test_stale_claim_that_cannot_consume_records_pending(self) -> None:
+        store, proof, key_id = await self._approved_store()
+        assert await proof(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        await store.patch(
+            row,
+            {
+                "restore_verified": False,
+                "updated_at": datetime.now(UTC) - timedelta(hours=1),
+            },
+        )
+        assert await proof(KeyRef(key_id=key_id)) is False
+        failed = await store.find_retirement(key_id)
+        assert failed is not None
+        assert failed.pending_retirement is True
+        assert failed.consumed is False
+
+    async def test_fresh_non_consuming_proof_records_pending(self) -> None:
+        store, proof, key_id = await self._approved_store()
+        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id)) is False
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.claimed is True and row.consumed is False
+        assert row.pending_retirement is True
+        await commit_retirement_proof(proof, KeyRef(key_id=key_id))
+        consumed = await store.find_retirement(key_id)
+        assert consumed is not None and consumed.consumed is True
+
+    @pytest.mark.parametrize("operation", ["commit", "release"])
+    async def test_failed_commit_or_release_claim_is_recoverable(self, operation: str) -> None:
+        store, proof, key_id = await self._approved_store()
+        assert await proof(KeyRef(key_id=key_id)) is True
+        real_command = store.command
+
+        class _FailingUpdate:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.infrastructure("update failed")
+
+        failing = MigrationRecordStore(query=store.query, command=_FailingUpdate())
+        with pytest.raises(CoreException):
+            if operation == "commit":
+                await failing.commit_retirement(key_id)
+            else:
+                await failing.release_retirement(key_id)
+        row = await store.find_retirement(key_id)
+        assert row is not None and row.claimed is True and row.consumed is False
+        await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
+        assert await proof(KeyRef(key_id=key_id)) is True
+        await commit_retirement_proof(proof, KeyRef(key_id=key_id))
+        consumed = await store.find_retirement(key_id)
+        assert consumed is not None and consumed.consumed is True
