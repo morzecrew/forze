@@ -669,7 +669,9 @@ def parse_frame_v2(
     """Parse one complete v2 frame from *blob* at *offset*."""
 
     parsed = _frame_from(blob, offset, header, complete=True)
-    assert parsed is not None
+
+    if parsed is None:
+        raise exc.internal("Chunk frame parser returned no frame for complete input")
 
     return parsed
 

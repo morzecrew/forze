@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Final, final
 
 import attrs
 
-from forze.application._logger import logger
+from forze.application._logger import logger  # noqa: F401
 from forze.base.crypto import (
     CRYPTO_READER_GENERATION,
     SUITE_CATALOGUE,
@@ -82,6 +82,29 @@ def _v2_suite_id(descriptor: SuiteDescriptor) -> SuiteId:
     return SuiteId(f"{_V2_ENCODINGS[descriptor.framing]}/{descriptor.primitive}")
 
 
+def _policy_names_aead(policy: CryptoPolicy | None) -> bool:
+    """Whether *policy* names any AEAD-storage suite in its suites mapping."""
+
+    if policy is None or policy.suites is None:
+        return False
+
+    return any(
+        s in SUITE_CATALOGUE and SUITE_CATALOGUE[s].purpose is CryptoPurpose.AEAD_STORAGE
+        for suites in policy.suites.values()
+        for s in suites
+    )
+
+
+def _policy_is_about_other_operations(policy: CryptoPolicy | None) -> bool:
+    """A policy whose suites mapping names only other operations' suites leaves the keyring's
+    envelope read/issue behaviour at the wired v1 default (no row-29 refusal)."""
+
+    if policy is None or policy.suites is None or _policy_names_aead(policy):
+        return False
+
+    return any(bool(suites) for suites in policy.suites.values())
+
+
 def _opener_for(descriptor: SuiteDescriptor, wired: Aead) -> Aead:
     algorithm = _ALG_FOR_PRIMITIVE.get(descriptor.primitive)
 
@@ -115,7 +138,7 @@ def _read_table(
             candidates = (v1_desc.id, v2_desc.id)
 
             for suite_id in candidates:
-                if policy is None:
+                if policy is None or _policy_is_about_other_operations(policy):
                     permitted = framework.algorithm == own and suite_id == v1_desc.id
                 else:
                     permitted = policy.permits("read", suite_id)
@@ -129,16 +152,8 @@ def _read_table(
 def _select_issue(dispatch: "SuiteDispatch", framing: str) -> SuiteDescriptor | None:
     policy = dispatch.policy
 
-    if policy is None or policy.suites is None:
-        descriptor = v1_suite(dispatch.aead.algorithm, chunked=framing == "chunked")
-
-        if policy is not None and not policy.permits("read", descriptor.id):
-            raise exc.configuration(
-                f"Crypto policy {policy.name!r} refuses to read the issue suite {descriptor.id}",
-                code="core.crypto.policy_denied",
-            )
-
-        return descriptor
+    if policy is None or policy.suites is None or _policy_is_about_other_operations(policy):
+        return v1_suite(dispatch.aead.algorithm, chunked=framing == "chunked")
 
     candidates = [
         SUITE_CATALOGUE[s]
@@ -271,7 +286,9 @@ class SuiteDispatch:
 
     @property
     def issue_whole(self) -> SuiteDescriptor:
-        assert self._issue_whole is not None
+        if self._issue_whole is None:
+            raise exc.internal("SuiteDispatch has no whole-value issue suite")
+
         return self._issue_whole
 
     @property

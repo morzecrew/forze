@@ -139,3 +139,10 @@ entries:
     - YC seal bound enforced in the common v2 writer (covers YC and every adapter) rather than editing forze_kms.yc, which is outside the task scope; test exercises the YC adapter path.
     - key_namespace default derived from key backend crypto_evidence (override via Keyring.key_namespace/CryptoDepsModule.key_namespace); header still carries no tenant/record id.
     - A12/A13 settle in CI; A15 is the project check; CHANGELOG.md untouched (entry owed post-merge).
+- n: 8
+  at: "2026-12-24T13:39:04Z"
+  note: |-
+    Project check failure fixed:
+    - test_assert_guard: replaced every assert statement in src changed by this task (envelope_v2.py, cipher.py, keyring.py, storage/adapter.py) with explicit exc.internal raises.
+    - Policies that name only non-AEAD-storage suites (e.g. jws/transport/verify policies in assurance and authn tests): the keyring treats the suites mapping as not governing envelope read/issue and keeps the wired v1 pair, so other components reach their own policy_denied wiring refusals; policies that name AEAD-storage suites still enforce row 29 / issue-set selection, and COMPATIBLE (suites=None) still reads every catalogued envelope suite.
+    Re-ran failing tests + changed packages: 2138 passed, 1 skipped (crypto, base crypto, contracts crypto, storage, search, census/determinism/assert guards, crypto assurance wiring, authn crypto evidence).

@@ -1398,7 +1398,9 @@ class ObjectStorageAdapter(
         chunk_size = opener.chunk_size
         tag_size = opener.tag_size
         stride = opener.frame_stride
-        assert stride is not None
+
+        if stride is None:
+            raise exc.internal("v2 chunked opener has no fixed frame stride")
 
         payload_bytes = raw_total - header_len
         final_floor = 5 + tag_size
@@ -1477,7 +1479,9 @@ class ObjectStorageAdapter(
         """Fetch, parse and authenticate one v2 frame by its fixed-stride index."""
 
         header = opener.v2_header
-        assert header is not None
+
+        if header is None:
+            raise exc.internal("v2 chunked opener has no parsed header")
 
         if index >= header.max_frames:
             raise exc.validation(

@@ -572,7 +572,9 @@ class _ChunkedStreamOpener:
         """Parse one frame from *data* at *offset* in this stream's format."""
 
         if self.is_v2:
-            assert self._v2_header is not None
+            if self._v2_header is None:
+                raise exc.internal("v2 chunked opener has no parsed header")
+
             return parse_frame_v2(data, offset, header=self._v2_header)
 
         return parse_frame(data, offset)
@@ -585,7 +587,9 @@ class _ChunkedStreamOpener:
         self._ring._check_chunk(self._fence)
 
         if self.is_v2:
-            assert self._v2_header is not None
+            if self._v2_header is None:
+                raise exc.internal("v2 chunked opener has no parsed header")
+
             return open_chunk_v2(
                 self.aead,
                 key=self._dek,
@@ -876,7 +880,9 @@ class Keyring:
         backend = key_backend_evidence(self.kms)
         whole = self._suites.issue_whole
         chunked = self._suites.issue_chunked
-        assert chunked is not None
+
+        if chunked is None:
+            raise exc.internal("keyring has no chunked issue suite")
 
         return (
             *aead_storage_evidence(
@@ -1374,7 +1380,10 @@ class Keyring:
         """
 
         issue = self._suites.issue_chunked
-        assert issue is not None
+
+        if issue is None:
+            raise exc.internal("keyring has no chunked issue suite")
+
         opener = self._suites.opener_for_issue(issue)
         is_v2 = issue.encoding == "fzec2"
         self._admit("issue", issue.id, chunked=True)
