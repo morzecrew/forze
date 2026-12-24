@@ -166,3 +166,7 @@ entries:
     - F10: parse_whole_fields compares payload length to max_ciphertext before slicing blob[end:]; guard test proves no payload slice on oversized input.
     - F11: evaluated deferred to RFC 0105 P3/release-C per design §5.5 (durable rollback floor + fleet reader-generation evidence); P2 already enforces issue-time min_reader_generation refusal and v1 default; tracker issue #1249 filed and disposition comment posted on PR #1247.
     Checks: mypy src -> Success 0 errors; vulture -> 0 findings; ruff check/format changed files clean; targeted regression pytest -> 2230 passed, 1 skipped.
+- n: 11
+  at: "2026-12-24T14:25:21Z"
+  note: |-
+    Frozen-setattr hook fix: replaced SuiteDispatch._issue_whole/_issue_chunked + __attrs_post_init__ object.__setattr__ writes with one computed-once _issues tuple field using attrs.Factory(_resolve_issues, takes_self=True), mirroring _table. _resolve_issues preserves validation order and _select_issue semantics (catalogue -> min_reader_generation type/positive -> build generation -> whole then chunked issue selection); issue_whole/issue_chunked read the frozen tuple. Checks: pre-commit no-frozen-setattr-bypass -> Passed; mypy src -> Success 0 errors; vulture -> 0 findings; ruff check/format clean; targeted suite_dispatch/envelope/keyring tests -> 247 passed.

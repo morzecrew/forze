@@ -191,6 +191,44 @@ def _select_issue(dispatch: "SuiteDispatch", framing: str) -> SuiteDescriptor | 
     return descriptor
 
 
+def _resolve_issues(
+    dispatch: "SuiteDispatch",
+) -> tuple[SuiteDescriptor, SuiteDescriptor | None]:
+    """Validate the dispatch wiring once and resolve its whole and chunked issue suites."""
+
+    if _catalogued_suite(dispatch.aead, chunked=False) is None:
+        raise exc.configuration(
+            f"AEAD {type(dispatch.aead).__qualname__} is outside the suite catalogue, so no "
+            "suite names its construction. Wire AesGcmAead or ChaCha20Poly1305Aead, or "
+            "propose the construction upstream",
+            code="core.crypto.aead_uncatalogued",
+        )
+
+    if (
+        isinstance(dispatch.min_reader_generation, bool)
+        or not isinstance(dispatch.min_reader_generation, int)
+        or dispatch.min_reader_generation < 1
+    ):
+        raise exc.configuration(
+            "Keyring min_reader_generation must be a positive integer",
+            code="core.crypto.policy_declaration",
+        )
+
+    if dispatch.min_reader_generation > CRYPTO_READER_GENERATION:
+        raise exc.configuration(
+            f"This build reads reader generation {CRYPTO_READER_GENERATION}, below the "
+            f"minimum reader generation {dispatch.min_reader_generation}",
+            code="core.crypto.reader_generation_low",
+        )
+
+    whole = _select_issue(dispatch, "whole")
+
+    if whole is None:
+        raise exc.internal("SuiteDispatch has no whole-value issue suite")
+
+    return whole, _select_issue(dispatch, "chunked")
+
+
 # ....................... #
 
 
@@ -237,62 +275,23 @@ class SuiteDispatch:
     )
     """Each readable suite's AEAD, whole-value then chunked, compiled once."""
 
-    _issue_whole: SuiteDescriptor | None = attrs.field(
+    _issues: tuple[SuiteDescriptor, SuiteDescriptor | None] = attrs.field(
         init=False,
         repr=False,
         eq=False,
-        default=None,
+        default=attrs.Factory(_resolve_issues, takes_self=True),
     )
-    _issue_chunked: SuiteDescriptor | None = attrs.field(
-        init=False,
-        repr=False,
-        eq=False,
-        default=None,
-    )
-
-    # ....................... #
-
-    def __attrs_post_init__(self) -> None:
-        if _catalogued_suite(self.aead, chunked=False) is None:
-            raise exc.configuration(
-                f"AEAD {type(self.aead).__qualname__} is outside the suite catalogue, so no "
-                "suite names its construction. Wire AesGcmAead or ChaCha20Poly1305Aead, or "
-                "propose the construction upstream",
-                code="core.crypto.aead_uncatalogued",
-            )
-
-        if (
-            isinstance(self.min_reader_generation, bool)
-            or not isinstance(self.min_reader_generation, int)
-            or self.min_reader_generation < 1
-        ):
-            raise exc.configuration(
-                "Keyring min_reader_generation must be a positive integer",
-                code="core.crypto.policy_declaration",
-            )
-
-        if self.min_reader_generation > CRYPTO_READER_GENERATION:
-            raise exc.configuration(
-                f"This build reads reader generation {CRYPTO_READER_GENERATION}, below the "
-                f"minimum reader generation {self.min_reader_generation}",
-                code="core.crypto.reader_generation_low",
-            )
-
-        object.__setattr__(self, "_issue_whole", _select_issue(self, "whole"))
-        object.__setattr__(self, "_issue_chunked", _select_issue(self, "chunked"))
+    """The whole and chunked issue suites selected once at construction."""
 
     # ....................... #
 
     @property
     def issue_whole(self) -> SuiteDescriptor:
-        if self._issue_whole is None:
-            raise exc.internal("SuiteDispatch has no whole-value issue suite")
-
-        return self._issue_whole
+        return self._issues[0]
 
     @property
     def issue_chunked(self) -> SuiteDescriptor | None:
-        return self._issue_chunked
+        return self._issues[1]
 
     @property
     def readable_whole(self) -> frozenset[SuiteId]:
