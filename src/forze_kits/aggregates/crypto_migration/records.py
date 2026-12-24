@@ -269,6 +269,12 @@ class MigrationRecordStore:
                 if not _is_conflict(error):
                     raise
 
+                if attempts == 1:
+                    # One-shot callers (mutate_migration) re-read and re-apply *mutate*
+                    # themselves; keep the real conflict kind instead of wrapping it as
+                    # an internal stall that they could not classify.
+                    raise
+
                 fresh = await self.query.get(current.id, skip_cache=True)
 
                 if fresh is None:

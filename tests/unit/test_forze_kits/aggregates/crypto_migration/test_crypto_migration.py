@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator
@@ -37,6 +38,7 @@ from forze_kits.aggregates.crypto_migration import (
     CryptoMigrationKernelOp,
     CryptoMigrationPlanRequestDTO,
     CryptoMigrationRecordCreate,
+    CryptoMigrationRecordUpdate,
     CryptoMigrationStartRequestDTO,
     CryptoMigrationVerifyRequestDTO,
     DocumentSurface,
@@ -374,6 +376,124 @@ class TestExecute:
         assert updated.status == "completed"
         assert conflicting.command.calls == 2
 
+    async def test_mutate_migration_retries_a_real_cas_conflict(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="real-cas",
+                status="running",
+                updated_at=datetime.now(UTC),
+            )
+        )
+        real_command = store.command
+        first_code: list[str] = []
+
+        class _RacingCommand:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, pk: UUID, rev: int, dto: Any, **kwargs: Any) -> Any:
+                self.calls += 1
+
+                if self.calls == 1:
+                    # A real concurrent write bumps the revision before our stale CAS lands.
+                    await real_command.update(
+                        pk,
+                        rev,
+                        CryptoMigrationRecordUpdate(status="running", updated_at=datetime.now(UTC)),
+                    )
+
+                    try:
+                        return await real_command.update(pk, rev, dto, **kwargs)
+                    except CoreException as error:
+                        first_code.append(error.code)
+                        raise
+
+                return await real_command.update(pk, rev, dto, **kwargs)
+
+        racing = MigrationRecordStore(query=store.query, command=_RacingCommand())
+        updated = await racing.mutate_migration(
+            "real-cas",
+            lambda current: {"status": "completed", "updated_at": datetime.now(UTC)},
+        )
+        assert updated.status == "completed"
+        assert racing.command.calls == 2
+        assert first_code == ["revision_mismatch"]
+
+    async def test_failed_sibling_is_cancelled_before_status_failed_is_final(self) -> None:
+        state = MockState()
+        old_a = _old_store(state)
+        await _seed(old_a, 2)
+        new_a = _new_store(state)
+        new_b = _new_store(state)
+        fail_a = [True]
+
+        class _FlakyQuery:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(new_a, name)
+
+            async def find_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+                if fail_a[0]:
+                    raise exc.infrastructure("first surface failed")
+                async for batch in new_a.find_stream(*args, **kwargs):
+                    yield batch
+
+        class _SlowQuery:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(new_b, name)
+
+            async def find_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+                await asyncio.sleep(0.2)
+                async for batch in new_b.find_stream(*args, **kwargs):
+                    yield batch
+
+        surface_a = DocumentSurface(
+            name="a", query=_FlakyQuery(), command=new_a, to_update=to_update, chunk_size=10
+        )
+        surface_b = DocumentSurface(
+            name="b", query=_SlowQuery(), command=new_b, to_update=to_update, chunk_size=10
+        )
+        driver = _driver([surface_a, surface_b], max_concurrency=2)
+        ctx = _ctx(state)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="cancel",
+                status="running",
+                surfaces=[
+                    {"name": "a", "surface_class": "rewrite"},
+                    {"name": "b", "surface_class": "rewrite"},
+                ],
+                updated_at=datetime.now(UTC),
+            )
+        )
+
+        with pytest.raises(CoreException):
+            await driver.execute(ctx, "cancel")
+
+        # The slow sibling must be cancelled before failure is recorded; it may not land
+        # a checkpoint or counter after status=failed.
+        await asyncio.sleep(0.35)
+        failed = await store.find_migration("cancel")
+        assert failed is not None and failed.status == "failed"
+        slow = next(item for item in failed.surfaces if item.name == "b")
+        assert (slow.done, slow.checkpoint, slow.rewritten) == (False, None, 0)
+
+        # A restart proceeds cleanly once the failing cause is gone.
+        fail_a[0] = False
+        await driver.execute(ctx, "cancel")
+        final = await store.find_migration("cancel")
+        assert final is not None and final.status == "completed"
+        slow_final = next(item for item in final.surfaces if item.name == "b")
+        assert slow_final.done is True and slow_final.rewritten == 2
+
     async def test_journal_and_record_hold_ids_and_counts_only(self) -> None:
         state = MockState()
         people = _old_store(state)
@@ -648,6 +768,58 @@ class TestCompromise:
                 CryptoMigrationStartRequestDTO(migration_id="c-cache", reason="compromise"),
             )
         assert caught.value.code == "crypto_migration.cache_not_emptied"
+
+    async def test_compromise_restart_checks_refusals_and_records_compromised_key(self) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 2)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)], compromised_key=OLD)
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="comp-restart",
+                status="failed",
+                reason="compromise",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+
+        # Refusals still hold when restarting an existing record.
+        with pytest.raises(CoreException) as no_attestation:
+            await driver.start(
+                ctx,
+                CryptoMigrationStartRequestDTO(migration_id="comp-restart", reason="compromise"),
+            )
+        assert no_attestation.value.code == "crypto_migration.cache_not_emptied"
+
+        same_key_driver = _driver([_doc_surface(new_people)], key=OLD, compromised_key=OLD)
+        with pytest.raises(CoreException) as same_key:
+            await same_key_driver.start(
+                ctx,
+                CryptoMigrationStartRequestDTO(
+                    migration_id="comp-restart",
+                    reason="compromise",
+                    redeploy_attested_at=datetime.now(UTC),
+                ),
+            )
+        assert same_key.value.code == "crypto_migration.compromised_key_target"
+
+        result = await driver.start(
+            ctx,
+            CryptoMigrationStartRequestDTO(
+                migration_id="comp-restart",
+                reason="compromise",
+                redeploy_attested_at=datetime.now(UTC),
+            ),
+        )
+        assert result.status == "completed"
+        assert result.compromised_key_id == OLD.key_id
 
     async def test_compromise_reencrypts_and_reports_earlier_captures_exposed(self) -> None:
         state = MockState()

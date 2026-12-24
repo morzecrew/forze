@@ -36,7 +36,6 @@ class CryptoMigrationSurfacePlanDTO(BaseDTO):
     count: int | None = None
     horizon: datetime | None = None
     finding_status: FindingStatus | None = None
-    finding_reason: str | None = None
 
 
 class CryptoMigrationPlanDTO(BaseDTO):
@@ -135,7 +134,6 @@ class CryptoMigrationVerifySurfaceDTO(BaseDTO):
     off_target: int = 0
     unobserved: int = 0
     synthetic: bool = False
-    evidence_component: str | None = None
 
 
 class CryptoMigrationVerifyDTO(BaseDTO):

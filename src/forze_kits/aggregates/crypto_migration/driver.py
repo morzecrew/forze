@@ -294,7 +294,6 @@ class CryptoMigrationDriver:
                             surface_class=SurfaceClass.NO_PATH.value,
                             owner=surface.owner,
                             finding_status=finding.status,
-                            finding_reason=finding.reason,
                         )
                     )
                 else:
@@ -320,17 +319,39 @@ class CryptoMigrationDriver:
                         surface_class=SurfaceClass.NO_PATH.value,
                         owner=surface.owner,
                         finding_status=finding.status,
-                        finding_reason=finding.reason,
                     )
                 )
 
-        return CryptoMigrationPlanDTO(
+        plan = CryptoMigrationPlanDTO(
             target_suites=sorted(str(suite) for suite in self.suites),
             target_key_id=self.key.key_id,
             surfaces=planned,
             preconditions=self._preconditions(request.reason),
             notice=COMPROMISE_NOTICE if request.reason == "compromise" else None,
         )
+
+        if not plan.target_suites:
+            raise exc.configuration(
+                "A crypto migration plan needs at least one target suite",
+                code="crypto_migration.target_suite_missing",
+            )
+
+        for item in plan.surfaces:
+            if item.finding_status == "fail" and not item.owner:
+                raise exc.internal(
+                    f"No-path surface {item.name!r} has a failing finding without an owner",
+                    code="crypto_migration.no_path_owner_missing",
+                )
+
+        for precondition in plan.preconditions:
+            if precondition.status == "fail":
+                logger.warning(
+                    "Crypto migration plan precondition failed",
+                    name=precondition.name,
+                    message=precondition.message,
+                )
+
+        return plan
 
     # ....................... #
 
@@ -467,7 +488,6 @@ class CryptoMigrationDriver:
                         off_target=report.off_target,
                         unobserved=report.unobserved,
                         synthetic=report.synthetic,
-                        evidence_component=surface.name,
                     )
                 )
 
@@ -521,7 +541,6 @@ class CryptoMigrationDriver:
                         off_target=report.off_target,
                         unobserved=report.unobserved,
                         synthetic=report.synthetic,
-                        evidence_component=surface.name,
                     )
                 )
 
@@ -720,6 +739,13 @@ class CryptoMigrationDriver:
                     "status": "running",
                     "error": None,
                     "reason": request.reason,
+                    "target_suite": next(iter(self.suites), None),
+                    "target_key_id": self.key.key_id,
+                    "compromised_key_id": (
+                        self.compromised_key.key_id
+                        if request.reason == "compromise" and self.compromised_key is not None
+                        else existing.compromised_key_id
+                    ),
                     "redeploy_attested_at": request.redeploy_attested_at,
                     "updated_at": utcnow(),
                 },
@@ -845,8 +871,10 @@ class CryptoMigrationDriver:
             finished += 1
             await self._safe_report(reporter, finished / total, name)
 
+        tasks = [asyncio.create_task(run_one(name, surface)) for name, surface in to_run]
+
         try:
-            await asyncio.gather(*(run_one(name, surface) for name, surface in to_run))
+            await asyncio.gather(*tasks)
             final = await store.mutate_migration(
                 migration_id,
                 lambda current_row: {
@@ -860,6 +888,15 @@ class CryptoMigrationDriver:
             await self._safe_finish(reporter)
 
         except BaseException as error:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+
+            if tasks:
+                # Await sibling cancellation before failed is final: no sibling may land a
+                # checkpoint or counter afterwards and race a restart.
+                await asyncio.gather(*tasks, return_exceptions=True)
+
             if isinstance(error, Exception):
                 latest = await store.find_migration(migration_id)
 
