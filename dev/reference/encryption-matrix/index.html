@@ -2421,6 +2421,35 @@
   
   
     <li class="md-nav__item">
+      <a href="../../running-in-prod/crypto-migration/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Crypto migration runbook
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../running-in-prod/operations-cli/" class="md-nav__link">
         
   
@@ -6375,6 +6404,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#migration-class" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Migration class
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7036,6 +7076,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Crypto census
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#migration-class" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Migration class
       </span>
     </span>
   </a>
@@ -7719,6 +7770,62 @@ forze's source, not your deployment, and is not part of the installed package.</
 </tr>
 </tbody>
 </table>
+<h2 id="migration-class">Migration class<a class="headerlink" href="#migration-class" title="Permanent link">&para;</a></h2>
+<p>The migration kit (<code>crypto_migration.plan</code>) classifies each surface as one of exactly three
+classes:</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Migration class</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Document specs with encrypted fields</td>
+<td>rewrite</td>
+<td><code>reencrypt_documents</code>; <code>to_update</code> supplied per spec (row 14)</td>
+</tr>
+<tr>
+<td>Storage specs with encryption</td>
+<td>rewrite</td>
+<td><code>reencrypt_objects</code> per prefix</td>
+</tr>
+<tr>
+<td>Sealed series</td>
+<td>rewrite</td>
+<td><code>SeriesAdminPort.reencrypt</code>; quarantined rows count as unreadable</td>
+</tr>
+<tr>
+<td>Sealed SQLite documents</td>
+<td>no path</td>
+<td>no <code>reencrypt</code> until RFC 0092 P2; keep the old key and report a finding</td>
+</tr>
+<tr>
+<td>Sealed SQLite token key and counters</td>
+<td>no path</td>
+<td>keep the old key; failing finding with an owner</td>
+</tr>
+<tr>
+<td>Outbox, broker messages, idempotency results, caches, snapshots, durable payloads</td>
+<td>expiry</td>
+<td>horizon from configured retention; unbounded retention becomes <code>no path</code></td>
+</tr>
+<tr>
+<td>Temporal histories</td>
+<td>expiry or no path</td>
+<td>no path unless the deployment declares retention</td>
+</tr>
+<tr>
+<td>Portability archives and backups</td>
+<td>no path</td>
+<td>operator-held legacy copies needing the old key until retired</td>
+</tr>
+</tbody>
+</table>
+<p>A <code>no path</code> surface is a failing finding with a named owner, never a silent gap. A rewrap
+changes no key and is not a migration or compromise remedy.</p>
 
 
 

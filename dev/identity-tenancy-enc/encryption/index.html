@@ -2100,6 +2100,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#the-migration-kit-plan-execute-verify" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The migration kit: plan, execute, verify
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#stopping-and-resuming-a-sweep" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -2755,6 +2766,35 @@
     
   
   Operation progress
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../running-in-prod/crypto-migration/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Crypto migration runbook
 
     
   </span>
@@ -7304,6 +7344,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#the-migration-kit-plan-execute-verify" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        The migration kit: plan, execute, verify
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#stopping-and-resuming-a-sweep" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7916,6 +7967,39 @@ which neither then reads nor reports. Run them while nothing deletes under the p
 run the verify again.</p>
 <p>Nothing else needs a sweep. Outbox rows drain as they relay, and idempotency results and
 search snapshots expire on their TTL.</p>
+<h3 id="the-migration-kit-plan-execute-verify">The migration kit: plan, execute, verify<a class="headerlink" href="#the-migration-kit-plan-execute-verify" title="Permanent link">&para;</a></h3>
+<p>The kit in <code>forze_kits.aggregates.crypto_migration</code> puts three governed verbs around those
+primitives. <code>build_crypto_migration_registry</code> serves <code>crypto_migration.plan</code>,
+<code>.start</code>, <code>.status</code> and <code>.verify</code> through <code>forze ops</code>, HTTP and <abbr title="Model Context Protocol">MCP</abbr> behind required
+authorization:</p>
+<ul>
+<li><strong>Plan</strong> reads no stored value. It classifies every surface as <code>rewrite</code>, <code>expiry</code> or
+  <code>no path</code>, counts rows or objects, reports expiry horizons from configured retention, and
+  turns every <code>no path</code> surface into a failing finding with an owner. Unbounded retention is
+  reclassified <code>no path</code>.</li>
+<li><strong>Execute</strong> runs the sweeps resumably through a durable run: checkpoints and counters are
+  updated by CAS in the kit-owned migration record (<code>crypto_migration_record_spec</code>), the
+  durable run supplies lease, fencing and resume, <code>on_batch</code> checkpoints each batch,
+  <code>read_back</code> is on, and unopenable or contended items are isolated. Surfaces run
+  concurrently up to the settled <code>max_concurrency</code> (4), while each surface walks its keyset
+  sequentially. <abbr title="Key Management Service">KMS</abbr> throttling is retried with patient backoff under the <abbr title="Key Management Service">KMS</abbr> port's
+  <code>RateLimitStrategy</code>; it never falls back.</li>
+<li><strong>Verify</strong> is <code>verify_documents</code> / <code>verify_objects</code> under the envelope census, passing only
+  as the conjunction documented below. Each run emits <code>CryptoEvidence</code> per rewrite surface
+  into RFC 0099's inventory without key ids. Verify before execute is the survey.</li>
+</ul>
+<p>Compromise mode refuses a target equal to the compromised key and refuses until a redeploy
+has emptied every replica's key cache; it re-encrypts payloads with fresh data keys and
+states that earlier captures stay exposed. A rewrap changes no key and is never a compromise
+remedy.</p>
+<p>A tenant provisioner with <code>allow_deletion=True</code> destroys a KEK only on a passing retirement
+record read through the core <code>retirement_proof</code> callable. The core <code>RetirementRecord</code> and
+<code>retirement_gate_passes</code> require a passing live verify, a passing independent restore verify
+with the old key absent, retention approval accounting every retained backup, no open
+<code>no path</code> exception and an explicit operator action. Without a passing record, <code>deprovision</code>
+leaves the key, records a pending retirement and lets teardown continue; <code>allow_deletion=True</code>
+without a <code>retirement_proof</code> refuses at construction. The <a href="../../running-in-prod/crypto-migration/">crypto migration
+runbook</a> covers the procedure.</p>
 <h3 id="stopping-and-resuming-a-sweep">Stopping and resuming a sweep<a class="headerlink" href="#stopping-and-resuming-a-sweep" title="Permanent link">&para;</a></h3>
 <p>A sweep walks its surface in one fixed order, documents by id and objects by key, so a
 run can stop anywhere and the next one can start where it stopped. Store the report

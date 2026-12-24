@@ -19,7 +19,7 @@
       
       
       
-        <link rel="prev" href="../operation-progress/">
+        <link rel="prev" href="../crypto-migration/">
       
       
         <link rel="next" href="../upgrading-forze-tables/">
@@ -2442,6 +2442,35 @@
                   
   
   
+  
+  
+    <li class="md-nav__item">
+      <a href="../crypto-migration/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  Crypto migration runbook
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
     
   
   
@@ -2585,6 +2614,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         Ship it inside your own CLI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#crypto-migration-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto migration operations
       </span>
     </span>
   </a>
@@ -7072,6 +7112,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#crypto-migration-operations" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Crypto migration operations
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7389,6 +7440,55 @@ credentials an operation's frames hold.</p>
 </div>
 <p>The output contract, every option, and the error codes the CLI adds are in the
 <a href="../../reference/ops-cli/">Operations CLI reference</a>.</p>
+<h2 id="crypto-migration-operations">Crypto migration operations<a class="headerlink" href="#crypto-migration-operations" title="Permanent link">&para;</a></h2>
+<p><code>build_crypto_migration_registry</code> adds four operations under your namespace, behind the
+guards you bind (required authorization, as the durable run admin registry):</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Kind</th>
+<th>Input</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>crypto_migration.plan</code></td>
+<td>query</td>
+<td><code>reason</code>, optional <code>surfaces</code></td>
+<td>surface classes, counts, expiry horizons, no-path findings with owners, preconditions</td>
+</tr>
+<tr>
+<td><code>crypto_migration.start</code></td>
+<td>command</td>
+<td><code>migration_id</code>, <code>reason</code>, optional <code>surfaces</code>, compromise <code>redeploy_attested_at</code></td>
+<td>durable run record state</td>
+</tr>
+<tr>
+<td><code>crypto_migration.status</code></td>
+<td>query</td>
+<td><code>migration_id</code></td>
+<td>record status, checkpoints, counters, unreadable item ids and codes</td>
+</tr>
+<tr>
+<td><code>crypto_migration.verify</code></td>
+<td>command</td>
+<td>optional <code>surfaces</code>, <code>reason</code>, <code>no_path_exceptions</code></td>
+<td>per-surface verdict, failures and item ids; <code>synthetic</code> on a mock <abbr title="Key Management Service">KMS</abbr></td>
+</tr>
+</tbody>
+</table>
+<p>For example:</p>
+<div class="highlight"><pre><span></span><code><span class="gp">$ </span>forze<span class="w"> </span>ops<span class="w"> </span>call<span class="w"> </span>crypto_migration.plan<span class="w"> </span>--input<span class="w"> </span><span class="s1">'{"reason": "rotation"}'</span>
+<span class="gp">$ </span>forze<span class="w"> </span>ops<span class="w"> </span>call<span class="w"> </span>crypto_migration.start<span class="w"> </span>--input<span class="w"> </span><span class="s1">'{"migration_id": "2027-01", "reason": "rotation"}'</span>
+<span class="gp">$ </span>forze<span class="w"> </span>ops<span class="w"> </span>call<span class="w"> </span>crypto_migration.status<span class="w"> </span>--input<span class="w"> </span><span class="s1">'{"migration_id": "2027-01"}'</span>
+<span class="gp">$ </span>forze<span class="w"> </span>ops<span class="w"> </span>call<span class="w"> </span>crypto_migration.verify<span class="w"> </span>--input<span class="w"> </span><span class="s1">'{}'</span>
+</code></pre></div>
+<p><code>workspace</code> is not a CLI command of its own: the kit cannot be imported by <code>forze_cli</code>; expose
+the registry in your <code>OpsApp</code> so the same governed invocation path serves the CLI, HTTP and
+<abbr title="Model Context Protocol">MCP</abbr>. See the <a href="../crypto-migration/">crypto migration runbook</a> for the cutover, compromise mode
+and retirement procedure.</p>
 
 
 
@@ -7429,7 +7529,7 @@ credentials an operation's frames hold.</p>
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../operation-progress/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Operation progress">
+          <a href="../crypto-migration/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Crypto migration runbook">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></svg>
@@ -7439,7 +7539,7 @@ credentials an operation's frames hold.</p>
                 Previous
               </span>
               <div class="md-ellipsis">
-                Operation progress
+                Crypto migration runbook
               </div>
             </div>
           </a>
