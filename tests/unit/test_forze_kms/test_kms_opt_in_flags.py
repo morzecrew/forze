@@ -16,17 +16,33 @@ pytestmark = pytest.mark.unit
 # ----------------------- #
 
 
+async def _proof(key_ref: object) -> bool:
+    return True
+
+
 @pytest.mark.parametrize(
     ("cls", "flag", "required", "optional"),
     [
         flag_case(
-            AwsKmsTenantProvisioner, "allow_deletion", client=MagicMock(), directory=MagicMock()
+            AwsKmsTenantProvisioner,
+            "allow_deletion",
+            client=MagicMock(),
+            directory=MagicMock(),
+            retirement_proof=_proof,
         ),
         flag_case(
-            GcpKmsTenantProvisioner, "allow_deletion", client=MagicMock(), directory=MagicMock()
+            GcpKmsTenantProvisioner,
+            "allow_deletion",
+            client=MagicMock(),
+            directory=MagicMock(),
+            retirement_proof=_proof,
         ),
         flag_case(
-            YcKmsTenantProvisioner, "allow_deletion", client=MagicMock(), directory=MagicMock()
+            YcKmsTenantProvisioner,
+            "allow_deletion",
+            client=MagicMock(),
+            directory=MagicMock(),
+            retirement_proof=_proof,
         ),
         flag_case(GcpKmsClient, "allow_insecure_emulator"),
     ],
