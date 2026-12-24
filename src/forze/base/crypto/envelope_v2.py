@@ -292,11 +292,12 @@ def parse_whole_fields(blob: bytes) -> dict[str, object]:
         raise _bad_encoding("Malformed envelope: text field is not valid encoding") from None
 
     wrap = _wrap_byte(wrap_raw)
-    ciphertext = blob[end:]
     max_ciphertext = int(descriptor.limits["max_payload"]) + int(descriptor.parameters["tag"])
 
-    if len(ciphertext) > max_ciphertext:
+    if len(blob) - end > max_ciphertext:
         raise noncanonical("Envelope payload exceeds the suite's max_payload")
+
+    ciphertext = blob[end:]
 
     return {
         "descriptor": descriptor,

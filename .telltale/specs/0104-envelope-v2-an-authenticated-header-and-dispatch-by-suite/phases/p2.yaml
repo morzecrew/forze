@@ -154,3 +154,15 @@ entries:
     - A20: removed unused logger import from contracts/crypto/cipher.py; removed the logger monkeypatch fixture/params from test_suite_dispatch.py since the P1 warning is gone; PR #1247 body rewritten to the repo template with no-issue note.
     - A21: encryption.md now states the accepted fallback (a policy naming no AEAD-storage suites does not govern envelope read/issue and keeps wired v1 default; row 29 applies to policies naming AEAD-storage suites) and documents key_namespace derivation from KEY_WRAP evidence implementation (coarser than aws-kms:<region> examples; KMS port exposes no provider string; override via key_namespace). envelope-format.md aligned.
     Regression tests: 238 passed (envelope_v2, suite_dispatch, v2 storage, crypto assurance wiring, authn crypto evidence, assert/census guards).
+- n: 10
+  at: "2026-12-24T14:10:27Z"
+  note: |-
+    Bot round @7f3e9a7 fixes (F5-F11):
+    - F5: deleted unused SuiteDispatch.readable_chunked; deleted SecurityFloorState.admit_label and its test (removal intentional after keyring moved to floor.admit(suite); no whitelist/config touched). vulture -> 0 findings.
+    - F6: EnvelopeCipher and Keyring crypto_evidence now pass the selected issue opener (opener_for_issue) to aead_storage_evidence; wired AES + ChaCha issue policy reports ChaCha20Poly1305Aead.
+    - F7: CryptoDepsModule._plaintext_in_force resolves SuiteDispatch issue suite + selected opener and passes both into plaintext acceptance evidence.
+    - F8: ChunkedStreamOpener reverted to v1 base surface; optional v2 extension split into ChunkedStreamOpenerV2; adapter uses guarded getattr(opener, "is_v2", False) + cast; test proves a v1-only opener (no v2 attrs) serves a chunked range.
+    - F9: _PerCallAead detects whether the inner seal declares nonce (or **kwargs) BEFORE calling; internal TypeError propagates; legacy no-nonce wrapper still falls back to framework construction. Tests cover both.
+    - F10: parse_whole_fields compares payload length to max_ciphertext before slicing blob[end:]; guard test proves no payload slice on oversized input.
+    - F11: evaluated deferred to RFC 0105 P3/release-C per design §5.5 (durable rollback floor + fleet reader-generation evidence); P2 already enforces issue-time min_reader_generation refusal and v1 default; tracker issue #1249 filed and disposition comment posted on PR #1247.
+    Checks: mypy src -> Success 0 errors; vulture -> 0 findings; ruff check/format changed files clean; targeted regression pytest -> 2230 passed, 1 skipped.

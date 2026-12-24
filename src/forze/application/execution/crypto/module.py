@@ -37,7 +37,7 @@ from forze.application.contracts.crypto import (
     SecurityFloorDepKey,
     key_backend_evidence,
 )
-from forze.application.contracts.crypto.cipher import aead_storage_evidence
+from forze.application.contracts.crypto.cipher import SuiteDispatch, aead_storage_evidence
 from forze.application.contracts.crypto.floor import DEFAULT_MAX_GRANT
 from forze.application.contracts.crypto.plaintext import plane_of
 from forze.application.contracts.deps import DepKey, Deps
@@ -446,6 +446,14 @@ class CryptoDepsModule:
         now = utcnow()
         acceptance = self.plaintext.in_force(now)
         backend = key_backend_evidence(self.kms)
+        suites = SuiteDispatch(
+            self.aead,
+            self.required_crypto,
+            self.min_reader_generation,
+            require_chunked_issue=False,
+        )
+        issue = suites.issue_whole
+        opener = suites.opener_for_issue(issue)
         refused = frozenset({CryptoProperty.PLAINTEXT_REFUSED})
         sources = [("*", acceptance.default == "reject")]
         sources.extend((allowance.source, False) for allowance in acceptance.allow)
@@ -458,7 +466,11 @@ class CryptoDepsModule:
                 attrs.evolve(record, observed_properties=refused if rejects else frozenset())
                 for source, rejects in sources
                 for record in aead_storage_evidence(
-                    f"plaintext:{source}", self.aead, backend, chunked=False
+                    f"plaintext:{source}",
+                    opener,
+                    backend,
+                    chunked=False,
+                    suite=issue.id,
                 )
             ),
         )

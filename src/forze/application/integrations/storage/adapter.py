@@ -7,6 +7,7 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing, suppress
 from datetime import datetime, timedelta
+from typing import cast
 from uuid import UUID
 
 import attrs
@@ -15,6 +16,7 @@ from forze.application.contracts.crypto import (
     TOLERATE,
     BytesCipherPort,
     ChunkedStreamOpener,
+    ChunkedStreamOpenerV2,
     PlaintextGate,
     StreamingBytesCipherPort,
 )
@@ -1283,7 +1285,7 @@ class ObjectStorageAdapter(
         )
         chunk_size = opener.chunk_size
 
-        if opener.is_v2:
+        if getattr(opener, "is_v2", False):
             return await self._chunked_download_range_v2(
                 bucket,
                 key,
@@ -1292,7 +1294,7 @@ class ObjectStorageAdapter(
                 raw_total=raw_total,
                 content_type=content_type,
                 filename=filename,
-                opener=opener,
+                opener=cast("ChunkedStreamOpenerV2", opener),
                 etag=etag,
             )
 
@@ -1384,7 +1386,7 @@ class ObjectStorageAdapter(
         raw_total: int,
         content_type: str,
         filename: str,
-        opener: ChunkedStreamOpener,
+        opener: ChunkedStreamOpenerV2,
         etag: str,
     ) -> RangedDownload:
         """Serve a v2 chunked object's range from its fixed-stride frames.
@@ -1469,7 +1471,7 @@ class ObjectStorageAdapter(
         self,
         bucket: str,
         key: str,
-        opener: ChunkedStreamOpener,
+        opener: ChunkedStreamOpenerV2,
         stride: int,
         index: int,
         last_index: int,

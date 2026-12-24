@@ -298,10 +298,6 @@ class SuiteDispatch:
     def readable_whole(self) -> frozenset[SuiteId]:
         return frozenset(self._table[0])
 
-    @property
-    def readable_chunked(self) -> frozenset[SuiteId]:
-        return frozenset(self._table[1])
-
     def opener_for_issue(self, descriptor: SuiteDescriptor) -> Aead:
         return _opener_for(descriptor, self.aead)
 
@@ -484,11 +480,12 @@ class EnvelopeCipher:
 
         backend = key_backend_evidence(self.kms)
         issue = self._suites.issue_whole
+        opener = self._suites.opener_for_issue(issue)
 
         return (
             *aead_storage_evidence(
                 f"crypto.envelope/{issue.encoding}",
-                self.aead,
+                opener,
                 backend,
                 chunked=False,
                 suite=issue.id,

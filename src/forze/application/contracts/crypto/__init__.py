@@ -107,6 +107,7 @@ from .plaintext import (
 from .ports import (
     BytesCipherPort,
     ChunkedStreamOpener,
+    ChunkedStreamOpenerV2,
     CryptoEvidenceLedgerPort,
     DeterministicFieldCipherPort,
     FieldCipherPort,
@@ -165,6 +166,7 @@ __all__ = [
     "BytesCipherPort",
     "FieldCipherPort",
     "ChunkedStreamOpener",
+    "ChunkedStreamOpenerV2",
     "KeyringPort",
     "StreamingBytesCipherPort",
     "DeterministicFieldCipherPort",

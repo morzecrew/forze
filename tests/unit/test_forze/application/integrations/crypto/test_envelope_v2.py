@@ -23,10 +23,12 @@ from forze.application.contracts.crypto import (
     StaticKeyDirectory,
     parse_envelope,
 )
+from forze.application.execution import CryptoDepsModule
 from forze.application.integrations.crypto import Keyring
 from forze.base.crypto import (
     SUITE_CATALOGUE,
     ChunkedStreamReader,
+    bind_aead,
     open_chunk_v2,
     parse_chunked_header_v2,
     parse_frame_v2,
@@ -836,3 +838,106 @@ async def test_a_stream_gets_a_fresh_data_key_never_reused_across_streams() -> N
     assert first != second
     assert await _drain(ring.decrypt_stream(_one(first), tenant=None)) == b"same plaintext"
     assert await _drain(ring.decrypt_stream(_one(second), tenant=None)) == b"same plaintext"
+
+
+# ....................... #
+
+
+async def test_evidence_names_the_selected_issue_opener_not_the_wired_aead() -> None:
+    policy = _policy(_V2_CHACHA, _V2_CHACHA)
+    keyring = _ring(
+        AesGcmAead(),
+        policy=policy,
+        min_reader_generation=2,
+    )
+    records = {r.component: r for r in keyring.crypto_evidence()}
+    assert records["crypto.keyring/fzev2"].configured_suite == "fzev2/chacha20-poly1305"
+    assert records["crypto.keyring/fzev2"].implementation == "ChaCha20Poly1305Aead"
+    assert records["crypto.keyring/fzec2"].configured_suite == "fzec2/chacha20-poly1305"
+    assert records["crypto.keyring/fzec2"].implementation == "ChaCha20Poly1305Aead"
+
+    cipher = EnvelopeCipher(
+        kms=MockKeyManagement(),
+        aead=AesGcmAead(),
+        policy=policy,
+        min_reader_generation=2,
+    )
+    (own, _backend) = cipher.crypto_evidence()
+    assert own.component == "crypto.envelope/fzev2"
+    assert own.configured_suite == "fzev2/chacha20-poly1305"
+    assert own.implementation == "ChaCha20Poly1305Aead"
+
+    # The module's plaintext acceptance evidence names the same resolved issue suite/opener.
+    module = CryptoDepsModule(
+        kms=MockKeyManagement(),
+        directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        aead=AesGcmAead(),
+        required_crypto=policy,
+        min_reader_generation=2,
+    )
+    acceptance = module._plaintext_in_force()  # pyright: ignore[reportPrivateUsage]
+    plaintext_records = acceptance.crypto_evidence()
+    assert plaintext_records
+    assert all(
+        record.component == "plaintext:*"
+        and record.configured_suite == "fzev2/chacha20-poly1305"
+        and record.implementation == "ChaCha20Poly1305Aead"
+        for record in plaintext_records
+    )
+
+
+async def test_aead_seal_legacy_signature_fallback_and_internal_type_error() -> None:
+    class _Legacy:
+        algorithm = "AES-256-GCM"
+
+        def seal(self, *, key: bytes, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
+            return AesGcmAead().seal(key=key, plaintext=plaintext, aad=aad)
+
+        def open(self, *, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
+            return AesGcmAead().open(key=key, nonce=nonce, ciphertext=ciphertext, aad=aad)
+
+    key = b"k" * 32
+    nonce = b"n" * 12
+    bound = bind_aead(_Legacy(), key)
+    plaintext = b"legacy"
+    _, ciphertext = bound.seal(plaintext=plaintext, aad=b"a", nonce=nonce)
+    assert AesGcmAead().open(key=key, nonce=nonce, ciphertext=ciphertext, aad=b"a") == plaintext
+
+    class _InternalTypeError:
+        algorithm = "AES-256-GCM"
+
+        def seal(
+            self,
+            *,
+            key: bytes,
+            plaintext: bytes,
+            aad: bytes = b"",
+            nonce: bytes | None = None,
+        ) -> tuple[bytes, bytes]:
+            raise TypeError("internal boom")
+
+        def open(self, *, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
+            raise AssertionError("not called")
+
+    with pytest.raises(TypeError, match="internal boom"):
+        bind_aead(_InternalTypeError(), key).seal(plaintext=b"x", aad=b"", nonce=nonce)
+
+
+def test_an_oversized_v2_payload_is_refused_before_the_payload_is_sliced() -> None:
+    huge_payload = 16 << 20
+    blob = _builder_whole(ciphertext=b"c" * (huge_payload + 17))
+    header_len = 9 + int.from_bytes(blob[7:9], "big")
+
+    class _Guard(bytes):
+        def __getitem__(self, key: object) -> object:
+            if isinstance(key, slice) and key.start == header_len and key.stop is None:
+                raise AssertionError("payload was sliced before the bounds check")
+            return super().__getitem__(key)  # type: ignore[index]
+
+    guarded = _Guard(blob)
+    # parse_whole_fields must compare the length first and refuse without slicing the payload.
+    with pytest.raises(CoreException) as refused:
+        from forze.base.crypto import parse_whole_fields
+
+        parse_whole_fields(guarded)  # type: ignore[arg-type]
+    assert _code(refused) == "core.crypto.envelope_noncanonical"

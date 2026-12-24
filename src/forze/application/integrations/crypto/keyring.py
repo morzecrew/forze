@@ -884,17 +884,20 @@ class Keyring:
         if chunked is None:
             raise exc.internal("keyring has no chunked issue suite")
 
+        whole_opener = self._suites.opener_for_issue(whole)
+        chunked_opener = self._suites.opener_for_issue(chunked)
+
         return (
             *aead_storage_evidence(
                 f"crypto.keyring/{whole.encoding}",
-                self._aead,
+                whole_opener,
                 backend,
                 chunked=False,
                 suite=whole.id,
             ),
             *aead_storage_evidence(
                 f"crypto.keyring/{chunked.encoding}",
-                self._aead,
+                chunked_opener,
                 backend,
                 chunked=True,
                 suite=chunked.id,

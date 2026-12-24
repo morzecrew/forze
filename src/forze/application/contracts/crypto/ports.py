@@ -305,6 +305,30 @@ class ChunkedStreamOpener(Protocol):
         """Byte length of the stream header (where the first frame begins)."""
         ...  # pragma: no cover
 
+    def open_frame(self, index: int, frame: ChunkFrame) -> bytes:
+        """Verify and decrypt the frame at position *index*.
+
+        :raises CoreException: ``validation`` on an authentication failure (tampered,
+            reordered — wrong *index* — or mis-flagged chunk).
+        """
+        ...  # pragma: no cover
+
+
+# ....................... #
+
+
+@runtime_checkable
+class ChunkedStreamOpenerV2(Protocol):
+    """The optional v2 extension of :class:`ChunkedStreamOpener`: authenticated-header
+    framing, fixed-stride non-final frames and the parsed v2 header. A protocol-conforming
+    v1 opener need not implement any of it."""
+
+    @property
+    def chunk_size(self) -> int: ...  # pragma: no cover
+
+    @property
+    def header_len(self) -> int: ...  # pragma: no cover
+
     @property
     def is_v2(self) -> bool:
         """Whether the stream is the v2 authenticated-header format."""
@@ -325,18 +349,12 @@ class ChunkedStreamOpener(Protocol):
         """The parsed v2 header, or ``None`` for a v1 stream."""
         ...  # pragma: no cover
 
-    def parse_frame(
-        self, data: bytes | bytearray, offset: int = 0
-    ) -> tuple[ChunkFrame | ChunkFrameV2, int]:
-        """Parse one frame from *data* at *offset* in this stream's format."""
+    def parse_frame(self, data: bytes | bytearray, offset: int = 0) -> tuple[ChunkFrameV2, int]:
+        """Parse one v2 frame from *data* at *offset*."""
         ...  # pragma: no cover
 
-    def open_frame(self, index: int, frame: ChunkFrame | ChunkFrameV2) -> bytes:
-        """Verify and decrypt the frame at position *index*.
-
-        :raises CoreException: ``validation`` on an authentication failure (tampered,
-            reordered — wrong *index* — or mis-flagged chunk).
-        """
+    def open_frame(self, index: int, frame: ChunkFrameV2) -> bytes:
+        """Verify and decrypt the v2 frame at position *index*."""
         ...  # pragma: no cover
 
 

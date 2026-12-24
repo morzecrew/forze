@@ -141,3 +141,63 @@ async def test_tampering_a_v2_frame_outside_a_range_keeps_the_range_readable_and
     )
     with pytest.raises(CoreException):
         await adapter.download_range(stored.key, start=0, end=10)
+
+
+class _V1OnlyOpener:
+    """A ChunkedStreamOpener implementing only the base v1 surface."""
+
+    def __init__(self, inner: object) -> None:
+        self._inner = inner
+        self.chunk_size = inner.chunk_size  # type: ignore[attr-defined]
+        self.header_len = inner.header_len  # type: ignore[attr-defined]
+
+    def open_frame(self, index: int, frame: object) -> bytes:
+        return self._inner.open_frame(index, frame)  # type: ignore[attr-defined,no-any-return]
+
+
+class _V1OnlyCipher:
+    """Delegates to a keyring but hides the optional v2 opener extension."""
+
+    def __init__(self, inner: Keyring) -> None:
+        self._inner = inner
+
+    async def encrypt_stream(self, plaintext: object, **kw: object) -> object:
+        return self._inner.encrypt_stream(plaintext, **kw)  # type: ignore[arg-type]
+
+    async def decrypt_stream(self, ciphertext: object, **kw: object) -> object:
+        return self._inner.decrypt_stream(ciphertext, **kw)  # type: ignore[arg-type]
+
+    async def open_chunked_stream(self, header_bytes: bytes, **kw: object) -> _V1OnlyOpener:
+        opener = await self._inner.open_chunked_stream(header_bytes, **kw)  # type: ignore[arg-type]
+        return _V1OnlyOpener(opener)
+
+
+async def test_a_v1_only_opener_still_serves_a_chunked_range(localfs: LocalFsClient) -> None:
+    v1 = ObjectStorageAdapter(
+        client=localfs,  # type: ignore[arg-type]
+        bucket_spec="bucket",
+        resolve_bucket=_resolve_bucket,
+        cipher=Keyring(
+            kms=MockKeyManagement(),
+            aead=AesGcmAead(),
+            directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+        ),
+    )
+    data = bytes((i * 5) % 256 for i in range(180))
+    stored = await v1.upload_stream(_pieces(data, 41), filename="v1.bin", chunk_size=64)
+
+    # A protocol-conforming v1 opener has no is_v2/tag_size/parse_frame attributes.
+    wrapped = ObjectStorageAdapter(
+        client=localfs,  # type: ignore[arg-type]
+        bucket_spec="bucket",
+        resolve_bucket=_resolve_bucket,
+        cipher=_V1OnlyCipher(
+            Keyring(
+                kms=MockKeyManagement(),
+                aead=AesGcmAead(),
+                directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+            )
+        ),
+    )
+    ranged = await wrapped.download_range(stored.key, start=10, end=130)
+    assert ranged.data == data[10:131]

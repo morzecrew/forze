@@ -15,7 +15,8 @@ implementation from ``forze_mock``.
 caller sealing or opening many values under it does not rebuild the cipher per value.
 """
 
-from typing import Protocol, final, runtime_checkable
+import inspect
+from typing import Any, Protocol, final, runtime_checkable
 
 import attrs
 
@@ -123,6 +124,20 @@ class _SupportsBind(Protocol):
 # ....................... #
 
 
+def _accepts_nonce(method: Any) -> bool:
+    """Whether *method* declares a ``nonce`` parameter (or accepts arbitrary keywords)."""
+
+    try:
+        parameters = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+    if "nonce" in parameters:
+        return True
+
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
+
 @final
 @attrs.define(slots=True, frozen=True)
 class _PerCallAead:
@@ -146,18 +161,15 @@ class _PerCallAead:
         if nonce is None:
             return self.aead.seal(key=self.key, plaintext=plaintext, aad=aad)
 
-        try:
+        if _accepts_nonce(self.aead.seal):
             return self.aead.seal(key=self.key, plaintext=plaintext, aad=aad, nonce=nonce)
 
-        except TypeError:
-            # A wrapper carrying a framework label may keep the old two-argument seal;
-            # the framework construction its label names seals the header-bound value.
-            from .ciphers import AesGcmAead, ChaCha20Poly1305Aead
+        # A wrapper carrying a framework label may keep the old two-argument seal;
+        # the framework construction its label names seals the header-bound value.
+        from .ciphers import AesGcmAead, ChaCha20Poly1305Aead
 
-            framework = (
-                AesGcmAead() if self.aead.algorithm == "AES-256-GCM" else ChaCha20Poly1305Aead()
-            )
-            return framework.seal(key=self.key, plaintext=plaintext, aad=aad, nonce=nonce)
+        framework = AesGcmAead() if self.aead.algorithm == "AES-256-GCM" else ChaCha20Poly1305Aead()
+        return framework.seal(key=self.key, plaintext=plaintext, aad=aad, nonce=nonce)
 
     # ....................... #
 
