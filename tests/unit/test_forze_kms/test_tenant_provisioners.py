@@ -453,6 +453,70 @@ async def test_aws_deprovision_without_a_passing_record_records_pending_retireme
     client.schedule_key_deletion.assert_not_awaited()
 
 
+async def test_deprovision_failure_keeps_the_proof_retryable_and_retries_deletion() -> None:
+    from forze.testing import context_from_deps
+    from forze_kits.aggregates.crypto_migration import (
+        MigrationRecordStore,
+        build_retirement_proof,
+        crypto_migration_record_spec,
+    )
+    from forze_mock import MockDepsModule, MockState
+
+    state = MockState()
+    ctx = context_from_deps(MockDepsModule(state=state)())
+    spec = crypto_migration_record_spec()
+    store = MigrationRecordStore(query=ctx.document.query(spec), command=ctx.document.command(spec))
+    key = await store.create_retirement("cmk-retry", pending=False)
+    await store.patch(
+        key,
+        {
+            "live_verified": True,
+            "restore_verified": True,
+            "retention_approved": True,
+            "retained_backups": ["b1"],
+            "accounted_backups": ["b1"],
+            "open_no_path_exceptions": [],
+            "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "updated_at": datetime.now(UTC),
+        },
+    )
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=build_retirement_proof(store))
+    client.find_key_id_by_alias = AsyncMock(return_value="cmk-retry")
+    client.schedule_key_deletion = AsyncMock(side_effect=RuntimeError("provider down"))
+
+    with pytest.raises(RuntimeError):
+        await provisioner.deprovision(_TENANT)
+
+    failed = await store.find_retirement("cmk-retry")
+    assert failed is not None and failed.consumed is False
+
+    client.schedule_key_deletion = AsyncMock()
+    await provisioner.deprovision(_TENANT)
+
+    client.schedule_key_deletion.assert_awaited_once_with("cmk-retry", pending_window_days=30)
+    consumed = await store.find_retirement("cmk-retry")
+    assert consumed is not None and consumed.consumed is True
+
+
+async def test_gcp_and_yc_provider_failure_releases_and_retries_deletion() -> None:
+    gcp_client, gcp = _gcp(allow_deletion=True, retirement_proof=_proof_ok)
+    gcp_client.destroy_crypto_key_versions = AsyncMock(side_effect=RuntimeError("down"))
+    with pytest.raises(RuntimeError):
+        await gcp.deprovision(_TENANT)
+    gcp_client.destroy_crypto_key_versions = AsyncMock(return_value=1)
+    await gcp.deprovision(_TENANT)
+    gcp_client.destroy_crypto_key_versions.assert_awaited_once()
+
+    yc_client, _, yc = _yc(allow_deletion=True, retirement_proof=_proof_ok)
+    yc_client.find_key_id_by_name = AsyncMock(return_value="abj-retry")
+    yc_client.delete_key = AsyncMock(side_effect=RuntimeError("down"))
+    with pytest.raises(RuntimeError):
+        await yc.deprovision(_TENANT)
+    yc_client.delete_key = AsyncMock()
+    await yc.deprovision(_TENANT)
+    yc_client.delete_key.assert_awaited_once_with("abj-retry")
+
+
 async def test_composite_teardown_continues_when_the_key_is_kept_pending() -> None:
     from forze.application.contracts.tenancy import CompositeTenantProvisioner
 

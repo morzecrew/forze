@@ -21,6 +21,8 @@ from forze.application.contracts.crypto import (
     KeyDirectoryPort,
     KeyRef,
     RetirementProof,
+    commit_retirement_proof,
+    release_retirement_proof,
 )
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
@@ -131,4 +133,10 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
             )
             return None
 
-        await self.client.transit_delete_key(key_ref.key_id)
+        try:
+            await self.client.transit_delete_key(key_ref.key_id)
+        except BaseException:
+            await release_retirement_proof(proof, key_ref)
+            raise
+        else:
+            await commit_retirement_proof(proof, key_ref)

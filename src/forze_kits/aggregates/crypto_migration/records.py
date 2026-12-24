@@ -18,7 +18,7 @@ from forze.application.contracts.document import (
     DocumentWriteTypes,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
-from forze.base.primitives import utcnow
+from forze.base.primitives import current_entropy_source, utcnow
 from forze.domain.models import BaseDTO, Document, ReadDocument
 
 # ----------------------- #
@@ -79,6 +79,8 @@ class CryptoMigrationRecordDoc(Document):
     operator_action_at: datetime | None = None
     pending_retirement: bool = False
     consumed: bool = False
+    claimed: bool = False
+    claim_token: str | None = None
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -107,6 +109,8 @@ class CryptoMigrationRecordCreate(BaseDTO):
     operator_action_at: datetime | None = None
     pending_retirement: bool = False
     consumed: bool = False
+    claimed: bool = False
+    claim_token: str | None = None
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -132,6 +136,8 @@ class CryptoMigrationRecordUpdate(BaseDTO):
     operator_action_at: datetime | None = None
     pending_retirement: bool | None = None
     consumed: bool | None = None
+    claimed: bool | None = None
+    claim_token: str | None = None
     updated_at: datetime | None = None
 
 
@@ -160,6 +166,8 @@ class CryptoMigrationRecord(ReadDocument):
     operator_action_at: datetime | None = None
     pending_retirement: bool = False
     consumed: bool = False
+    claimed: bool = False
+    claim_token: str | None = None
     updated_at: datetime
 
 
@@ -363,27 +371,133 @@ class MigrationRecordStore:
             await self.patch(row, {"pending_retirement": True, "updated_at": utcnow()})
 
     async def proof_for(self, key_id: str) -> bool:
-        row = await self.find_retirement(key_id)
+        """Claim a passing retirement record for one provider action.
 
-        if row is None:
-            await self.record_pending_retirement(key_id)
-            return False
+        A passing record is claimed atomically with a fresh token; concurrent callers see
+        the claim and get ``False``. The claim is consumed only after the provisioner
+        succeeds (``commit_retirement``) and released on provider failure
+        (``release_retirement``), so a failed deletion stays retryable.
+        """
 
-        if row.consumed:
-            return False
+        token = str(current_entropy_source().uuid4())
 
-        if retirement_gate_passes(self.retirement_record(row)):
-            await self.patch(row, {"consumed": True, "updated_at": utcnow()})
-            return True
+        for _ in range(_CAS_ATTEMPTS):
+            row = await self.find_retirement(key_id)
 
-        await self.record_pending_retirement(key_id)
-        return False
+            if row is None:
+                await self.record_pending_retirement(key_id)
+                return False
+
+            if row.consumed or row.claimed:
+                return False
+
+            if not retirement_gate_passes(self.retirement_record(row)):
+                await self.record_pending_retirement(key_id)
+                return False
+
+            try:
+                updated = await self.command.update(
+                    row.id,
+                    row.rev,
+                    CryptoMigrationRecordUpdate(
+                        claimed=True,
+                        claim_token=token,
+                        updated_at=utcnow(),
+                    ),
+                    merge=False,
+                )
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+                continue
+
+            return bool(updated.claim_token == token)
+
+        raise exc.internal(
+            f"Retirement claim for {key_id!r} did not converge",
+            code="crypto_migration.proof_claim_stalled",
+        )
+
+    async def commit_retirement(self, key_id: str) -> None:
+        """Consume the active claim after provider deletion succeeded (idempotent)."""
+
+        for _ in range(_CAS_ATTEMPTS):
+            row = await self.find_retirement(key_id)
+
+            if row is None or row.consumed or not row.claimed:
+                return
+
+            try:
+                await self.command.update(
+                    row.id,
+                    row.rev,
+                    CryptoMigrationRecordUpdate(
+                        consumed=True,
+                        claimed=False,
+                        claim_token=None,
+                        updated_at=utcnow(),
+                    ),
+                    merge=False,
+                )
+                return
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+        raise exc.internal(
+            f"Retirement commit for {key_id!r} did not converge",
+            code="crypto_migration.retirement_commit_stalled",
+        )
+
+    async def release_retirement(self, key_id: str) -> None:
+        """Release the active claim after a provider failure (idempotent)."""
+
+        for _ in range(_CAS_ATTEMPTS):
+            row = await self.find_retirement(key_id)
+
+            if row is None or row.consumed or not row.claimed:
+                return
+
+            try:
+                await self.command.update(
+                    row.id,
+                    row.rev,
+                    CryptoMigrationRecordUpdate(
+                        claimed=False,
+                        claim_token=None,
+                        updated_at=utcnow(),
+                    ),
+                    merge=False,
+                )
+                return
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+        raise exc.internal(
+            f"Retirement release for {key_id!r} did not converge",
+            code="crypto_migration.retirement_release_stalled",
+        )
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class _RecordRetirementProof:
+    """Record-backed retirement proof with claim/commit/release lifecycle."""
+
+    store: MigrationRecordStore
+
+    async def __call__(self, key_ref: KeyRef) -> bool:
+        return await self.store.proof_for(key_ref.key_id)
+
+    async def commit(self, key_ref: KeyRef) -> None:
+        await self.store.commit_retirement(key_ref.key_id)
+
+    async def release(self, key_ref: KeyRef) -> None:
+        await self.store.release_retirement(key_ref.key_id)
 
 
 def build_retirement_proof(store: MigrationRecordStore) -> RetirementProof:
     """Build the core callable a tenant provisioner consults over this record store."""
 
-    async def retirement_proof(key_ref: KeyRef) -> bool:
-        return await store.proof_for(key_ref.key_id)
-
-    return retirement_proof  # type: ignore[return-value]
+    return _RecordRetirementProof(store=store)  # type: ignore[return-value]

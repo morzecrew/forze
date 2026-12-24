@@ -761,6 +761,17 @@ class CryptoMigrationDriver:
         if existing is not None and existing.status == "completed":
             return _status_dto(existing)
 
+        if (
+            existing is not None
+            and existing.reason is not None
+            and existing.reason != request.reason
+        ):
+            raise exc.precondition(
+                f"Migration {request.migration_id!r} started as {existing.reason!r}; "
+                f"refusing to restart it as {request.reason!r}",
+                code="crypto_migration.reason_mismatch",
+            )
+
         if request.reason == "compromise":
             self._check_compromise(request)
 
@@ -851,7 +862,11 @@ class CryptoMigrationDriver:
                     run_input,
                     idempotency_key=idempotency_key,
                 )
-            if run.status is not DurableRunStatus.COMPLETED:
+            if run.status not in (
+                DurableRunStatus.COMPLETED,
+                DurableRunStatus.PENDING,
+                DurableRunStatus.RUNNING,
+            ):
                 run_error = run.error or f"Durable migration run {run.status.value}"
         except CoreException as error:
             run_error = str(error)
@@ -871,13 +886,17 @@ class CryptoMigrationDriver:
             )
 
         if final.status == "running" and run_error is not None:
-            final = await store.patch(
-                final,
-                {
-                    "status": "failed",
-                    "error": run_error,
-                    "updated_at": utcnow(),
-                },
+            final = await store.mutate_migration(
+                request.migration_id,
+                lambda current: (
+                    {
+                        "status": "failed",
+                        "error": run_error,
+                        "updated_at": utcnow(),
+                    }
+                    if current.status == "running"
+                    else None
+                ),
             )
 
         return _status_dto(final)
@@ -1034,14 +1053,23 @@ class CryptoMigrationDriver:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
             if isinstance(error, Exception):
+                error_text = str(error)
                 latest = await store.find_migration(migration_id)
 
                 if latest is not None and latest.status != "completed":
-                    await store.patch(
-                        latest,
-                        {"status": "failed", "error": str(error), "updated_at": utcnow()},
+                    await store.mutate_migration(
+                        migration_id,
+                        lambda current: (
+                            {
+                                "status": "failed",
+                                "error": error_text,
+                                "updated_at": utcnow(),
+                            }
+                            if current.status != "completed"
+                            else None
+                        ),
                     )
-                await self._safe_fail(reporter, str(error))
+                await self._safe_fail(reporter, error_text)
 
             raise
 

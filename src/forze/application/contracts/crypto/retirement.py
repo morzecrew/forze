@@ -88,3 +88,23 @@ def retirement_gate_passes(record: RetirementRecord) -> bool:
     """Whether *record* satisfies the full destruction conjunction."""
 
     return record.approved
+
+
+async def commit_retirement_proof(proof: RetirementProof, key_ref: KeyRef) -> None:
+    """Tell a proof callable its authorized provider action succeeded and consume it.
+
+    Plain callables have no commit hook and are left as they are; the kit's record-backed
+    proof implements it so a passed proof is consumed only after deletion succeeds.
+    """
+
+    commit = getattr(proof, "commit", None)
+    if commit is not None:
+        await commit(key_ref)
+
+
+async def release_retirement_proof(proof: RetirementProof, key_ref: KeyRef) -> None:
+    """Release a claim held by *proof* after the provider action failed, so retry can pass."""
+
+    release = getattr(proof, "release", None)
+    if release is not None:
+        await release(key_ref)

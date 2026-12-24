@@ -14,7 +14,12 @@ from typing import final
 
 import attrs
 
-from forze.application.contracts.crypto import KeyRef, RetirementProof
+from forze.application.contracts.crypto import (
+    KeyRef,
+    RetirementProof,
+    commit_retirement_proof,
+    release_retirement_proof,
+)
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
@@ -120,4 +125,11 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
             )
             return None
 
-        await self.client.delete_key(key_id)
+        key_ref = KeyRef(key_id=key_id)
+        try:
+            await self.client.delete_key(key_id)
+        except BaseException:
+            await release_retirement_proof(proof, key_ref)
+            raise
+        else:
+            await commit_retirement_proof(proof, key_ref)

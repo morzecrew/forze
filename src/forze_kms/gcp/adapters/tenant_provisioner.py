@@ -22,6 +22,8 @@ from forze.application.contracts.crypto import (
     KeyDirectoryPort,
     KeyRef,
     RetirementProof,
+    commit_retirement_proof,
+    release_retirement_proof,
 )
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
@@ -129,4 +131,11 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
             )
             return None
 
-        await self.client.destroy_crypto_key_versions(key_name)
+        key_ref = KeyRef(key_id=key_name)
+        try:
+            await self.client.destroy_crypto_key_versions(key_name)
+        except BaseException:
+            await release_retirement_proof(proof, key_ref)
+            raise
+        else:
+            await commit_retirement_proof(proof, key_ref)

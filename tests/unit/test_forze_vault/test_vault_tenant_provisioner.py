@@ -290,3 +290,17 @@ async def test_vault_proof_is_keyed_by_deleted_target_and_other_key_refuses() ->
         tenant
     )
     client_b.transit_delete_key.assert_not_awaited()
+
+
+async def test_vault_provider_failure_releases_and_retries_deletion() -> None:
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=RuntimeError("down"))
+    tenant = _tenant()
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=_proof_ok)
+
+    with pytest.raises(RuntimeError):
+        await provisioner.deprovision(tenant)
+
+    client.transit_delete_key = AsyncMock()
+    await provisioner.deprovision(tenant)
+    client.transit_delete_key.assert_awaited_once_with(f"tenant-{tenant.tenant_id}")

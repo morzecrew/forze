@@ -7,6 +7,7 @@ import base64
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import UUID
@@ -18,7 +19,9 @@ from forze.application.contracts.crypto import (
     CryptoEvidenceDepKey,
     KeyRef,
     StaticKeyDirectory,
+    commit_retirement_proof,
 )
+from forze.application.contracts.durable.function import DurableRunStatus
 from forze.application.contracts.execution import BeforeStep
 from forze.application.contracts.resilience import BackoffStrategy, RetryStrategy
 from forze.application.contracts.series import SeriesReencryptReport
@@ -1206,6 +1209,9 @@ class TestRetirementRecord:
         )
         assert await proof(KeyRef(key_id="k1")) is True
         row = await store.find_retirement("k1")
+        assert row is not None and row.claimed is True and row.consumed is False
+        await commit_retirement_proof(proof, KeyRef(key_id="k1"))
+        row = await store.find_retirement("k1")
         assert row is not None and row.consumed is True
         assert await proof(KeyRef(key_id="k1")) is False
 
@@ -1945,3 +1951,132 @@ class TestBranchCoverage:
                 client=_MM(), directory=_MM(), retirement_proof="not-callable"
             )
         assert caught.value.code == "core.crypto.retirement_proof_invalid"
+
+
+# ....................... #
+# Round 8: active run status, conditional failure patch, proof claim
+
+
+class TestRound8Branches:
+    @pytest.mark.parametrize("status", [DurableRunStatus.PENDING, DurableRunStatus.RUNNING])
+    async def test_start_keeps_active_run_status_without_failing_record(
+        self, monkeypatch: pytest.MonkeyPatch, status: DurableRunStatus
+    ) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)])
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+
+        async def active_run(self: Any, *a: Any, **kw: Any) -> Any:
+            return SimpleNamespace(status=status, run_id="active-run", error=None)
+
+        monkeypatch.setattr(DurableFunctionRunner, "run_now", active_run)
+        result = await driver.start(
+            ctx, CryptoMigrationStartRequestDTO(migration_id=f"active-{status.value}")
+        )
+        assert result.status == "running"
+        row = await _store(ctx).find_migration(f"active-{status.value}")
+        assert row is not None and row.status == "running"
+
+    async def test_failure_patch_cannot_overwrite_concurrent_completion(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)])
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+        store = _store(ctx)
+
+        async def failing_run(self: Any, *a: Any, **kw: Any) -> Any:
+            raise exc.infrastructure("durable run failed")
+
+        injected = False
+        real_patch = MigrationRecordStore.patch
+
+        async def racing_patch(
+            self: MigrationRecordStore, row: Any, patch: dict[str, Any], **kw: Any
+        ) -> Any:
+            nonlocal injected
+            if not injected and patch.get("status") == "failed":
+                injected = True
+                fresh = await self.find_migration(row.migration_id)
+                assert fresh is not None
+                await real_patch(
+                    self,
+                    fresh,
+                    {"status": "completed", "updated_at": datetime.now(UTC)},
+                    attempts=1,
+                )
+            return await real_patch(self, row, patch, **kw)
+
+        monkeypatch.setattr(DurableFunctionRunner, "run_now", failing_run)
+        monkeypatch.setattr(MigrationRecordStore, "patch", racing_patch)
+        result = await driver.start(
+            ctx, CryptoMigrationStartRequestDTO(migration_id="race-complete")
+        )
+        assert result.status == "completed"
+        row = await store.find_migration("race-complete")
+        assert row is not None and row.status == "completed"
+
+    async def test_two_concurrent_proof_callers_claim_only_once(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        proof = build_retirement_proof(store)
+        await proof(KeyRef(key_id="race-key"))
+        row = await store.find_retirement("race-key")
+        assert row is not None
+        await store.patch(
+            row,
+            {
+                "live_verified": True,
+                "restore_verified": True,
+                "retention_approved": True,
+                "retained_backups": ["b1"],
+                "accounted_backups": ["b1"],
+                "open_no_path_exceptions": [],
+                "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        results = await asyncio.gather(
+            proof(KeyRef(key_id="race-key")),
+            proof(KeyRef(key_id="race-key")),
+        )
+        assert sorted(results) == [False, True]
+        after = await store.find_retirement("race-key")
+        assert after is not None
+        assert after.claimed is True
+        assert after.consumed is False
+
+    async def test_compromise_restart_cannot_downgrade_to_rotation(self) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)], compromised_key=OLD)
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="comp-failed",
+                status="failed",
+                reason="compromise",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as caught:
+            await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="comp-failed"))
+        assert caught.value.code == "crypto_migration.reason_mismatch"
