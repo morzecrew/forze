@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ...
+- **Progress, realtime and stored-file kits gain deps modules naming their framework document specs for startup validation.** `ProgressDepsModule`, `RealtimeDocumentsDepsModule` and `StoredFileDepsModule` register no port; each returns its helper's registry from `framework_specs()` with no app spec registry.
 
 ### Changed
 
