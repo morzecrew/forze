@@ -49,7 +49,9 @@ async def vault_client(vault_container):
 
 
 def _directory() -> TenantTemplateKeyDirectory:
-    return TenantTemplateKeyDirectory(template="tenant-{tenant_id}-cmk", default_key_id="app-cmk")
+    return TenantTemplateKeyDirectory(
+        template="tenant-{tenant_id}-cmk", default_key_id="app-cmk"
+    )
 
 
 async def _retirement_proof(key_ref: KeyRef) -> bool:
@@ -62,7 +64,9 @@ async def _retirement_proof(key_ref: KeyRef) -> bool:
 @pytest.mark.integration
 async def test_provisioned_tenant_key_encrypts_via_keyring(vault_client) -> None:
     directory = _directory()
-    provisioner = VaultTransitTenantProvisioner(client=vault_client, directory=directory)
+    provisioner = VaultTransitTenantProvisioner(
+        client=vault_client, directory=directory
+    )
     tenant = TenantIdentity(tenant_id=uuid4())
 
     # Onboard the tenant: its Transit key now exists.

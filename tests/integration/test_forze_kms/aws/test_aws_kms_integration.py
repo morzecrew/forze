@@ -40,7 +40,9 @@ async def _retirement_proof(key_ref: KeyRef) -> bool:
 
 
 @pytest.mark.integration
-async def test_generate_then_unwrap_round_trip(kms: AwsKmsKeyManagement, cmk_id: str) -> None:
+async def test_generate_then_unwrap_round_trip(
+    kms: AwsKmsKeyManagement, cmk_id: str
+) -> None:
     data_key = await kms.generate_data_key(KeyRef(key_id=cmk_id))
 
     assert len(data_key.plaintext) == 32  # AES-256 data key
@@ -59,7 +61,9 @@ async def test_generate_then_unwrap_round_trip(kms: AwsKmsKeyManagement, cmk_id:
 
 
 @pytest.mark.integration
-async def test_full_keyring_round_trip_against_kms(kms: AwsKmsKeyManagement, cmk_id: str) -> None:
+async def test_full_keyring_round_trip_against_kms(
+    kms: AwsKmsKeyManagement, cmk_id: str
+) -> None:
     keyring = Keyring(
         kms=kms,
         aead=AesGcmAead(),
@@ -123,8 +127,12 @@ async def test_per_tenant_keys_isolate_and_confused_deputy_is_rejected(
     async with kms_client.client() as c:
         cmk_a = (await c.create_key(Description="tenant-a"))["KeyMetadata"]["KeyId"]
         cmk_b = (await c.create_key(Description="tenant-b"))["KeyMetadata"]["KeyId"]
-        await c.create_alias(AliasName=f"alias/{tenant_a.tenant_id}", TargetKeyId=cmk_a)
-        await c.create_alias(AliasName=f"alias/{tenant_b.tenant_id}", TargetKeyId=cmk_b)
+        await c.create_alias(
+            AliasName=f"alias/{tenant_a.tenant_id}", TargetKeyId=cmk_a
+        )
+        await c.create_alias(
+            AliasName=f"alias/{tenant_b.tenant_id}", TargetKeyId=cmk_b
+        )
 
     directory = TenantTemplateKeyDirectory(
         template="alias/{tenant_id}",
@@ -246,7 +254,9 @@ async def test_migrating_a_tenant_to_a_new_kek(kms_client: AwsKmsClient) -> None
         )
 
     # 1. The tenant is provisioned on its v1 CMK and writes data.
-    old_dir = TenantTemplateKeyDirectory(template=old_template, default_key_id="alias/shared")
+    old_dir = TenantTemplateKeyDirectory(
+        template=old_template, default_key_id="alias/shared"
+    )
     await AwsKmsTenantProvisioner(client=kms_client, directory=old_dir).provision(tenant)
 
     written = await _keyring(old_dir).encrypt(b"tenant payload", tenant=tenant)
@@ -257,7 +267,9 @@ async def test_migrating_a_tenant_to_a_new_kek(kms_client: AwsKmsClient) -> None
         default_key_id="alias/shared",
         previous_template=old_template,
     )
-    await AwsKmsTenantProvisioner(client=kms_client, directory=overlap_dir).provision(tenant)
+    await AwsKmsTenantProvisioner(
+        client=kms_client, directory=overlap_dir
+    ).provision(tenant)
 
     migrating = _keyring(overlap_dir)
 
