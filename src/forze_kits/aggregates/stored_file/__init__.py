@@ -2,6 +2,7 @@
 
 from forze_kits.domain.stored_file.events import StoredFileOutboxPayload
 
+from .deps import StoredFileDepsModule
 from .dto import (
     CompleteStoredFileUploadRequestDTO,
     DownloadStoredFileRangeRequestDTO,
@@ -47,6 +48,7 @@ from .wiring import bind_stored_file_writes, freeze_stored_file_registry
 
 __all__ = [
     "StoredFileFacade",
+    "StoredFileDepsModule",
     "StoredFileKernelOp",
     "StoredFileOutboxPayload",
     "DEFAULT_PENDING_MAX_AGE",

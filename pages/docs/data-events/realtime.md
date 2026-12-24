@@ -141,6 +141,30 @@ the unacked backlog a reconnecting device reads: a growing tail means devices fa
 behind on acks, but a device that never reconnects, the kind that freezes the trim,
 records nothing.
 
+To have Postgres validate the bound mailbox and cursor tables at startup without a
+spec registry, pass `RealtimeDocumentsDepsModule` among the runtime's modules. It
+registers no port and names the same specs `realtime_document_contributions`
+catalogues; pass only the collections this deployment wires:
+
+```python
+from forze_kits.integrations.realtime import (
+    RealtimeDocumentsDepsModule,
+    realtime_cursor_spec,
+    realtime_mailbox_spec,
+)
+
+runtime = build_runtime(
+    [
+        *modules,
+        RealtimeDocumentsDepsModule(
+            mailbox=realtime_mailbox_spec(),
+            cursor=realtime_cursor_spec(),
+        ),
+    ],
+    lifecycle_steps=...,
+)
+```
+
 ## Where to go next
 
 - [Socket.IO integration](../integrations/socketio.md) — the full wiring: the

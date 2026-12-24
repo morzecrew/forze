@@ -293,6 +293,23 @@ runtime = build_runtime(
 `specs=` folds every contribution into one inventory, leaving each registry you
 pass untouched.
 
+Passing `ProgressDepsModule(spec=..., outbox_spec=...)` among the runtime's modules
+names the same specs as framework-owned for Postgres startup validation, with no
+spec registry and no inventory reconciliation. It registers no port; pass only the
+halves this deployment wires:
+
+```python
+from forze_kits.integrations.progress import ProgressDepsModule
+
+runtime = build_runtime(
+    [
+        *modules,
+        ProgressDepsModule(spec=job_record_spec(), outbox_spec=progress_outbox_spec()),
+    ],
+    lifecycle_steps=...,
+)
+```
+
 The job collection is catalogued **exportable** — nothing recomputes the history
 of what ran — while the transitions route is drained like any other outbox.
 
