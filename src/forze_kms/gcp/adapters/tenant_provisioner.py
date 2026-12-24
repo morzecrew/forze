@@ -21,6 +21,7 @@ import attrs
 from forze.application.contracts.crypto import (
     KeyDirectoryPort,
     KeyRef,
+    RetirementOperationPending,
     RetirementProof,
     commit_retirement_proof,
     release_retirement_proof,
@@ -139,6 +140,8 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
 
         try:
             await run_retirement_operation(proof, key_ref, _destroy)
+        except RetirementOperationPending:
+            raise
         except BaseException:
             await release_retirement_proof(proof, key_ref)
             raise

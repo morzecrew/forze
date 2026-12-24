@@ -407,3 +407,116 @@ async def test_vault_in_flight_delete_renews_claim_across_lease(
     await task
     row = await store.find_retirement(key_id)
     assert row is not None and row.consumed is True
+
+
+# ....................... #
+# Round 12: renewal resilience, bounded cancellation, DescribeKey failure
+
+
+class _FlakyRenewProof:
+    def __init__(self, inner, fail_count: int) -> None:
+        self.inner = inner
+        self.fail_count = fail_count
+        self.renew_calls = 0
+
+    async def __call__(self, key_ref: KeyRef) -> bool:
+        return await self.inner(key_ref)
+
+    @property
+    def renew_interval(self):
+        return self.inner.renew_interval
+
+    async def renew(self, key_ref: KeyRef) -> bool:
+        self.renew_calls += 1
+        if self.renew_calls <= self.fail_count:
+            raise RuntimeError("transient renew failure")
+        return await self.inner.renew(key_ref)
+
+    async def commit(self, key_ref: KeyRef) -> None:
+        await self.inner.commit(key_ref)
+
+    async def release(self, key_ref: KeyRef) -> None:
+        await self.inner.release(key_ref)
+
+
+@pytest.mark.parametrize("fail_count", [1, 3])
+async def test_vault_transient_renewal_errors_keep_the_claim_fenced(
+    monkeypatch: pytest.MonkeyPatch, fail_count: int
+) -> None:
+    import asyncio
+    from datetime import timedelta
+
+    import forze_kits.aggregates.crypto_migration.records as records_mod
+
+    monkeypatch.setattr(records_mod, "_RETIREMENT_CLAIM_LEASE", timedelta(seconds=0.2))
+    store, proof, tenant, key_id = await _approved_vault_store()
+    flaky = _FlakyRenewProof(proof, fail_count)
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def delete_key(name: str) -> None:
+        started.set()
+        await gate.wait()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=flaky)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    await asyncio.sleep(0.4)
+
+    from forze_kits.aggregates.crypto_migration import build_retirement_proof
+
+    assert flaky.renew_calls > fail_count
+    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+
+    gate.set()
+    await task
+    row = await store.find_retirement(key_id)
+    assert row is not None and row.consumed is True
+
+
+async def test_vault_hung_cancel_is_bounded_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from contextlib import suppress
+    from datetime import timedelta
+
+    import forze.application.contracts.crypto.retirement as retirement_mod
+
+    monkeypatch.setattr(retirement_mod, "_OPERATION_CANCEL_GRACE", 0.2, raising=False)
+    store, proof, tenant, key_id = await _approved_vault_store()
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def hungs(name: str) -> None:
+        started.set()
+        await gate.wait()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=hungs)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    task.cancel()
+    try:
+        done, _pending = await asyncio.wait({task}, timeout=1.5)
+        assert task in done
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.claimed is True
+        assert row.consumed is False
+        assert row.pending_retirement is True
+
+        # Recorded recovery path: once the lease has expired a retry may reclaim.
+        await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
+        from forze_kits.aggregates.crypto_migration import build_retirement_proof
+
+        assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is True
+    finally:
+        gate.set()
+        with suppress(BaseException):
+            await task

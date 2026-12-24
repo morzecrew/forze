@@ -22,6 +22,7 @@ import attrs
 from forze.application.contracts.crypto import (
     KeyDirectoryPort,
     KeyRef,
+    RetirementOperationPending,
     RetirementProof,
     commit_retirement_proof,
     release_retirement_proof,
@@ -156,9 +157,10 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
             return None
 
         key_ref = KeyRef(key_id=key_id)
-        state = await self.client.describe_key_state(key_id)
 
         async def _destroy() -> None:
+            state = await self.client.describe_key_state(key_id)
+
             if state not in (None, "PendingDeletion"):
                 await self.client.schedule_key_deletion(
                     key_id, pending_window_days=self.pending_window_days
@@ -167,6 +169,8 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
 
         try:
             await run_retirement_operation(proof, key_ref, _destroy)
+        except RetirementOperationPending:
+            raise
         except BaseException:
             await release_retirement_proof(proof, key_ref)
             raise

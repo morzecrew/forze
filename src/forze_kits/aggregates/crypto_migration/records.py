@@ -597,6 +597,9 @@ class _RecordRetirementProof:
         token = (self._tokens.get() or {}).get(key_ref.key_id)
         return await self.store.renew_retirement(key_ref.key_id, claim_token=token)
 
+    async def defer(self, key_ref: KeyRef) -> None:
+        await self.store.record_pending_retirement(key_ref.key_id)
+
     async def commit(self, key_ref: KeyRef) -> None:
         token = (self._tokens.get() or {}).get(key_ref.key_id)
         await self.store.commit_retirement(key_ref.key_id, claim_token=token)

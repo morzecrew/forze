@@ -92,6 +92,21 @@ def retirement_gate_passes(record: RetirementRecord) -> bool:
     return record.approved
 
 
+_OPERATION_CANCEL_GRACE: float = 5.0
+"""Seconds a cancelled call waits for an in-flight provider operation before returning.
+
+On timeout the claim is kept (not released) and pending retirement is recorded, so a
+hung provider call cannot authorize a concurrent delete and a retry path stays recorded.
+"""
+
+
+class RetirementOperationPending(asyncio.CancelledError):
+    """A cancelled provider operation may still be running; its claim was kept."""
+
+
+# ....................... #
+
+
 async def commit_retirement_proof(proof: RetirementProof, key_ref: KeyRef) -> None:
     """Tell a proof callable its authorized provider action succeeded and consume it.
 
@@ -112,6 +127,18 @@ async def release_retirement_proof(proof: RetirementProof, key_ref: KeyRef) -> N
         await release(key_ref)
 
 
+async def _record_pending(proof: RetirementProof, key_ref: KeyRef) -> None:
+    defer = getattr(proof, "defer", None)
+    if defer is not None:
+        with suppress(BaseException):
+            await defer(key_ref)
+
+
+def _consume_exception(task: asyncio.Task[None]) -> None:
+    with suppress(BaseException):
+        task.exception()
+
+
 async def run_retirement_operation(
     proof: RetirementProof,
     key_ref: KeyRef,
@@ -120,9 +147,10 @@ async def run_retirement_operation(
     """Run one provider deletion under the proof claim, fencing cancellation.
 
     Provider clients offload work to threads, so a cancelled await can leave the
-    destructive call running. Keep the claim renewed (when the proof supports renewal)
-    and wait for the operation to settle before letting cancellation propagate, so the
-    caller releases or commits only after the provider action has ended.
+    destructive call running. Keep the claim renewed (when the proof supports renewal),
+    retrying transient renewal errors with backoff, and wait up to the cancellation grace
+    for the operation to settle before letting cancellation propagate. On timeout the
+    claim is kept and pending retirement is recorded, so the caller must not release it.
     """
 
     task = asyncio.ensure_future(operation())
@@ -133,14 +161,28 @@ async def run_retirement_operation(
     if renew is not None and interval is not None:
 
         async def _renew_until_done() -> None:
+            normal = max(interval.total_seconds(), 0.001)
+            delay = normal
+            failures = 0
+
             while not task.done():
-                await asyncio.sleep(interval.total_seconds())
+                await asyncio.sleep(delay)
                 if task.done():
                     return
+
                 try:
-                    await renew(key_ref)
+                    renewed = await renew(key_ref)
                 except BaseException:
+                    failures += 1
+                    backoff = max(0.001, 0.05 * (2 ** min(failures, 10)))
+                    delay = min(max(normal / 2, 0.001), backoff)
+                    continue
+
+                if renewed is False:
                     return
+
+                failures = 0
+                delay = normal
 
         heartbeat = asyncio.create_task(_renew_until_done())
 
@@ -151,6 +193,23 @@ async def run_retirement_operation(
                 await asyncio.shield(task)
             except asyncio.CancelledError:
                 cancelled = True
+                deadline = asyncio.get_running_loop().time() + _OPERATION_CANCEL_GRACE
+
+                while not task.done():
+                    remaining = deadline - asyncio.get_running_loop().time()
+
+                    if remaining <= 0:
+                        break
+
+                    try:
+                        await asyncio.wait({task}, timeout=remaining)
+                    except asyncio.CancelledError:
+                        continue
+
+                if not task.done():
+                    await _record_pending(proof, key_ref)
+                    task.add_done_callback(_consume_exception)
+                    raise RetirementOperationPending from None
 
         task.result()
 

@@ -564,3 +564,52 @@ async def test_aws_retry_skips_schedule_when_key_is_already_pending_deletion() -
     client.describe_key_state.assert_awaited_once_with("cmk-123")
     client.schedule_key_deletion.assert_not_awaited()
     client.delete_alias.assert_awaited_once()
+
+
+async def test_aws_describe_key_state_failure_releases_claim_for_retry() -> None:
+    from forze.testing import context_from_deps
+    from forze_kits.aggregates.crypto_migration import (
+        MigrationRecordStore,
+        build_retirement_proof,
+        crypto_migration_record_spec,
+    )
+    from forze_mock import MockDepsModule, MockState
+
+    state = MockState()
+    ctx = context_from_deps(MockDepsModule(state=state)())
+    spec = crypto_migration_record_spec()
+    store = MigrationRecordStore(query=ctx.document.query(spec), command=ctx.document.command(spec))
+    key_id = "cmk-desc"
+    await store.create_retirement(key_id, pending=False)
+    row = await store.find_retirement(key_id)
+    assert row is not None
+    await store.patch(
+        row,
+        {
+            "live_verified": True,
+            "restore_verified": True,
+            "retention_approved": True,
+            "retained_backups": ["b1"],
+            "accounted_backups": ["b1"],
+            "open_no_path_exceptions": [],
+            "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "updated_at": datetime.now(UTC),
+        },
+    )
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=build_retirement_proof(store))
+    client.find_key_id_by_alias = AsyncMock(return_value=key_id)
+    client.describe_key_state = AsyncMock(side_effect=RuntimeError("describe down"))
+
+    with pytest.raises(RuntimeError):
+        await provisioner.deprovision(_TENANT)
+
+    failed = await store.find_retirement(key_id)
+    assert failed is not None
+    assert failed.claimed is False
+    assert failed.pending_retirement is True
+
+    client.describe_key_state = AsyncMock(return_value="Enabled")
+    await provisioner.deprovision(_TENANT)
+    client.schedule_key_deletion.assert_awaited_once()
+    consumed = await store.find_retirement(key_id)
+    assert consumed is not None and consumed.consumed is True

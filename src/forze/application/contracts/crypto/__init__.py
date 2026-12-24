@@ -113,6 +113,7 @@ from .ports import (
     SyncKeyManagementPort,
 )
 from .retirement import (
+    RetirementOperationPending,
     RetirementProof,
     RetirementProofCallable,
     RetirementRecord,
@@ -213,6 +214,7 @@ __all__ = [
     "ensure_evidence",
     "CryptoEvidenceLedgerPort",
     # key retirement
+    "RetirementOperationPending",
     "RetirementProof",
     "RetirementProofCallable",
     "RetirementRecord",
