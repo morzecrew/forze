@@ -14,13 +14,13 @@ marker so callers can cheaply distinguish ciphertext from legacy plaintext (see
 
 import base64
 import struct
-from typing import final
+from typing import cast, final
 
 import attrs
 
 from ..exceptions import exc
 from .envelope_v2 import PROVIDER_DEFAULT, WrapScheme, parse_whole_fields
-from .suites import SuiteId, v1_suite
+from .suites import SuiteDescriptor, SuiteId, v1_suite
 
 # ----------------------- #
 
@@ -323,10 +323,10 @@ def parse_envelope(blob: bytes) -> ParsedEnvelope:
 
     if blob[_HEADER.size - 1] == 2:
         fields = parse_whole_fields(blob)
-        descriptor = fields["descriptor"]
+        descriptor = cast("SuiteDescriptor", fields["descriptor"])
 
         return ParsedEnvelope(
-            suite=descriptor.id,  # type: ignore[union-attr]
+            suite=descriptor.id,
             key_namespace=fields["key_namespace"],  # type: ignore[arg-type]
             key_id=fields["key_id"],  # type: ignore[arg-type]
             key_version=fields["key_version"],  # type: ignore[arg-type]

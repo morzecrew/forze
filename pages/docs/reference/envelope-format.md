@@ -110,7 +110,7 @@ learns the body from the suite code before it reads the body.
 Every v2 header body begins with the same fixed-order fields, each appearing exactly once:
 
 ```text
-key_ns        name(u8)  ASCII    provider namespace of the KeyIdentity
+key_ns        name(u8)  ASCII    provider namespace (derived from KEY_WRAP evidence implementation)
 key_id        name(u16) UTF-8
 key_version   name(u8)  UTF-8    empty when the provider reports none
 wrap          u8                0 = provider default; 1 = provider context bound
@@ -119,7 +119,15 @@ wrapped_dek   name(u16) bytes
 
 There is no optional extension: a byte left over inside `header` after its last field is
 refused, and a new field means a new suite or a new version. `wrap` is `0` (provider default)
-today; `1` reserves provider-context binding, which is the opt-in P3 sub-protocol. The header never carries a tenant
+today; `1` reserves provider-context binding, which is the opt-in P3 sub-protocol.
+
+`key_ns` is a provider namespace, not a tenant or record id and not a key version. The v2
+writer derives it from the key backend's `KEY_WRAP` evidence implementation (`aws-kms`,
+`gcp-kms`, `yandex-cloud-kms`, `vault-transit`, `forze_mock`, `forze_kms.local`, …), falling
+back to the backend class qualname when no evidence is available; the `KeyManagementPort`
+exposes no richer provider string, so these values are coarser than the
+`aws-kms:<region>` / `local:<fingerprint>` examples of `KeyIdentity.provider`. A deployment
+can override it with `Keyring(key_namespace=…)` / `CryptoDepsModule(key_namespace=…)`. The header never carries a tenant
 id or a record id — scope is bound through the caller AAD and the provider context, as in v1.
 Purpose and algorithm are implied by the suite. The header is authenticated (tamper-evident),
 not hidden: key ids, including tenant-derived ones under a template directory, stay readable.
@@ -222,7 +230,7 @@ writer ceiling), `max_frames` fixed at 81920, `max_payload` fixed at 16 MiB; `ma
 | Bound | Settled value | Measurement |
 |---|---|---|
 | `max_header` | 2048 B | Largest valid body, filling every variable field to its bound: 1748 B whole, 1752 B chunked. |
-| `key_ns` | 128 B | Profile: `KeyIdentity.provider` examples `local:<sha256 hex>` = 70 B, `aws-kms:<region>` = 20 B, `vault:<mount>` = 13 B. |
+| `key_ns` | 128 B | Sized for `KeyIdentity.provider` examples `local:<sha256 hex>` = 70 B, `aws-kms:<region>` = 20 B, `vault:<mount>` = 13 B; the writer default derives a shorter namespace from `KEY_WRAP` evidence implementation. |
 | `key_id` | 512 B | Measured key-id templates: AWS alias 49 B, AWS ARN 75 B, CMK id 36 B; GCP resource name 85 B (115 B with a UUID tenant); Vault Transit name 43 B; YC minted id 20 B. |
 | `key_version` | 64 B | Vault `v11` = 3 B; YC version id (UUID) = 36 B. |
 | `wrapped_dek` | 1024 B | Measured wrapped data keys: mock 32 B, local KMS 93 B, Vault Transit 90 B at v11, AWS on floci 106 B, GCP emulator 172 B. |

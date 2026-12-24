@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
-from unittest.mock import MagicMock
 
 import attrs
 import pytest
@@ -157,14 +156,6 @@ class _UncataloguedAead:
 
     def open(self, *, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
         return AesGcmAead().open(key=key, nonce=nonce, ciphertext=ciphertext, aad=aad)
-
-
-@pytest.fixture
-def warnings(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    # The application logger is structlog-backed and writes past caplog, so it is patched.
-    spy = MagicMock()
-    monkeypatch.setattr(cipher_module, "logger", spy)
-    return spy
 
 
 # ....................... #
@@ -567,27 +558,21 @@ class TestAnUncataloguedAead:
         assert "Wire AesGcmAead or ChaCha20Poly1305Aead" in str(refused.value)
         assert "propose the construction upstream" in str(refused.value)
 
-    def test_a_framework_aead_or_one_carrying_a_framework_label_is_not_refused(
-        self, warnings: MagicMock
-    ) -> None:
+    def test_a_framework_aead_or_one_carrying_a_framework_label_is_not_refused(self) -> None:
         _ring(AesGcmAead())
         _ring(_OpenLog(ChaCha20Poly1305Aead(), []))
         EnvelopeCipher(kms=MockKeyManagement(), aead=ChaCha20Poly1305Aead())
-
-        assert warnings.warning.call_args_list == []
 
 
 # ....................... #
 
 
 class TestAReadSetThatLeavesOutTheReadersOwnSuites:
-    def test_a_read_set_with_matching_issue_suites_is_accepted(self, warnings: MagicMock) -> None:
+    def test_a_read_set_with_matching_issue_suites_is_accepted(self) -> None:
         _ring(AesGcmAead(), policy=_READS_AES)
         _ring(AesGcmAead(), policy=_READS_ALL_BUT_CHUNKED_CHACHA)
         _ring(ChaCha20Poly1305Aead(), policy=_READS_BOTH)
         EnvelopeCipher(kms=MockKeyManagement(), aead=AesGcmAead(), policy=_READS_AES)
-
-        assert warnings.warning.call_args_list == []
 
     def test_an_issue_suite_outside_the_read_set_is_refused_at_wiring(self) -> None:
         outside = CryptoPolicy(name="issue-outside-read", suites={"issue": _CHACHA, "read": _AES})

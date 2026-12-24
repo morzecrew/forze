@@ -10,6 +10,7 @@ plaintext length.
 from __future__ import annotations
 
 import struct
+from collections.abc import Iterator
 from enum import IntEnum
 from typing import Final, final
 
@@ -705,7 +706,7 @@ class ChunkedStreamReaderV2:
 
         return header
 
-    def take_frames(self):
+    def take_frames(self) -> Iterator[ChunkFrameV2]:
         header = self._header
 
         if header is None:

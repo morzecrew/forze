@@ -76,11 +76,15 @@ Which suites a keyring opens and writes depends on its policy:
   another AEAD raises `core.crypto.algorithm_mismatch`, and a v2 value is refused too (no
   policy reads v2).
 - **A policy** (`CryptoDepsModule(required_crypto=…)`, or `policy=` on a `Keyring` or an
-  `EnvelopeCipher`): the read set applies to every suite, including the wired AEAD's own.
-  A deployment migrating between AEADs or from v1 to v2 reads every suite in the set while old
-  values remain; a suite outside it is refused with `core.crypto.policy_denied` before any key
-  check or KMS call. A policy without `suites`, such as `COMPATIBLE`, reads every catalogued
-  envelope suite.
+  `EnvelopeCipher`): when it names AEAD-storage suites, its read set applies to every suite,
+  including the wired AEAD's own. A deployment migrating between AEADs or from v1 to v2 reads
+  every suite in the set while old values remain; a suite outside it is refused with
+  `core.crypto.policy_denied` before any key check or KMS call. A policy without `suites`, such
+  as `COMPATIBLE`, reads every catalogued envelope suite.
+- **A policy that names no AEAD-storage suites** (for example one that only lists `jws/*` or
+  `x25519mlkem768` suites for tokens or transport) does not govern envelope read or issue: the
+  keyring keeps the wired AEAD's v1 default for both, so other components reach their own policy
+  checks. Row 29 applies to every policy that names AEAD-storage suites.
 - **Issue set:** a policy with `suites` names exactly one AEAD-storage suite per framing for
   writing; wiring refuses an empty or ambiguous set (`core.crypto.policy_declaration`) and an
   issue suite outside the read set (`core.crypto.policy_denied`, row 29). Without a policy (or
@@ -94,6 +98,14 @@ tampered header, key id, nonce, chunk size or frame flag fails the open. The hea
 tamper-evident, not hidden — key ids stay readable, as in v1. Streams derive each frame's
 nonce from a per-stream nonce and the frame index under a fresh data key per stream, which the
 writer asserts; frames carry no nonce. v1 streams keep their per-frame random nonce.
+
+The v2 header's `key_ns` (provider namespace) is derived by the writer from the key backend's
+`KEY_WRAP` evidence implementation — for example `aws-kms`, `forze_mock` or `forze_kms.local`,
+which is coarser than the `aws-kms:<region>` or `local:<fingerprint>` examples in
+[Envelope format](../reference/envelope-format.md); the `KeyManagementPort` exposes no finer
+provider string. Override it with `Keyring(key_namespace=…)` or
+`CryptoDepsModule(key_namespace=…)` when a deployment wants its own namespace. It never carries
+a tenant or record id.
 
 An AEAD of your own, whose name the table does not know, is refused. Building a keyring or an
 `EnvelopeCipher` over it, or calling a `CryptoDepsModule` wired with it, raises `configuration`

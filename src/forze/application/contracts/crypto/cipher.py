@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Final, final
 
 import attrs
 
-from forze.application._logger import logger  # noqa: F401
 from forze.base.crypto import (
     CRYPTO_READER_GENERATION,
     SUITE_CATALOGUE,

@@ -146,3 +146,11 @@ entries:
     - test_assert_guard: replaced every assert statement in src changed by this task (envelope_v2.py, cipher.py, keyring.py, storage/adapter.py) with explicit exc.internal raises.
     - Policies that name only non-AEAD-storage suites (e.g. jws/transport/verify policies in assurance and authn tests): the keyring treats the suites mapping as not governing envelope read/issue and keeps the wired v1 pair, so other components reach their own policy_denied wiring refusals; policies that name AEAD-storage suites still enforce row 29 / issue-set selection, and COMPATIBLE (suites=None) still reads every catalogued envelope suite.
     Re-ran failing tests + changed packages: 2138 passed, 1 skipped (crypto, base crypto, contracts crypto, storage, search, census/determinism/assert guards, crypto assurance wiring, authn crypto evidence).
+- n: 9
+  at: "2026-12-24T13:54:33Z"
+  note: |-
+    Stage-2 r2 fixes (A19-A21):
+    - A19: mypy 2.3.0 on src -> Success, no issues found in 2390 source files. Fixed all 11 errors with real annotations: ChunkedStreamReaderV2.take_frames -> Iterator[ChunkFrameV2]; envelope.py cast descriptor to SuiteDescriptor; keyring v1 parse_frame gets bytes(data); ChunkedStreamOpener protocol gains is_v2/tag_size/frame_stride/v2_header/parse_frame and union frame types; FieldCipherPort.ensure_unwrapped accepts ParsedEnvelope | EncryptedEnvelope (fixes codec/snapshot).
+    - A20: removed unused logger import from contracts/crypto/cipher.py; removed the logger monkeypatch fixture/params from test_suite_dispatch.py since the P1 warning is gone; PR #1247 body rewritten to the repo template with no-issue note.
+    - A21: encryption.md now states the accepted fallback (a policy naming no AEAD-storage suites does not govern envelope read/issue and keeps wired v1 default; row 29 applies to policies naming AEAD-storage suites) and documents key_namespace derivation from KEY_WRAP evidence implementation (coarser than aws-kms:<region> examples; KMS port exposes no provider string; override via key_namespace). envelope-format.md aligned.
+    Regression tests: 238 passed (envelope_v2, suite_dispatch, v2 storage, crypto assurance wiring, authn crypto evidence, assert/census guards).

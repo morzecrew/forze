@@ -577,7 +577,7 @@ class _ChunkedStreamOpener:
 
             return parse_frame_v2(data, offset, header=self._v2_header)
 
-        return parse_frame(data, offset)
+        return parse_frame(bytes(data), offset)
 
     # ....................... #
 
