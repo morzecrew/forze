@@ -7272,8 +7272,8 @@ earlier release, is read under the old key only while the signer's or cipher's
 <td>accepted: <code>accept_v1</code> defaults to <code>True</code></td>
 </tr>
 <tr>
-<td>the next minor</td>
-<td>refused unless you pass <code>accept_v1=True</code></td>
+<td>the next minor (this release)</td>
+<td>refused by default; pass <code>accept_v1=True</code> for the last overlap release</td>
 </tr>
 <tr>
 <td>the release after</td>
@@ -7281,6 +7281,10 @@ earlier release, is read under the old key only while the signer's or cipher's
 </tr>
 </tbody>
 </table>
+<p>Since this release a version 1 token is refused unless the signer or cipher is
+constructed with <code>accept_v1=True</code>. That is a <strong>breaking change</strong> for anyone
+still holding a version 1 cursor minted before the upgrade: pagination restarts
+from page one.</p>
 <p>The overlap covers tokens, not the methods underneath. <code>sign</code>, <code>verify</code>, <code>seal</code>
 and <code>open</code> see no marker, so they use the version 2 key only: a version 1
 signature passed to <code>verify</code>, or a version 1 body passed to <code>open</code>, fails even
