@@ -143,8 +143,13 @@ earlier release, is read under the old key only while the signer's or cipher's
 | Release | Version 1 tokens |
 |---------|------------------|
 | the one that introduces version 2 | accepted: `accept_v1` defaults to `True` |
-| the next minor | refused unless you pass `accept_v1=True` |
+| the next minor (this release) | refused by default; pass `accept_v1=True` for the last overlap release |
 | the release after | refused: the version 1 branch is gone |
+
+Since this release a version 1 token is refused unless the signer or cipher is
+constructed with `accept_v1=True`. That is a **breaking change** for anyone
+still holding a version 1 cursor minted before the upgrade: pagination restarts
+from page one.
 
 The overlap covers tokens, not the methods underneath. `sign`, `verify`, `seal`
 and `open` see no marker, so they use the version 2 key only: a version 1

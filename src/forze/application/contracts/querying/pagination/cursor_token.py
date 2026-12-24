@@ -135,9 +135,9 @@ class CursorTokenSigner:
     secret: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(32))
     """Root secret; at least 32 bytes."""
 
-    accept_v1: bool = attrs.field(default=True, validator=attrs.validators.instance_of(bool))
-    """Whether decode still accepts a v1 token, signed under the raw secret. On by default in
-    this release, off by default in the next minor, removed in the release after."""
+    accept_v1: bool = attrs.field(default=False, validator=attrs.validators.instance_of(bool))
+    """Whether decode still accepts a v1 token, signed under the raw secret. Off by default;
+    opt in for the overlap release, removed in the release after."""
 
     _key: bytes = attrs.field(
         init=False,
@@ -239,9 +239,9 @@ class CursorTokenCipher:
     aead: Aead = attrs.field(factory=AesGcmAead, repr=False)
     """AEAD primitive (default AES-256-GCM); swap for ChaCha20-Poly1305 on non-AES-NI hosts."""
 
-    accept_v1: bool = attrs.field(default=True, validator=attrs.validators.instance_of(bool))
-    """Whether decode still opens a v1 token, sealed under the SHA-256 key. On by default in
-    this release, off by default in the next minor, removed in the release after."""
+    accept_v1: bool = attrs.field(default=False, validator=attrs.validators.instance_of(bool))
+    """Whether decode still opens a v1 token, sealed under the SHA-256 key. Off by default;
+    opt in for the overlap release, removed in the release after."""
 
     _key: bytes = attrs.field(
         init=False,

@@ -1,0 +1,13 @@
+# telltale: the log of phase 2 of spec 0115: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 115
+phase: 2
+entries:
+- n: 1
+  at: "2026-12-24T03:46:44Z"
+  plan: |-
+    Files: src/forze/application/contracts/querying/pagination/cursor_token.py (accept_v1 default False on signer and cipher, docstrings); tests/unit/test_forze/application/contracts/query/pagination/test_cursor_token.py (default-off refusal tests, explicit-True overlap, default evidence off, keep pinned vectors/parametrization/bool/equality); pages/docs/identity-tenancy-enc/cursor-tokens.md (overlap release note reflects v1 refused by default, opt-in True); CHANGELOG.md (one Unreleased bullet). Rows: 4/12 default schedule and bool/equality, 8 uniform error, 9 public methods no overlap, 11 evidence accept_v1 off default, 1/2/3 v2 derivation/markers untouched. Unsettled: docs table wording for current release, changelog wording — editorial; no load-bearing gap.
+- n: 2
+  at: "2026-12-24T03:48:24Z"
+  review: "0 findings: 0 fixed, 0 logged"
