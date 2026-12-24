@@ -1,5 +1,6 @@
 """The kit-owned migration and retirement record, its spec, and its CAS store."""
 
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal, final
 
@@ -381,13 +382,28 @@ class MigrationRecordStore:
                 patch["updated_at"] = utcnow()
             await self.patch(row, patch)
 
-    async def proof_for(self, key_id: str) -> bool:
+    async def proof_for(
+        self,
+        key_id: str,
+        claim_tokens: ContextVar[dict[str, str] | None] | None = None,
+    ) -> bool:
+        """Return whether a passing retirement record can authorize one deletion."""
+
+        passed, token = await self._claim_retirement(key_id)
+        if passed and token is not None and claim_tokens is not None:
+            tokens = dict(claim_tokens.get() or {})
+            tokens[key_id] = token
+            claim_tokens.set(tokens)
+        return passed
+
+    async def _claim_retirement(self, key_id: str) -> tuple[bool, str | None]:
         """Claim a passing retirement record for one provider action.
 
         A passing record is claimed atomically with a fresh token; concurrent callers see
         the claim and get ``False``. A claim older than the lease is stale (crash/kill or a
-        failed commit/release) and is reclaimable. Every non-consuming result records a
-        pending retirement, so a key left behind always has a normal retry path.
+        failed commit/release) and is reclaimable. Every non-consuming result except an
+        already consumed record records a pending retirement, so a key left behind always
+        has a normal retry path.
         """
 
         token = str(current_entropy_source().uuid4())
@@ -398,19 +414,18 @@ class MigrationRecordStore:
 
             if row is None:
                 await self.record_pending_retirement(key_id)
-                return False
+                return False, None
 
             if row.consumed:
-                await self.record_pending_retirement(key_id)
-                return False
+                return False, None
 
             if row.claimed and (now - row.updated_at) < _RETIREMENT_CLAIM_LEASE:
                 await self.record_pending_retirement(key_id)
-                return False
+                return False, None
 
             if not retirement_gate_passes(self.retirement_record(row)):
                 await self.record_pending_retirement(key_id)
-                return False
+                return False, None
 
             try:
                 updated = await self.command.update(
@@ -429,24 +444,30 @@ class MigrationRecordStore:
                 continue
 
             if updated.claim_token == token:
-                return True
+                return True, token
 
             await self.record_pending_retirement(key_id)
-            return False
+            return False, None
 
         raise exc.internal(
             f"Retirement claim for {key_id!r} did not converge",
             code="crypto_migration.proof_claim_stalled",
         )
 
-    async def commit_retirement(self, key_id: str) -> None:
-        """Consume the active claim after provider deletion succeeded (idempotent)."""
+    async def commit_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
+        """Consume the caller's own claim after provider deletion succeeded."""
+
+        if not claim_token:
+            return False
 
         for _ in range(_CAS_ATTEMPTS):
             row = await self.find_retirement(key_id)
 
             if row is None or row.consumed or not row.claimed:
-                return
+                return False
+
+            if row.claim_token != claim_token:
+                return False
 
             try:
                 await self.command.update(
@@ -461,7 +482,7 @@ class MigrationRecordStore:
                     ),
                     merge=False,
                 )
-                return
+                return True
             except CoreException as error:
                 if not _is_conflict(error):
                     raise
@@ -471,14 +492,20 @@ class MigrationRecordStore:
             code="crypto_migration.retirement_commit_stalled",
         )
 
-    async def release_retirement(self, key_id: str) -> None:
-        """Release the active claim after a provider failure (idempotent)."""
+    async def release_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
+        """Release the caller's own claim after a provider failure."""
+
+        if not claim_token:
+            return False
 
         for _ in range(_CAS_ATTEMPTS):
             row = await self.find_retirement(key_id)
 
             if row is None or row.consumed or not row.claimed:
-                return
+                return False
+
+            if row.claim_token != claim_token:
+                return False
 
             try:
                 await self.command.update(
@@ -492,7 +519,7 @@ class MigrationRecordStore:
                     ),
                     merge=False,
                 )
-                return
+                return True
             except CoreException as error:
                 if not _is_conflict(error):
                     raise
@@ -509,15 +536,20 @@ class _RecordRetirementProof:
     """Record-backed retirement proof with claim/commit/release lifecycle."""
 
     store: MigrationRecordStore
+    _tokens: ContextVar[dict[str, str] | None] = attrs.field(
+        factory=lambda: ContextVar("crypto_retirement_claim_tokens", default=None)
+    )
 
     async def __call__(self, key_ref: KeyRef) -> bool:
-        return await self.store.proof_for(key_ref.key_id)
+        return await self.store.proof_for(key_ref.key_id, claim_tokens=self._tokens)
 
     async def commit(self, key_ref: KeyRef) -> None:
-        await self.store.commit_retirement(key_ref.key_id)
+        token = (self._tokens.get() or {}).get(key_ref.key_id)
+        await self.store.commit_retirement(key_ref.key_id, claim_token=token)
 
     async def release(self, key_ref: KeyRef) -> None:
-        await self.store.release_retirement(key_ref.key_id)
+        token = (self._tokens.get() or {}).get(key_ref.key_id)
+        await self.store.release_retirement(key_ref.key_id, claim_token=token)
 
 
 def build_retirement_proof(store: MigrationRecordStore) -> RetirementProof:

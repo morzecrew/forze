@@ -20,6 +20,7 @@ from forze.application.contracts.crypto import (
     KeyRef,
     StaticKeyDirectory,
     commit_retirement_proof,
+    release_retirement_proof,
 )
 from forze.application.contracts.durable.function import DurableRunStatus
 from forze.application.contracts.execution import BeforeStep
@@ -2168,11 +2169,13 @@ class TestRound9ClaimRecovery:
                 raise exc.infrastructure("update failed")
 
         failing = MigrationRecordStore(query=store.query, command=_FailingUpdate())
+        token = (await store.find_retirement(key_id)).claim_token
+        assert token is not None
         with pytest.raises(CoreException):
             if operation == "commit":
-                await failing.commit_retirement(key_id)
+                await failing.commit_retirement(key_id, claim_token=token)
             else:
-                await failing.release_retirement(key_id)
+                await failing.release_retirement(key_id, claim_token=token)
         row = await store.find_retirement(key_id)
         assert row is not None and row.claimed is True and row.consumed is False
         await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
@@ -2180,3 +2183,105 @@ class TestRound9ClaimRecovery:
         await commit_retirement_proof(proof, KeyRef(key_id=key_id))
         consumed = await store.find_retirement(key_id)
         assert consumed is not None and consumed.consumed is True
+
+
+# ....................... #
+# Round 10: token-verified claim commit/release and consumed pending semantics
+
+
+class TestRound10ClaimFencing:
+    @staticmethod
+    async def _stale_reclaimed() -> tuple[MigrationRecordStore, Any, Any, str]:
+        store, _proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        proof_a = build_retirement_proof(store)
+        proof_b = build_retirement_proof(store)
+        assert await proof_a(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
+        assert await proof_b(KeyRef(key_id=key_id)) is True
+        return store, proof_a, proof_b, key_id
+
+    async def test_stale_release_cannot_clear_the_current_claim(self) -> None:
+        store, proof_a, _proof_b, key_id = await self._stale_reclaimed()
+        await release_retirement_proof(proof_a, KeyRef(key_id=key_id))
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.claimed is True
+        assert row.claim_token is not None
+        assert row.consumed is False
+        assert await build_retirement_proof(store)(KeyRef(key_id=key_id)) is False
+
+    async def test_stale_commit_cannot_consume_the_current_claim(self) -> None:
+        store, proof_a, proof_b, key_id = await self._stale_reclaimed()
+        await commit_retirement_proof(proof_a, KeyRef(key_id=key_id))
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.claimed is True
+        assert row.consumed is False
+        await commit_retirement_proof(proof_b, KeyRef(key_id=key_id))
+        consumed = await store.find_retirement(key_id)
+        assert consumed is not None and consumed.consumed is True
+
+    async def test_reclaim_during_commit_keeps_the_new_claim(self) -> None:
+        store, _proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        proof_a = build_retirement_proof(store)
+        assert await proof_a(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
+
+        real_command = store.command
+        injected = False
+
+        class _ReclaimDuringCommit:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, row_id: Any, rev: int, payload: Any, **kw: Any) -> Any:
+                nonlocal injected
+                if (
+                    not injected
+                    and getattr(payload, "consumed", None) is True
+                    and getattr(payload, "claimed", None) is False
+                ):
+                    injected = True
+                    fresh = await store.find_retirement(key_id)
+                    assert fresh is not None
+                    await real_command.update(
+                        fresh.id,
+                        fresh.rev,
+                        CryptoMigrationRecordUpdate(
+                            claimed=True,
+                            claim_token="token-b",
+                            updated_at=datetime.now(UTC),
+                        ),
+                        merge=False,
+                    )
+                return await real_command.update(row_id, rev, payload, **kw)
+
+        store.command = _ReclaimDuringCommit()
+        try:
+            await commit_retirement_proof(proof_a, KeyRef(key_id=key_id))
+        finally:
+            store.command = real_command
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.claimed is True
+        assert row.claim_token == "token-b"
+        assert row.consumed is False
+        assert injected is True
+
+    async def test_consumed_record_proof_does_not_record_pending(self) -> None:
+        store, _proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        proof = build_retirement_proof(store)
+        assert await proof(KeyRef(key_id=key_id)) is True
+        await commit_retirement_proof(proof, KeyRef(key_id=key_id))
+        consumed = await store.find_retirement(key_id)
+        assert consumed is not None and consumed.consumed is True
+        assert consumed.pending_retirement is False
+        assert await proof(KeyRef(key_id=key_id)) is False
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.consumed is True
+        assert row.pending_retirement is False
