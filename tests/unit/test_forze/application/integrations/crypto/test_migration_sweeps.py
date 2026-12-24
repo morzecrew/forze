@@ -821,3 +821,38 @@ async def test_a_data_error_from_the_throttled_fresh_read_is_isolated() -> None:
     assert report.read == 3
     assert report.unreadable_items == ()
     assert report.passed
+
+
+async def test_a_non_data_error_from_the_throttled_fresh_read_propagates() -> None:
+    state = MockState()
+    people = mock_documents(state)
+    await _seed(people, 2)
+
+    class _ThrottleThenInfra:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(people, name)
+
+        def find_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+            async def gen() -> AsyncIterator[Any]:
+                self.calls += 1
+                if self.calls == 1:
+                    raise exc.throttled("rate limited", code="rate_limited")
+                raise exc.infrastructure("backend down")
+                yield  # pragma: no cover
+
+            return gen()
+
+    async def retry(thunk: Any) -> Any:
+        return await thunk()
+
+    with pytest.raises(CoreException) as caught:
+        await verify_documents(
+            _ThrottleThenInfra(),
+            suites={WHOLE},
+            key=TARGET,
+            retry_throttled=retry,
+        )
+    assert caught.value.kind is ExceptionKind.INFRASTRUCTURE

@@ -8,6 +8,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import MagicMock
 from uuid import UUID
 
 import pytest
@@ -20,6 +21,7 @@ from forze.application.contracts.crypto import (
 )
 from forze.application.contracts.execution import BeforeStep
 from forze.application.contracts.resilience import BackoffStrategy, RetryStrategy
+from forze.application.contracts.series import SeriesReencryptReport
 from forze.application.contracts.storage.value_objects import UploadedObject
 from forze.application.execution import CryptoDepsModule, Deps
 from forze.application.execution.operations import run_operation
@@ -28,6 +30,8 @@ from forze.application.hooks.authz import AuthzBeforeAuthorize
 from forze.application.integrations.crypto import (
     READBACK_MISMATCH_CODE,
     InMemoryCryptoEvidenceLedger,
+    record_verify_evidence,
+    verify_documents,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import StrKeyNamespace
@@ -41,12 +45,15 @@ from forze_kits.aggregates.crypto_migration import (
     CryptoMigrationRecordCreate,
     CryptoMigrationRecordUpdate,
     CryptoMigrationStartRequestDTO,
+    CryptoMigrationStatusRequestDTO,
     CryptoMigrationVerifyRequestDTO,
     DocumentSurface,
     ExpirySurface,
     MigrationRecordStore,
     NoPathSurface,
     ObjectSurface,
+    SeriesSurface,
+    SurfaceClass,
     build_crypto_migration_registry,
     build_retirement_proof,
     crypto_migration_record_spec,
@@ -1302,3 +1309,639 @@ class TestOperations:
             registry, NS.key(CryptoMigrationKernelOp.PLAN), CryptoMigrationPlanRequestDTO(), ctx
         )
         assert plan.surfaces[0].count == 2
+
+
+# ....................... #
+# Coverage-focused branches
+
+
+class TestBranchCoverage:
+    def test_surface_classes(self) -> None:
+        assert DocumentSurface(name="d", query=object()).surface_class is SurfaceClass.REWRITE
+        assert ObjectSurface(name="o", query=object()).surface_class is SurfaceClass.REWRITE
+        assert SeriesSurface(name="s", admin=object()).surface_class is SurfaceClass.REWRITE
+        assert (
+            ExpirySurface(name="e1", owner="ops", retention=None).surface_class
+            is SurfaceClass.NO_PATH
+        )
+        assert (
+            ExpirySurface(name="e2", owner="ops", retention=timedelta(days=1)).surface_class
+            is SurfaceClass.EXPIRY
+        )
+        assert NoPathSurface(name="n", owner="ops").surface_class is SurfaceClass.NO_PATH
+
+    async def test_record_verify_evidence_with_and_without_ledger(self) -> None:
+        state = MockState()
+        people = _new_store(state)
+        await _seed(people, 1)
+        report = await verify_documents(people, suites={WHOLE}, key=NEW)
+        ledger = InMemoryCryptoEvidenceLedger()
+        recorded = record_verify_evidence(ledger, "people", report, target_suite=WHOLE)
+        assert [entry.component for entry in ledger.crypto_evidence()] == ["people"]
+        assert recorded.component == "people"
+        unrecorded = record_verify_evidence(None, "people", report)
+        assert unrecorded.component == "people"
+
+    async def test_patient_retry_honors_retry_hint(self) -> None:
+        from forze_kits.aggregates.crypto_migration.driver import _patient_retry
+
+        attempts = 0
+
+        async def call() -> str:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise exc.throttled("slow down", details={"retry_after": 0.0})
+            return "ok"
+
+        retry = _patient_retry(
+            RetryStrategy(
+                max_attempts=3,
+                backoff=BackoffStrategy(
+                    base=timedelta(milliseconds=1),
+                    max=timedelta(milliseconds=1),
+                    jitter="none",
+                ),
+                retry_on=frozenset({ExceptionKind.THROTTLED}),
+            )
+        )
+        assert await retry(call) == "ok"
+
+    async def test_plan_branches_unknown_series_empty_owner_and_target(self) -> None:
+        state = MockState()
+        driver = _driver(
+            [
+                SeriesSurface(name="series", admin=object()),
+                NoPathSurface(name="noowner", owner=""),
+            ]
+        )
+        with pytest.raises(CoreException) as unknown:
+            await driver.plan(_ctx(state), CryptoMigrationPlanRequestDTO(surfaces=["ghost"]))
+        assert unknown.value.code == "crypto_migration.surface_unknown"
+        with pytest.raises(CoreException) as no_owner:
+            await driver.plan(_ctx(state), CryptoMigrationPlanRequestDTO())
+        assert no_owner.value.code == "crypto_migration.no_path_owner_missing"
+
+        series_driver = _driver([SeriesSurface(name="series", admin=object())])
+        plan = await series_driver.plan(_ctx(state), CryptoMigrationPlanRequestDTO())
+        assert plan.surfaces[0].surface_class == "rewrite"
+
+        weird = _driver([object()])  # type: ignore[list-item]
+        with pytest.raises(CoreException) as invalid:
+            await weird.plan(_ctx(state), CryptoMigrationPlanRequestDTO())
+        assert invalid.value.code == "crypto_migration.surface_invalid"
+
+        empty_suites = CryptoMigrationDriver(
+            surfaces=(),
+            suites=frozenset(),
+            key=NEW,
+            record_spec=RECORD_SPEC,
+            max_concurrency=1,
+        )
+        with pytest.raises(CoreException) as no_target:
+            await empty_suites.plan(_ctx(state), CryptoMigrationPlanRequestDTO())
+        assert no_target.value.code == "crypto_migration.target_suite_missing"
+
+        compromise_driver = _driver([NoPathSurface(name="backups", owner="ops")])
+        plan = await compromise_driver.plan(
+            _ctx(state), CryptoMigrationPlanRequestDTO(reason="compromise")
+        )
+        assert any(p.status == "fail" for p in plan.preconditions)
+
+    async def test_plan_object_surface_pages_until_empty(self) -> None:
+        state = MockState()
+        state.storage_buckets.add("bucket")
+        storage = MockStorageAdapter(state=state, bucket="bucket")
+        for n in range(2):
+            await storage.upload(UploadedObject(filename=f"{n}.txt", data=b"x"))
+        driver = _driver([ObjectSurface(name="files", query=storage, page_size=1)])
+        plan = await driver.plan(_ctx(state), CryptoMigrationPlanRequestDTO())
+        assert plan.surfaces[0].count == 2
+        empty = _driver([ObjectSurface(name="files", query=storage, page_size=10, prefix="none/")])
+        plan_empty = await empty.plan(_ctx(state), CryptoMigrationPlanRequestDTO())
+        assert plan_empty.surfaces[0].count == 0
+
+    async def test_verify_expiry_nopath_series_and_unknown_branches(self) -> None:
+        state = MockState()
+        now = datetime.now(UTC)
+        driver = _driver(
+            [
+                SeriesSurface(name="series", admin=object()),
+                ExpirySurface(
+                    name="past",
+                    owner="ops",
+                    retention=timedelta(days=1),
+                    last_value_at=now - timedelta(days=2),
+                ),
+                ExpirySurface(
+                    name="future",
+                    owner="ops",
+                    retention=timedelta(days=1),
+                    last_value_at=now,
+                ),
+                ExpirySurface(
+                    name="unbounded_unused",
+                    owner="ops",
+                    retention=None,
+                    old_suite_used=False,
+                ),
+                NoPathSurface(name="unused", owner="ops", old_suite_used=False),
+                NoPathSurface(name="blocked", owner="ops", old_suite_used=True),
+            ]
+        )
+        report = await driver.verify(_ctx(state), CryptoMigrationVerifyRequestDTO())
+        by_name = {s.name: s for s in report.surfaces}
+        assert by_name["series"].verifier == "none"
+        assert by_name["past"].passed is True
+        assert by_name["future"].passed is False
+        assert by_name["unbounded_unused"].passed is True
+        assert by_name["unused"].passed is True
+        assert by_name["blocked"].passed is False
+        assert not report.passed
+
+        weird = _driver([object()])  # type: ignore[list-item]
+        with pytest.raises(CoreException) as invalid:
+            await weird.verify(_ctx(state), CryptoMigrationVerifyRequestDTO())
+        assert invalid.value.code == "crypto_migration.surface_invalid"
+
+    async def test_start_completed_conflict_and_compromise_branches(self) -> None:
+        state = MockState()
+        _new_store(state)
+        driver = _driver([_doc_surface(_new_store(state))])
+        ctx = _ctx(state)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="done",
+                status="completed",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        result = await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="done"))
+        assert result.status == "completed"
+
+        no_key = _driver([_doc_surface(_new_store(state))])
+        with pytest.raises(CoreException) as missing:
+            await no_key.start(
+                ctx,
+                CryptoMigrationStartRequestDTO(
+                    migration_id="comp-missing",
+                    reason="compromise",
+                    redeploy_attested_at=datetime.now(UTC),
+                ),
+            )
+        assert missing.value.code == "crypto_migration.compromised_key_missing"
+
+        future = datetime.now(UTC) + timedelta(minutes=5)
+        late = _driver(
+            [_doc_surface(_new_store(state))],
+            compromised_key=OLD,
+            compromised_at=future,
+        )
+        with pytest.raises(CoreException) as early:
+            await late.start(
+                ctx,
+                CryptoMigrationStartRequestDTO(
+                    migration_id="comp-early",
+                    reason="compromise",
+                    redeploy_attested_at=datetime.now(UTC),
+                ),
+            )
+        assert early.value.code == "crypto_migration.cache_not_emptied"
+
+        durable_registry, _runner, durable_deps = _durable_stack()
+        conflicting = _driver([_doc_surface(_new_store(state))])
+        conflicting.register(durable_registry)
+        real_create = MigrationRecordStore.create_migration
+
+        async def conflict_create(self: MigrationRecordStore, payload: Any) -> Any:
+            raise exc.conflict("raced", code="core.conflict")
+
+        dctx = _ctx(state, durable=durable_deps)
+        import forze_kits.aggregates.crypto_migration.records as records_mod
+
+        records_mod.MigrationRecordStore.create_migration = conflict_create  # type: ignore[method-assign]
+        try:
+            with pytest.raises(CoreException) as raced:
+                await conflicting.start(
+                    dctx, CryptoMigrationStartRequestDTO(migration_id="raced-start")
+                )
+            assert raced.value.code == "crypto_migration.already_running"
+        finally:
+            records_mod.MigrationRecordStore.create_migration = real_create  # type: ignore[method-assign]
+
+    async def test_status_execute_and_handler_missing_branches(self) -> None:
+        state = MockState()
+        driver = _driver([_doc_surface(_new_store(state))])
+        ctx = _ctx(state)
+        store = _store(ctx)
+        row = await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="status",
+                status="completed",
+                surfaces=[],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        status = await driver.status(ctx, CryptoMigrationStatusRequestDTO(migration_id="status"))
+        assert status.migration_id == "status"
+        with pytest.raises(CoreException) as missing_status:
+            await driver.status(ctx, CryptoMigrationStatusRequestDTO(migration_id="none"))
+        assert missing_status.value.kind is ExceptionKind.NOT_FOUND
+        with pytest.raises(CoreException) as bad_input:
+            await driver.handler(ctx, {})
+        assert bad_input.value.code == "crypto_migration.migration_id_missing"
+        with pytest.raises(CoreException) as missing_exec:
+            await driver.execute(ctx, "none")
+        assert missing_exec.value.kind is ExceptionKind.NOT_FOUND
+        await driver.execute(ctx, "status")
+        assert row.status == "completed"
+
+    async def test_execute_series_object_incomplete_and_progress_fallbacks(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+
+        class _SeriesAdmin:
+            async def reencrypt(self, *, chunk_size: int = 500) -> Any:
+                return SeriesReencryptReport(rewritten=2, skipped_missing=1, quarantined=1)
+
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="series-ok",
+                status="running",
+                surfaces=[{"name": "series", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        series_driver = _driver([SeriesSurface(name="series", admin=_SeriesAdmin(), chunk_size=5)])
+        await series_driver.execute(ctx, "series-ok")
+        row = await store.find_migration("series-ok")
+        assert row is not None and row.surfaces[0].rewritten == 2
+        assert len(row.surfaces[0].unreadable_items) == 1
+
+        class _NoneAdmin:
+            async def reencrypt(self, *, chunk_size: int = 500) -> Any:
+                return None
+
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="series-none",
+                status="running",
+                surfaces=[{"name": "series", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as no_report:
+            await _driver([SeriesSurface(name="series", admin=_NoneAdmin())]).execute(
+                ctx, "series-none"
+            )
+        assert no_report.value.code == "crypto_migration.series_report_missing"
+
+        state.storage_buckets.add("bucket")
+        storage = MockStorageAdapter(state=state, bucket="bucket")
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="objects",
+                status="running",
+                surfaces=[{"name": "files", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        await _driver([ObjectSurface(name="files", query=storage, command=storage)]).execute(
+            ctx, "objects"
+        )
+        row = await store.find_migration("objects")
+        assert row is not None and row.status == "completed"
+
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="obj-incomplete",
+                status="running",
+                surfaces=[{"name": "files", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as obj_incomplete:
+            await _driver([ObjectSurface(name="files", query=storage, command=None)]).execute(
+                ctx, "obj-incomplete"
+            )
+        assert obj_incomplete.value.code == "crypto_migration.surface_incomplete"
+
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="doc-incomplete",
+                status="running",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as doc_incomplete:
+            await _driver(
+                [DocumentSurface(name="people", query=storage, command=None, to_update=None)]
+            ).execute(ctx, "doc-incomplete")
+        assert doc_incomplete.value.code == "crypto_migration.surface_incomplete"
+
+        class _UnknownSurface:
+            name = "weird"
+            owner = "ops"
+
+            @property
+            def surface_class(self) -> SurfaceClass:
+                return SurfaceClass.REWRITE
+
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="unfinished",
+                status="running",
+                surfaces=[{"name": "weird", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as unfinished:
+            await _driver([_UnknownSurface()]).execute(ctx, "unfinished")
+        assert unfinished.value.code == "crypto_migration.surfaces_unfinished"
+
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="missing-surface-state",
+                status="running",
+                surfaces=[],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as missing_state:
+            await series_driver._execute_surface(
+                store,
+                "missing-surface-state",
+                "ghost",
+                SeriesSurface(name="ghost", admin=_SeriesAdmin()),
+                None,
+            )
+        assert missing_state.value.code == "crypto_migration.surface_missing"
+        with pytest.raises(CoreException) as missing_row:
+            await series_driver._execute_surface(
+                store,
+                "missing-row",
+                "ghost",
+                SeriesSurface(name="ghost", admin=_SeriesAdmin()),
+                None,
+            )
+        assert missing_row.value.kind is ExceptionKind.NOT_FOUND
+
+        # Progress projector unavailable: execute still completes.
+        people_state = MockState()
+        old_people = _old_store(people_state)
+        await _seed(old_people, 1)
+        new_people = _new_store(people_state)
+        pctx = _ctx(people_state)
+        pstore = _store(pctx)
+        await pstore.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="no-progress",
+                status="running",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+
+        def broken_projector(ctx: Any) -> Any:
+            raise exc.precondition("no job record")
+
+        import forze_kits.aggregates.crypto_migration.driver as driver_mod
+
+        monkeypatch.setattr(driver_mod, "build_job_progress_projector", broken_projector)
+        await _driver([_doc_surface(new_people)]).execute(pctx, "no-progress")
+        row = await pstore.find_migration("no-progress")
+        assert row is not None and row.status == "completed"
+
+        class _BrokenReporter:
+            async def report(self, *a: Any, **kw: Any) -> None:
+                raise exc.precondition("report failed")
+
+            async def finish(self, *a: Any, **kw: Any) -> None:
+                raise exc.precondition("finish failed")
+
+            async def fail(self, *a: Any, **kw: Any) -> None:
+                raise exc.precondition("fail failed")
+
+        await CryptoMigrationDriver._safe_report(_BrokenReporter(), 0.5, "s")
+        await CryptoMigrationDriver._safe_finish(_BrokenReporter())
+        await CryptoMigrationDriver._safe_fail(_BrokenReporter(), "boom")
+
+    async def test_record_store_branches(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        row = await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="recs",
+                status="running",
+                updated_at=datetime.now(UTC),
+            )
+        )
+        # create_retirement conflict path through the real unique index.
+        first = await store.create_retirement("dup", pending=True)
+        again = await store.create_retirement("dup", pending=True)
+        assert again.id == first.id
+
+        real_command = store.command
+        real_query = store.query
+
+        class _AlwaysConflict:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.concurrency("race", code="revision_mismatch")
+
+            async def create(self, payload: Any) -> Any:
+                raise exc.concurrency("race", code="revision_mismatch")
+
+        class _AlwaysInfra:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.infrastructure("down")
+
+            async def create(self, payload: Any) -> Any:
+                raise exc.infrastructure("down")
+
+        class _NoRowQuery:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_query, name)
+
+            async def find(self, *a: Any, **kw: Any) -> Any:
+                return None
+
+            async def get(self, *a: Any, **kw: Any) -> Any:
+                return None
+
+        conflict_store = MigrationRecordStore(query=real_query, command=_AlwaysConflict())
+        with pytest.raises(CoreException):
+            await conflict_store.create_retirement("new-key", pending=True)
+        infra_store = MigrationRecordStore(query=real_query, command=_AlwaysInfra())
+        with pytest.raises(CoreException) as infra_create:
+            await infra_store.create_retirement("newer-key", pending=True)
+        assert infra_create.value.kind is ExceptionKind.INFRASTRUCTURE
+        with pytest.raises(CoreException):
+            await infra_store.patch(row, {"status": "completed", "updated_at": datetime.now(UTC)})
+        with pytest.raises(CoreException):
+            await conflict_store.patch(
+                row, {"status": "completed", "updated_at": datetime.now(UTC)}, attempts=2
+            )
+        no_row = MigrationRecordStore(query=_NoRowQuery(), command=_AlwaysConflict())
+        with pytest.raises(CoreException):
+            await no_row.patch(
+                row,
+                {"status": "completed", "updated_at": datetime.now(UTC)},
+                attempts=2,
+            )
+        with pytest.raises(CoreException):
+            await no_row.create_retirement("another-key", pending=True)
+        with pytest.raises(CoreException) as missing_mut:
+            await store.mutate_migration("missing-id", lambda r: {"status": "completed"})
+        assert missing_mut.value.kind is ExceptionKind.NOT_FOUND
+        unchanged = await store.mutate_migration("recs", lambda r: None)
+        assert unchanged.migration_id == "recs"
+        infra_mut = MigrationRecordStore(query=real_query, command=_AlwaysInfra())
+        with pytest.raises(CoreException):
+            await infra_mut.mutate_migration(
+                "recs", lambda r: {"status": "completed", "updated_at": datetime.now(UTC)}
+            )
+        with pytest.raises(CoreException):
+            await conflict_store.mutate_migration(
+                "recs", lambda r: {"status": "completed", "updated_at": datetime.now(UTC)}
+            )
+
+        pending = await store.create_retirement("pending-again", pending=False)
+        await store.record_pending_retirement("pending-again")
+        refreshed = await store.find_retirement("pending-again")
+        assert refreshed is not None and refreshed.pending_retirement is True
+        assert pending.pending_retirement is False
+
+    async def test_factories_branches_and_ops_handlers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import forze_kits.aggregates.crypto_migration.factories as factories_mod
+
+        state = MockState()
+        key = NEW
+        surfaces: list[Any] = []
+        # Default max_concurrency path (no argument).
+        reg = factories_mod.build_crypto_migration_registry(
+            NS,
+            surfaces=surfaces,
+            suites={WHOLE},
+            key=key,
+            guards=(),
+            trust_guards=True,
+        )
+        assert NS.key(CryptoMigrationKernelOp.STATUS) in reg.freeze().catalog()
+        with pytest.raises(CoreException) as bad_conc:
+            factories_mod.build_crypto_migration_registry(
+                NS,
+                surfaces=surfaces,
+                suites={WHOLE},
+                key=key,
+                guards=(),
+                trust_guards=True,
+                max_concurrency=0,
+            )
+        assert bad_conc.value.kind is ExceptionKind.CONFIGURATION
+        monkeypatch.setattr(factories_mod, "DEFAULT_MAX_CONCURRENCY", None)
+        with pytest.raises(CoreException) as unpinned:
+            factories_mod.build_crypto_migration_registry(
+                NS,
+                surfaces=surfaces,
+                suites={WHOLE},
+                key=key,
+                guards=(),
+                trust_guards=True,
+            )
+        assert unpinned.value.code == "crypto_migration.max_concurrency_unpinned"
+        monkeypatch.setattr(factories_mod, "DEFAULT_MAX_CONCURRENCY", 4)
+
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        op_registry = _registry(
+            [_doc_surface(_new_store(state))], guards=(), trust_guards=True
+        ).freeze()
+        ctx = _ctx(state)
+        from forze.application.execution.operations import run_operation
+
+        with pytest.raises(CoreException) as missing_status:
+            await run_operation(
+                op_registry,
+                NS.key(CryptoMigrationKernelOp.STATUS),
+                CryptoMigrationStatusRequestDTO(migration_id="none"),
+                ctx,
+            )
+        assert missing_status.value.kind is ExceptionKind.NOT_FOUND
+        with pytest.raises(CoreException) as empty_verify:
+            await run_operation(
+                op_registry,
+                NS.key(CryptoMigrationKernelOp.VERIFY),
+                CryptoMigrationVerifyRequestDTO(surfaces=[]),
+                ctx,
+            )
+        assert empty_verify.value.code == "crypto_migration.no_surfaces"
+
+    @pytest.mark.parametrize(
+        ("module_name", "cls_name", "required"),
+        [
+            (
+                "forze_kms.aws.adapters.tenant_provisioner",
+                "AwsKmsTenantProvisioner",
+                {"client": MagicMock(), "directory": MagicMock()},
+            ),
+            (
+                "forze_kms.gcp.adapters.tenant_provisioner",
+                "GcpKmsTenantProvisioner",
+                {"client": MagicMock(), "directory": MagicMock()},
+            ),
+            (
+                "forze_kms.yc.adapters.tenant_provisioner",
+                "YcKmsTenantProvisioner",
+                {"client": MagicMock(), "directory": MagicMock()},
+            ),
+        ],
+    )
+    def test_kms_provisioners_reject_a_non_callable_proof(
+        self, module_name: str, cls_name: str, required: dict[str, Any]
+    ) -> None:
+        import importlib
+
+        module = importlib.import_module(module_name)
+        cls = getattr(module, cls_name)
+        with pytest.raises(CoreException) as caught:
+            cls(**required, retirement_proof="not-callable")
+        assert caught.value.code == "core.crypto.retirement_proof_invalid"
+
+    def test_vault_provisioner_rejects_a_non_callable_proof(self) -> None:
+        from unittest.mock import MagicMock as _MM
+
+        from forze_vault.adapters.tenant_provisioner import (
+            VaultTransitTenantProvisioner,
+        )
+
+        with pytest.raises(CoreException) as caught:
+            VaultTransitTenantProvisioner(
+                client=_MM(), directory=_MM(), retirement_proof="not-callable"
+            )
+        assert caught.value.code == "core.crypto.retirement_proof_invalid"
