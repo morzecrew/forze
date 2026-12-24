@@ -41,14 +41,9 @@ pg_module = PostgresDepsModule(
 
 With `bookkeeping_strategy="database"` the database bumps `rev` and writes history: `forze schema sql --deps …` prints the `forze_bump_revision` and `forze_write_history` functions and each table's triggers, after the tables, and `forze schema diff` reports a missing one. A table that keeps its revision with its own trigger gets no second one.
 
-The same spec routes to Mongo or Firestore by swapping the deps module — the spec above does not change, which is the whole point of it naming nothing physical. Relations are `(database, collection)` pairs rather than `(schema, table)`:
+The same spec routes to Mongo by swapping the deps module — the spec above does not change, which is the whole point of it naming nothing physical. Relations are `(database, collection)` pairs rather than `(schema, table)`:
 
 ```python
-from forze_firestore import (
-    FirestoreDepsModule,
-    FirestoreDocumentConfig,
-    FirestoreReadOnlyDocumentConfig,
-)
 from forze_mongo import MongoDepsModule, MongoDocumentConfig
 
 mongo_module = MongoDepsModule(
@@ -62,17 +57,9 @@ mongo_module = MongoDepsModule(
     },
     tx={TxRoute.DEFAULT},
 )
-
-firestore_module = FirestoreDepsModule(
-    client=firestore_client,
-    # Firestore splits the two directions: a read-only route is its own config type rather
-    # than a flag, so a spec wired read-only cannot acquire a write port by accident.
-    rw_documents={ResourceName.PROJECTS: FirestoreDocumentConfig(read="projects", write="projects")},
-    ro_documents={ResourceName.AUDIT: FirestoreReadOnlyDocumentConfig(read="audit_events")},
-)
 ```
 
-Two differences that are not inferable from the Postgres example. Firestore splits read-only from read-write at the **type** level, so a read-only route cannot acquire a write port by wiring alone. And Mongo sorts nulls smallest natively: a sort that asks for the other placement is **refused** with `query_feature_unsupported` unless you set `computed_null_ordering=True`, which sorts through an aggregation pipeline instead — a computed key no index can serve, so Mongo sorts in memory. The same spec and the same query DSL, one backend answering and the other refusing.
+One difference that is not inferable from the Postgres example: Mongo sorts nulls smallest natively. A sort that asks for the other placement is **refused** with `query_feature_unsupported` unless you set `computed_null_ordering=True`, which sorts through an aggregation pipeline instead — a computed key no index can serve, so Mongo sorts in memory. The same spec and the same query DSL, one backend answering and the other refusing.
 
 ## Redis cache, counters, locks, and idempotency
 
@@ -96,7 +83,7 @@ redis_module = RedisDepsModule(
 
 For FastAPI idempotency, either register a plain `idempotency` config or use a routed map whose key matches the `IdempotencySpec.name` / endpoint feature route.
 
-**Counters are not Redis-only.** Postgres, Mongo and Firestore also implement `CounterPort` — map the same `CounterSpec.name` through that module's `counters={...}` instead, which keeps sequences next to the data rather than adding Redis for one plane. Postgres needs an app-migrated counter table. Whichever backend you pick, an allocation runs on its own connection and **never joins the caller's transaction**: a rollback does not hand the number back. A counter keyed by period (`quota:{user}:{date}`, a lockout window) should pass `ttl=` so dead periods expire instead of piling up; the lifetime is fixed when the counter is created, and on Postgres a `ttl` needs the optional `expires_at timestamptz` column on the counter table, plus `postgres_counter_purge_lifecycle_step(specs=[...])` to delete lapsed rows.
+**Counters are not Redis-only.** Postgres and Mongo also implement `CounterPort` — map the same `CounterSpec.name` through that module's `counters={...}` instead, which keeps sequences next to the data rather than adding Redis for one plane. Postgres needs an app-migrated counter table. Whichever backend you pick, an allocation runs on its own connection and **never joins the caller's transaction**: a rollback does not hand the number back. A counter keyed by period (`quota:{user}:{date}`, a lockout window) should pass `ttl=` so dead periods expire instead of piling up; the lifetime is fixed when the counter is created, and on Postgres a `ttl` needs the optional `expires_at timestamptz` column on the counter table, plus `postgres_counter_purge_lifecycle_step(specs=[...])` to delete lapsed rows.
 
 **Locks are not Redis-only either.** Map the same `DistributedLockSpec.name` through `PostgresDepsModule(dlocks={...: PostgresDistributedLockConfig(relation=("app", "dlocks"))})`, with the lease table `forze schema sql` prints. A lease never joins the caller's transaction, lapses on the database's clock, and its fencing counter survives restarts. Mark a lock taken by lifecycle steps with no tenant bound (leadership, singletons) `tenant_global=True`. For a section one Postgres session holds, such as a long build that page writes must wait for, use the client's `advisory_session_lock(key)` and `advisory_xact_lock(key, shared=True)` instead of a lease.
 

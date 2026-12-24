@@ -183,7 +183,7 @@ every 401 would refresh, retry and fail again. Map the code to 403 with
 `ErrorRendering(status_by_code={"insufficient_user_authentication": 403})`
 ([error rendering](fastapi.md)).
 
-**Where it fails closed.** MCP, Temporal, Inngest and durable runs rebuild the identity from
+**Where it fails closed.** MCP, Temporal and durable runs rebuild the identity from
 ids, so the context is gone and the guard refuses. A realtime connection keeps the context it
 connected with. The mock token lifecycle carries the context like the real one, so mock-backed
 tests can exercise the guard.

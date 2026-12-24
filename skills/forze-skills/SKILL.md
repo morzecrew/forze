@@ -102,7 +102,6 @@ a row first.
 | Reference | Covers |
 |---|---|
 | [temporal](references/temporal.md) | `DurableWorkflowSpec`, Temporal deps, schedules, worker context |
-| [inngest](references/inngest.md) | Inngest events, functions, steps, serving; the self-hosted Postgres runner |
 
 ### Interface
 
@@ -134,7 +133,7 @@ a row first.
 |---|---|
 | [object-storage](references/object-storage.md) | `StorageSpec`, S3 and GCS, tenant-aware buckets, presigned and multipart |
 | [http-outbound](references/http-outbound.md) | Declarative outbound HTTP integrations, auth, tenant routing |
-| [analytics](references/analytics.md) | `AnalyticsSpec`, named SQL templates, BigQuery and ClickHouse |
+| [analytics](references/analytics.md) | `AnalyticsSpec`, named SQL templates, ClickHouse and DuckDB |
 | [graph](references/graph.md) | Node and edge specs, traversal ports, Neo4j |
 | [inference](references/inference.md) | `InferenceSpec`, local / HTTP / SageMaker backends, capabilities |
 

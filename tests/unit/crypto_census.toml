@@ -885,28 +885,6 @@ owner = "forze"
 note = "Model hash."
 
 [[site]]
-path = "src/forze_bigquery/kernel/client/routing_credentials.py"
-function = "routing_credential_dedup_tag"
-primitives = ["secret_dedup_fingerprint"]
-purpose = "fingerprint"
-algorithm = "scrypt tag of inline key JSON (secret_dedup_fingerprint)"
-strength = "n/a"
-protocol_fixed = false
-owner = "forze_bigquery"
-note = "Pool dedup tag."
-
-[[site]]
-path = "src/forze_bigquery/kernel/client/routing_credentials.py"
-function = "routing_fingerprint"
-primitives = ["stable_fingerprint"]
-purpose = "fingerprint"
-algorithm = "SHA-256 of the project id, joined to the credential tag"
-strength = "n/a"
-protocol_fixed = false
-owner = "forze_bigquery"
-note = "Routed-client pool dedup key."
-
-[[site]]
 path = "src/forze_dst/oracle/coverage.py"
 function = "behavioral_fingerprint"
 primitives = ["hashlib.blake2b"]
@@ -961,17 +939,6 @@ strength = "n/a"
 protocol_fixed = false
 owner = "forze_fastapi"
 note = "Strong ETag of a response body."
-
-[[site]]
-path = "src/forze_firestore/kernel/client/routed_client.py"
-function = "RoutedFirestoreClient.credential_fingerprint"
-primitives = ["stable_fingerprint"]
-purpose = "fingerprint"
-algorithm = "SHA-256 over project id and database"
-strength = "n/a"
-protocol_fixed = false
-owner = "forze_firestore"
-note = "Routed-client pool dedup key; no secret part."
 
 [[site]]
 path = "src/forze_gcs/kernel/client/routing_credentials.py"
@@ -1735,18 +1702,6 @@ strength = "the issuer's keys"
 protocol_fixed = true
 protocol = "RFC 7519"
 owner = "forze_identity"
-
-[[site]]
-path = "src/forze_inngest/execution/registration.py"
-function = "_bind_invocation"
-primitives = ["uuid.uuid5"]
-purpose = "identifier"
-algorithm = "UUIDv5 (SHA-1) of the run id"
-strength = "n/a"
-protocol_fixed = true
-protocol = "RFC 9562 (UUIDv5)"
-owner = "forze_inngest"
-note = "Correlation id fallback."
 
 [[site]]
 path = "src/forze_kafka/kernel/transport.py"

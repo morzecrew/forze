@@ -69,7 +69,7 @@ allocation has already moved past. Allocate and use the value you were given.
 
 ### What every backend guarantees
 
-These hold identically on Postgres, MongoDB, Redis, Firestore and the in-memory mock,
+These hold identically on Postgres, MongoDB, Redis and the in-memory mock,
 because one shared conformance battery asserts them against each:
 
 - an untouched counter reads as **0**, so the first `incr()` returns 1;
@@ -93,12 +93,12 @@ the boundary, the refusal comes from the store itself, so its error kind is the 
 own. What is uniform is that it refuses and changes nothing.
 
 Allocations also **never join the caller's transaction** — on every backend (Redis,
-Postgres, Mongo, Firestore, SQLite) the statement runs on its own connection, so a rolled-back
+Postgres, Mongo, SQLite) the statement runs on its own connection, so a rolled-back
 transaction does not hand the number back. A sequence that could roll back would
 reissue a number already given out; gaps are the correct trade. Implementers of the
-Postgres, Mongo and Firestore client ports must preserve this.
+Postgres and Mongo client ports must preserve this.
 
-Backends: Redis, Postgres, Mongo, Firestore, SQLite, mock. Postgres needs an app-migrated
+Backends: Redis, Postgres, Mongo, SQLite, mock. Postgres needs an app-migrated
 counter table.
 
 ### Lifetimes (`ttl`)
@@ -131,7 +131,7 @@ Expiry is a capability. `counter_capabilities(port).expiry` says whether a backe
 rather than storing a counter that outlives what you asked for. Every shipped backend
 reports it. Postgres reports `False` only for a table it has just found without the
 `expires_at` column; until then a `ttl` call there can still be refused. Reclaiming lapsed
-storage is the backend's own business, and on Postgres, Mongo, Firestore and SQLite it needs a
+storage is the backend's own business, and on Postgres, Mongo and SQLite it needs a
 step from you:
 
 | Backend | How a lapsed counter is reclaimed | Clock |
@@ -139,7 +139,6 @@ step from you:
 | Redis | native key expiry | Redis server |
 | Postgres | `postgres_counter_purge_lifecycle_step`, or a scheduled `DELETE` | database `clock_timestamp()` |
 | Mongo | a TTL index on `expires_at` | application `utcnow()` |
-| Firestore | a TTL policy on `expires_at` | application `utcnow()` |
 | SQLite | each write deletes up to 100 lapsed counters of its spec; `sqlite_counter_purge_lifecycle_step`, or a scheduled `SqliteCounter.purge_expired()`, deletes those of every spec | application `utcnow()` |
 | mock | dropped when next touched | bound time source |
 
@@ -293,7 +292,7 @@ no proof that setup is missing. See
 | Contract | Backend | Integration |
 |----------|---------|-------------|
 | Cache | Redis | [Redis](../../integrations/redis.md) |
-| Counter | Redis, Postgres, Mongo, Firestore, SQLite | [Redis](../../integrations/redis.md) · [Postgres](../../integrations/postgres.md) · [Mongo](../../integrations/mongo.md) · [Firestore](../../integrations/firestore.md) · [SQLite](../../integrations/sqlite.md#documents-and-counters) |
+| Counter | Redis, Postgres, Mongo, SQLite | [Redis](../../integrations/redis.md) · [Postgres](../../integrations/postgres.md) · [Mongo](../../integrations/mongo.md) · [SQLite](../../integrations/sqlite.md#documents-and-counters) |
 | Series | SQLite | [SQLite](../../integrations/sqlite.md) |
 | Object storage | S3, GCS, local directory | [S3](../../integrations/s3.md) · [GCS](../../integrations/gcs.md) · [Local directory](../../integrations/localfs.md) |
 

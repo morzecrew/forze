@@ -11,7 +11,7 @@ How a handler gets a port: plain versus routed deps, why `route=spec.name` matte
 | `Deps.plain({DepKey: value})` | one provider per key | shared clients, secrets, idempotency defaults |
 | `Deps.routed({DepKey: {route: value}})` | one provider per key + route | specs resolved by `spec.name` |
 
-Shipped modules such as `PostgresDepsModule`, `S3DepsModule`, and `InngestDepsModule` return merged `Deps` containers. Your app passes them to `DepsRegistry.from_modules(...)`.
+Shipped modules such as `PostgresDepsModule`, `S3DepsModule`, and `TemporalDepsModule` return merged `Deps` containers. Your app passes them to `DepsRegistry.from_modules(...)`.
 
 ## How handlers resolve ports
 

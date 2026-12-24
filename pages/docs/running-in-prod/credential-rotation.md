@@ -231,8 +231,8 @@ a decision on this page, never an omission.
 | ClickHouse | target (planned) | Per-request auth makes the overlap window the *only* protection, so single-user mode is refused rather than degraded |
 | Redis, RabbitMQ | **leases** | A Vault engine exists, and neither can bound a late write server-side (see below) — short TTLs are the better mechanism |
 | Kafka, Meilisearch, Neo4j | undecided | No confirmed server-side bound; demand-gated until there is one |
-| S3, SQS, GCS, BigQuery, Firestore | **platform IAM** | The credential is a cloud IAM artifact. Prefer ambient identity (IRSA, workload identity) and hold no static secret at all |
-| Temporal, Inngest, outbound HTTP | **operator-rotated** | Keys are minted in a vendor console with no admin API; the framework's job ends at hot reload |
+| S3, SQS, GCS | **platform IAM** | The credential is a cloud IAM artifact. Prefer ambient identity (IRSA, workload identity) and hold no static secret at all |
+| Temporal, outbound HTTP | **operator-rotated** | Keys are minted in a vendor console with no admin API; the framework's job ends at hot reload |
 | Third-party OAuth grants | **counterparty-rotated** | The provider rotates at you — see [below](#when-the-other-side-rotates-it) |
 
 The line that decides the hard cases is whether the backend can **kill a late write itself**.

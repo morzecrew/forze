@@ -145,9 +145,8 @@ as built `Deps`, as the identity presets build it, is covered too.
 
 A Google Cloud client constructed with `allow_insecure_emulator=True` is one as well: it reaches
 an emulator on another host without TLS or credentials, so it warns at startup, and under a
-production posture the boot is refused, named `gcp_kms_client`, `gcs_client`, `bigquery_client`
-or `firestore_client`. The tenant-routed GCS, BigQuery and Firestore clients report the same
-names.
+production posture the boot is refused, named `gcp_kms_client` or `gcs_client`. The
+tenant-routed GCS client reports the same name.
 
 The crypto test doubles from `forze_mock`, and entropy that is not the system's, refuse the
 boot too; [Crypto assurance](#crypto-assurance) lists them.

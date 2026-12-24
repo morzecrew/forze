@@ -29,9 +29,9 @@ table.
 
 | Surface | Backends | `searchable` | `binds_record_id` | Fail-closed code | Purpose | Primitive and strength | Evidence | Acceptance |
 |---------|----------|--------------|-------------------|------------------|---------|------------------------|----------|------------|
-| Document fields | Postgres, Mongo, Firestore, mock | yes | yes (randomized fields only) | `<backend>.document.encryption_wiring` (`postgres`, `mongo`, `firestore`, `mock`) | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
+| Document fields | Postgres, Mongo, mock | yes | yes (randomized fields only) | `<backend>.document.encryption_wiring` (`postgres`, `mongo`, `mock`) | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
 | Search | Postgres, Mongo, Meilisearch, mock | yes (rewrites equality filters) | inherited | `core.search.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
-| Analytics / warehouse | Postgres, ClickHouse, BigQuery, DuckDB, mock | yes (equality only) | with `sealed_by` only — each query returns the document's `id`; **rejected** otherwise (ingested rows have no id) | `core.analytics.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
+| Analytics / warehouse | Postgres, ClickHouse, DuckDB, mock | yes (equality only) | with `sealed_by` only — each query returns the document's `id`; **rejected** otherwise (ingested rows have no id) | `core.analytics.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
 | Graph | Neo4j, mock | yes | nodes + key-addressed edges; **rejected** for endpoint-identity edges | `core.graph.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
 | Procedure params | Postgres, mock | yes | **rejected** — params have no stable id | `core.procedures.encryption_wiring` | `aead_storage`; `deterministic` for `searchable` | [envelope AEAD](#constructions); [field SIV](#constructions) for `searchable` | configured | `fields:<spec>` |
 
@@ -65,11 +65,10 @@ table.
 |---------|----------|-------|----------|---------|------------------------|----------|------------|
 | Object storage | whole object or chunked stream (`encrypt=True`) | client-side — backend stores only the envelope | S3, GCS, local directory, mock | `aead_storage` | [envelope AEAD](#constructions), whole or [chunked](#constructions) | configured | `storage:<spec>` |
 | Outbox | whole payload (`OutboxEncryptionTier`) | `none` / `at_rest` (relay decrypts before publish) / `end_to_end` (consumer decrypts after dedup) | Postgres / Mongo store → any transport | `aead_storage` | [envelope AEAD](#constructions) | configured | `outbox:<spec>` at the relay; the consumer's source after it |
-| Direct queue / stream / pub-sub | whole payload | `none` / `end_to_end` only (no store, so no `at_rest`) | SQS, RabbitMQ, Redis, Kafka, Inngest | `aead_storage` | [envelope AEAD](#constructions) | configured | `queue:<spec>`, `stream:<spec>` at the framework's consumers; `pubsub:<spec>` is your subscriber's to pass |
+| Direct queue / stream / pub-sub | whole payload | `none` / `end_to_end` only (no store, so no `at_rest`) | SQS, RabbitMQ, Redis, Kafka | `aead_storage` | [envelope AEAD](#constructions) | configured | `queue:<spec>`, `stream:<spec>` at the framework's consumers; `pubsub:<spec>` is your subscriber's to pass |
 | Idempotency result | whole cached result (`encrypt_result=True`) | at rest (sealed on commit, opened on replay; metadata stays plaintext) | Redis, Postgres | `aead_storage` | [envelope AEAD](#constructions) | configured | `idempotency:<spec>` |
-| Document cache | the cached body of a document whose spec field-encrypts, automatically | at rest in the cache (the early-refresh metadata stays plaintext; the in-process L1 holds live objects) | Postgres, Mongo, Firestore when a keyring is wired; SQLite always | `aead_storage` | [envelope AEAD](#constructions) | configured | `cache:<document spec>`; a refusal is a miss |
+| Document cache | the cached body of a document whose spec field-encrypts, automatically | at rest in the cache (the early-refresh metadata stays plaintext; the in-process L1 holds live objects) | Postgres, Mongo when a keyring is wired; SQLite always | `aead_storage` | [envelope AEAD](#constructions) | configured | `cache:<document spec>`; a refusal is a miss |
 | Durable runs and steps | run input and output (`encrypt=True` on the run config), step results (`encrypt=True` on the step config) | at rest | Postgres, Mongo | `aead_storage` | [envelope AEAD](#constructions) | configured | `durable:run`, `durable:step` |
-| Durable events | whole event payload (`DurableFunctionEventSpec(encrypt=True)`); the `_forze` context envelope stays plaintext | sender to handler — Inngest sees only the sealed payload | Inngest | `aead_storage` | [envelope AEAD](#constructions) | configured | not governed: the function cannot tell whether its event's spec seals |
 | Temporal payloads | every workflow and activity payload — inputs, outputs, signals, queries (`TemporalConfig(encrypt_payloads=True)`) | client-side — sealed on the wire and in Temporal's datastore | Temporal | `aead_storage` | [envelope AEAD](#constructions) | configured | always tolerates; not governed by the declaration |
 | [Portable archives](../running-in-prod/portability.md) | every data file and blob of an export (`export_archive(..., sealer=...)`) | at rest — one data key per archive, wrapped by the KMS; the manifest stays plaintext | local directory | `aead_storage` | [chunked envelope AEAD](#constructions) | configured | none: the manifest says whether the archive is sealed |
 | [Cursor tokens](../identity-tenancy-enc/cursor-tokens.md) | the keyset cursor payload (`cursor_token_cipher=CursorTokenCipher(secret=...)`) | client-held — the token is opaque to the client | every keyset-paginated backend | `aead_storage` | [cursor cipher](#constructions) | configured | none: a token that does not open is refused |
@@ -94,12 +93,10 @@ table.
   and the document is read from its store and cached sealed. Search result snapshots
   (`snapshot:<search spec>`) answer a refusal the same way.
 - **Durable AAD and wiring:** run payloads bind `(tenant, run:slot)` and step results
-  `(tenant, run:step)`; Inngest events bind `(tenant)` only, since an event carries no
-  reliable id. Temporal binds a constant domain and no tenant, because the worker decodes
+  `(tenant, run:step)`. Temporal binds a constant domain and no tenant, because the worker decodes
   with no ambient context, through the keyring's counted `decrypt_unscoped`; with
   per-tenant keys, the key recorded in the envelope keeps tenants apart. Each refuses to run without a keyring — `core.configuration` for the run
-  and step stores, `core.durable.encryption_wiring` for Inngest,
-  `core.temporal.encryption_wiring` for Temporal — and passes a payload it did not seal
+  and step stores, `core.temporal.encryption_wiring` for Temporal — and passes a payload it did not seal
   through unchanged while its source tolerates it. Temporal always does.
 
 ## Sealed by default

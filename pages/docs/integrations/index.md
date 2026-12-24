@@ -19,9 +19,9 @@ extras in `pyproject.toml`; each `forze[<name>]` maps to the `<name>` extra.
 
 | Area | Extras |
 |------|--------|
-| **Data** | `postgres` · `mongo` · `firestore` · `neo4j` · `redis` · `s3` · `gcs` · `meilisearch` · `bigquery` · `clickhouse` · `duckdb` · `sqlite` · `localfs` |
+| **Data** | `postgres` · `mongo` · `neo4j` · `redis` · `s3` · `gcs` · `meilisearch` · `clickhouse` · `duckdb` · `sqlite` · `localfs` |
 | **Messaging** | `kafka` · `rabbitmq` · `sqs` |
-| **Workflows** | `temporal` · `inngest` |
+| **Workflows** | `temporal` |
 | **Inbound** | `fastapi` · `socketio` · `mcp` |
 | **Identity** | `authn` · `oidc` |
 | **Secrets & keys** | `vault` · `kms-aws` · `kms-gcp` · `kms-yc` |

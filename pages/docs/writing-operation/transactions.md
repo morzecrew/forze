@@ -33,8 +33,8 @@ resolve a transaction manager.
 
 !!! tip "A scope holds a connection only from the first query"
 
-    With `lazy_transaction` enabled (the default) on the Postgres, Mongo, and
-    Firestore clients, opening a scope acquires no pooled connection until the
+    With `lazy_transaction` enabled (the default) on the Postgres and Mongo
+    clients, opening a scope acquires no pooled connection until the
     **first query** inside it — so parsing or calling an external service before you
     touch the database doesn't park a connection idle-in-transaction, and a scope
     that runs no query holds and commits nothing.
@@ -59,8 +59,8 @@ not transactional in production, so they never roll back with the scope.
 
 **Counters are the case worth calling out**, because they look like an ordinary
 Postgres write and are not one: a counter allocation runs on its own connection,
-outside the caller's transaction, on *every* backend — Redis, Postgres, Mongo and
-Firestore alike. A rolled-back transaction does not give the number back. That is
+outside the caller's transaction, on *every* backend — Redis, Postgres and
+Mongo alike. A rolled-back transaction does not give the number back. That is
 deliberate: a sequence you could roll back would reissue an invoice number already
 handed out. Treat an allocated number as spent and let gaps happen.
 
@@ -148,7 +148,7 @@ from `forze.application.execution`.
   [`run_or_defer`](#after-the-commit) never runs, as after any rollback, and
   nothing logs above `DEBUG`.
 - **In a nested scope**, only its savepoint rolls back, together with the work it
-  deferred, and the outer scope carries on. Mongo, Firestore, Neo4j and the mock's
+  deferred, and the outer scope carries on. Mongo, Neo4j and the mock's
   default `journal` mode have no savepoints, because a nested scope shares the
   root's transaction. There `rollback_only()` raises `exc.precondition`
   (`code="tx_nested_rollback_unsupported"`) at the call instead of keeping writes
@@ -280,7 +280,7 @@ Wiring problems surface before the first request:
   (`tx_lock_group_spans_routes`).
 - A route whose backend has no transaction-scoped lock is refused when the
   operation is resolved, on its first call or under `check_wiring`
-  (`tx_lock_unsupported`). Postgres has one; Mongo and Firestore do not. The
+  (`tx_lock_unsupported`). Postgres has one; Mongo does not. The
   lock comes from the route's transaction manager, so it is always the lock of
   the store that transaction runs on, whatever else is wired. It never falls
   back to a Redis lease.

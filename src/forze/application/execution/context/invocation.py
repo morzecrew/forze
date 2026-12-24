@@ -61,9 +61,6 @@ class InvocationSurface(StrEnum):
     TEMPORAL = "temporal"
     """``forze_temporal``'s interceptors, for workflows and activities."""
 
-    INNGEST = "inngest"
-    """``forze_inngest`` function calls."""
-
     DURABLE = "durable"
     """The self-hosted durable runner in ``forze_kits.integrations.durable``, per attempt."""
 

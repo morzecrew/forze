@@ -113,7 +113,7 @@ Postgres, a client, the relation config for the aggregate and a lifecycle module
 ## What Forze does not do
 
 - **No ORM.** Nothing here models tables, relations, or migrations. The Postgres integration
-  is a driver-level client behind the same port Mongo, Firestore and the in-memory mock
+  is a driver-level client behind the same port Mongo and the in-memory mock
   implement; your DDL stays yours.
 - **No dependency-injection container.** Deps are values you register in modules and resolve
   by key. Nothing scans your code and nothing autowires by type, so the wiring is something you

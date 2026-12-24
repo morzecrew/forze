@@ -1,6 +1,6 @@
 # Analytics
 
-Warehouse queries and streaming appends over an `AnalyticsSpec`: the spec names a query, the deps config carries the SQL and the dataset. Covers BigQuery and ClickHouse, whose placeholder syntaxes differ.
+Warehouse queries and streaming appends over an `AnalyticsSpec`: the spec names a query, the deps config carries the SQL and the dataset. Covers ClickHouse and DuckDB, whose placeholder syntaxes differ.
 
 ## Spec and deps route
 
@@ -16,35 +16,6 @@ spec = AnalyticsSpec(
     ingest=EventRow,
 )
 ```
-
-### BigQuery (`@param` SQL)
-
-```python
-from forze.application.execution import LifecyclePlan
-from forze_bigquery import (
-    BigQueryAnalyticsConfig,
-    BigQueryClient,
-    BigQueryDepsModule,
-    BigQueryQueryConfig,
-    bigquery_lifecycle_step,
-)
-
-module = BigQueryDepsModule(
-    client=BigQueryClient(),
-    analytics={
-        "events": BigQueryAnalyticsConfig(  # a config object, not a plain dict
-            dataset="analytics",
-            queries={"daily": BigQueryQueryConfig(sql="SELECT day, count(*) AS n FROM events WHERE day = @day GROUP BY day")},
-            ingest=("analytics", "events_raw"),
-        ),
-    },
-)
-lifecycle = LifecyclePlan.from_steps(
-    bigquery_lifecycle_step(project_id="my-gcp-project"),  # initializes BigQueryClient
-)
-```
-
-Local emulator: set `BIGQUERY_EMULATOR_HOST=http://localhost:9050` before startup ([goccy/bigquery-emulator](https://github.com/goccy/bigquery-emulator)); the lifecycle step does not take an emulator URL.
 
 ### ClickHouse (`{name:Type}` SQL)
 
@@ -123,7 +94,7 @@ async with runtime.scope():
 ## Anti-patterns
 
 - **Putting SQL or dataset/database names in `AnalyticsSpec`** — the spec carries the logical name and param/read types; the deps config carries SQL and physical names.
-- **Building SQL strings in handlers** — reference a named query key; parameterize with the backend's placeholder syntax (`@param` / `{name:Type}`).
+- **Building SQL strings in handlers** — reference a named query key; parameterize with the backend's placeholder syntax (`{name:Type}`).
 - **Using `run_page` for large scans you don't need a total for** — it runs a COUNT; prefer `run` / `run_cursor`.
 - **Raising the per-call `timeout` for a slow query** — each `*QueryConfig` carries a `timeout` (60 s unless set), and `options={"timeout": ...}` can only lower it; give the slow query a longer `timeout` in its config.
 - **Probing object storage before a DuckDB query** — a missing Parquet path or empty glob raises `CoreException` `not_found` (`duckdb_source_not_found`) on every read path; catch that. Store `5xx`/timeouts are `infrastructure`, `429` is `throttled`.
@@ -132,6 +103,5 @@ async with runtime.scope():
 
 ## Reference
 
-- [BigQuery integration](https://morzecrew.github.io/forze/latest/integrations/bigquery/)
 - [ClickHouse integration](https://morzecrew.github.io/forze/latest/integrations/clickhouse/)
 - [Analytics contracts](https://morzecrew.github.io/forze/latest/reference/contracts/)

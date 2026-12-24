@@ -19,7 +19,7 @@ Per-skill install is gone: it never worked. Installing one directory left every 
 
 ## Audience
 
-Skills target engineers building **applications** that depend on Forze (`forze`, `forze_postgres`, `forze_inngest`, etc.) from PyPI — not contributors changing the Forze monorepo.
+Skills target engineers building **applications** that depend on Forze (`forze`, `forze_postgres`, `forze_temporal`, etc.) from PyPI — not contributors changing the Forze monorepo.
 
 | Teach in skills | Do not teach in skills |
 |-----------------|------------------------|
@@ -34,7 +34,7 @@ Framework contributors should use [`AGENTS.md`](../AGENTS.md), [canonical docs](
 | Prefer | Avoid |
 |--------|--------|
 | logical spec / application spec | kernel spec (unless quoting API names) |
-| integration package (`forze_inngest`) | adapter package vs core contracts |
+| integration package (`forze_postgres`) | adapter package vs core contracts |
 | your application / service | this repository |
 | shipped `forze_*` package | repo layout under `src/` |
 
@@ -71,7 +71,7 @@ The routing table is where this structure's risk lives, not the file split. An a
 
 **Include:** adapter imports in handlers; missing `route=spec.name`; unfrozen registry; binding identity inside handlers; wrong port for the integration.
 
-**Exclude:** "keep X in `forze_inngest` not core contracts"; pointers to Forze `tests/`; "no core contract changes" (reframe as "use `TokenVerifierPort` from the OIDC package").
+**Exclude:** "keep X in `forze_postgres` not core contracts"; pointers to Forze `tests/`; "no core contract changes" (reframe as "use `TokenVerifierPort` from the OIDC package").
 
 ## Changing the file set
 
@@ -86,13 +86,13 @@ forze-analytics            forze-auth-tenancy-secrets  forze-custom-deps
 forze-deps-consumption     forze-documents-search      forze-domain-aggregates
 forze-encryption-kms       forze-fastapi-interface     forze-framework-usage
 forze-graph-contracts      forze-http-outbound         forze-inference
-forze-inngest-durable-functions                        forze-messaging-streaming
+forze-messaging-streaming
 forze-object-storage       forze-observability-errors  forze-realtime
 forze-resilience-deadlines forze-specs-infrastructure  forze-temporal-workflows
 forze-wiring
 ```
 
-Earlier retirements, merged before the consolidation: `forze-storage-s3` / `forze-storage-gcs` → `forze-object-storage`; `forze-analytics-bigquery` / `forze-analytics-clickhouse` → `forze-analytics`; `forze-deps-modules` (never published).
+Earlier retirements, merged before the consolidation: `forze-storage-s3` / `forze-storage-gcs` → `forze-object-storage`; `forze-analytics-clickhouse` → `forze-analytics`; `forze-deps-modules` (never published).
 
 ## Coverage doctrine
 

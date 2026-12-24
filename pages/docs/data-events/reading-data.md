@@ -178,8 +178,8 @@ querying and index maintenance never mix.
 Search is wired like any other capability: a `SearchSpec` resolved from the
 context, with per-engine setup living in each integration.
 
-Not every backend compiles every feature — Firestore has no aggregations, a
-key-value document store no array quantifiers. The read DSL is capability-gated:
+Not every backend compiles every feature — a key-value document store has no
+aggregations, no array quantifiers. The read DSL is capability-gated:
 a query that reaches for a feature the wired backend can't compile is rejected
 up front with a clean `precondition` naming the feature and backend, never a 500
 deep in an adapter.

@@ -189,7 +189,7 @@ class TestStartupFindings:
         [
             "mail:orders",
             "durable:runs",
-            "durable:inngest/send-invoice",
+            "durable:schedule",
             "rotating_credential:grants",
             "storage:unknown",
         ],

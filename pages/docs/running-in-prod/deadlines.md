@@ -150,7 +150,7 @@ What each surface does with that late cancel:
 | --- | --- | --- |
 | [`forze ops call`](operations-cli.md) | a `commit_ambiguous` error, exit 1 | the error document and the warning |
 | HTTP routes, MCP tools, Socket.IO and WebSocket commands | nothing: the client went away or the server is stopping | the warning and the span event |
-| Durable runs, Inngest functions, your own Temporal activities | the runner's cancel outcome; recovery or a retry may run it again | the warning and the span event |
+| Durable runs, your own Temporal activities | the runner's cancel outcome; recovery or a retry may run it again | the warning and the span event |
 | Saga steps | `saga.step_ambiguous`, and nothing is compensated | the saga's error or its journal row |
 
 Reconcile from the warning before running the operation again. Where a client
@@ -167,7 +167,7 @@ have let a write through it:
 | The same managers, when a nested scope on another route finished its body | `commit_ambiguous`: that route opened, and may have committed, a transaction of its own |
 | The same managers, when the query queued after-commit work (`run_or_defer`) | `commit_ambiguous`: that work runs after the transaction closes and may write |
 | Postgres, after a `detached()` statement, another client's `bound_connection()`, or another client's transaction or statement outside a transaction | `commit_ambiguous`: those commit outside the read-only transaction, so even an autocommit read gives up the skip |
-| Mongo, Firestore, Neo4j, and the mock's `none` manager | `commit_ambiguous`: they accept `read_only` without enforcing it |
+| Mongo, Neo4j, and the mock's `none` manager | `commit_ambiguous`: they accept `read_only` without enforcing it |
 
 The kernel asks the manager about the transaction it actually opened, through
 `ReadOnlyAware.read_only_enforced()`, and only while the read-only root is the

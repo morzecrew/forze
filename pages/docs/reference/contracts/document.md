@@ -83,9 +83,9 @@ side only:
 - it is **removed from the filter / sort / aggregate allow-sets** — a column that
   is not there cannot be queried;
 - the Postgres startup schema check **tolerates the missing column** instead of
-  failing (Mongo and Firestore are schemaless, so they tolerate it naturally).
+  failing (Mongo is schemaless, so it tolerates it naturally).
 
-Honored on Postgres, Mongo, and Firestore. Each name must be a non-computed
+Honored on Postgres and Mongo. Each name must be a non-computed
 read-model field that carries a default (is non-required) and is not an
 identity/audit field (`id`, `rev`, `created_at`, `last_update_at`) or a
 `materialized` field. It is read-side only: if the same field is also stored on the
@@ -104,7 +104,7 @@ accept a fresh value per row). Explicit `lenient_read_fields` are always added o
 
 `write_omit_fields` is the **write-side** counterpart: a domain field with no column is
 silently stripped from every insert/update and hydrates from the domain default on
-read-back (Postgres, Mongo, and Firestore). Because the value is dropped (not persisted),
+read-back (Postgres and Mongo). Because the value is dropped (not persisted),
 it is **explicit-only** — never auto-derived — requires a `write` spec, and each name must
 be a defaulted, non-identity domain field. Use it for a domain field that is computed or
 stored elsewhere, not on this table.
@@ -200,7 +200,7 @@ handler's writes take the lock again without waiting.
   form they produce.
 
 A call outside a transaction is refused (`document_hold_outside_transaction`), since its lock
-would end with its statement. Mongo and Firestore keep no write lock and refuse the call.
+would end with its statement. Mongo keeps no write lock and refuses the call.
 
 One call takes its owners in sorted order. Two calls, or a hold and then a write for another
 owner, can take owners in another order than a concurrent transaction does. Postgres refuses
@@ -309,7 +309,7 @@ key would also reach another tenant's rows naming the parent, which happens only
 reference across tenants. It finds a spec's rows once that spec's adapter has been built
 against the state, which a seed, a write or a resolved port does. Neither store evicts the rows a
 cascade removes from a document cache. A spec catalogue refuses a reference to a spec it does not
-hold. Mongo and Firestore cannot apply one and refuse it at wiring.
+hold. Mongo cannot apply one and refuses it at wiring.
 
 Three things happen to a declared guarantee, and a failure at any of them is loud:
 
@@ -420,8 +420,7 @@ The rules:
   route and the document route the same tenancy. A per-tenant counter feeding a relation that
   tenants share hands two tenants the same number, and the guarantee refuses the second.
 - An implied guarantee needs a backend that keeps it, as a declared one does. The wiring
-  refusal marks it `(implied by the domain model)` and names the opt-out. Firestore keeps no
-  uniqueness, so wiring refuses a numbered spec there. To opt out, override the attribute on
+  refusal marks it `(implied by the domain model)` and names the opt-out. To opt out, override the attribute on
   your domain model:
   `implied_guarantees: ClassVar[StorageGuarantees] = ()`. Nothing then refuses a duplicate
   number.
@@ -513,17 +512,13 @@ back in the effective sort (`sorts`, else `default_sort`, else `id`), with `id`
 breaking ties when the read model has one, and each batch starts after the last row
 of the one before. Some reads are paged by offset instead, still with the `id`
 tie-breaker: a projection or returned model that leaves out a sort key, and on
-MongoDB any sort other than `id` alone. Firestore refuses offsets, so there such a
-read is one query with no limit, streamed whole. A read model without `id` has no
+MongoDB any sort other than `id` alone. A read model without `id` has no
 tie-breaker, so rows tied on its whole sort can still repeat or go missing across
 offset batches.
 
 The `id` tie-breaker shapes the index such a read wants. On MongoDB, a `{key: 1}`
 index cannot serve the `{key: 1, _id: 1}` sort, which then runs in memory; add a
-compound `{key: 1, _id: 1}` index for a large collection read this way. Firestore
-breaks ties on the document name, which forze sets to the id and every index already
-ends in, so a single-field index still serves a read sorted by one key; a sort led by
-`id` keeps ordering by the stored `id` field.
+compound `{key: 1, _id: 1}` index for a large collection read this way.
 
 ## Command port
 
@@ -570,7 +565,7 @@ encryption; a domain with update validators, invariants, domain events, or pydan
 constraints or serializers of its own (model-level, or on any field; a JSON-only serializer does not count); or an update field the domain lacks, freezes, merges
 (a model or mapping not marked `ReplaceOnUpdate`) or derives from the other fields. A table
 keyed by more than the id (and tenant), or a column an update can write that Postgres cannot
-compare, takes the usual path instead. Mongo, Firestore and the mock apply the same refusals
+compare, takes the usual path instead. Mongo and the mock apply the same refusals
 and then write through their usual path.
 
 Each item says what its update writes, on every backend and with or without `set_based`:
@@ -593,7 +588,7 @@ value, a mirror's too. On the domain path, a mirror whose create sets a frozen f
 |--------|-----------|-------|
 | `update` | `update(pk, rev, dto, *, return_new=True, return_diff=False, merge=True)` | optimistic — a stale `rev` is merged through history, or refused (`revision_mismatch`) without history or with `merge=False` ([details](../../writing-operation/concurrency-conflicts.md#refusing-any-change-since-you-read)); `return_diff` adds the change `JsonDict`, a merge patch holding the values the caller set on every backend (a `StrEnum` stays a member, a datetime is as given), not the store's column coercion |
 | `update_many` | `update_many(updates, *, return_new=True, return_diff=False, merge=True)` | per-row update (`KeyedUpdate`: id, rev, dto) with OCC |
-| `update_matching` | `update_matching(filters, dto, *, return_new=True)` | fast bulk patch by filter — **no per-row OCC, no domain side effects**; refuses a field set to a mapping or model, which only an update merges, unless the domain marks it [`ReplaceOnUpdate`](../../core-concepts/domain-layer.md#rules-live-with-the-data) and the value is a whole one of its type; not on Firestore; `return_new=False` → rows-updated count |
+| `update_matching` | `update_matching(filters, dto, *, return_new=True)` | fast bulk patch by filter — **no per-row OCC, no domain side effects**; refuses a field set to a mapping or model, which only an update merges, unless the domain marks it [`ReplaceOnUpdate`](../../core-concepts/domain-layer.md#rules-live-with-the-data) and the value is a whole one of its type; `return_new=False` → rows-updated count |
 | `update_matching_strict` | `update_matching_strict(filters, dto, *, return_new=True, chunk_size=None)` | like `update_many` (per-row OCC + domain apply) over a filter |
 | `touch` / `touch_many` | `touch(pk, *, rev=None, return_new=True)` | bump `rev` and `last_update_at` only; with `rev` (`revs=` per id on `touch_many`), only a document still at it |
 
@@ -622,7 +617,6 @@ policy principal to raise a principal's epoch on deactivation (see
 |---------|-----------------|-------------|
 | Postgres | `dedicated` | [Postgres](../../integrations/postgres.md) |
 | Mongo | `dedicated` | [Mongo](../../integrations/mongo.md) |
-| Firestore | `dedicated` | [Firestore](../../integrations/firestore.md) |
 | SQLite | `none`: every route is deployment-wide | [SQLite](../../integrations/sqlite.md#documents-and-counters) |
 
 The in-memory mock implements the full surface, so an aggregate is testable without a

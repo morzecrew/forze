@@ -5,7 +5,7 @@ summary: In-process analytics over a data lake — query Parquet, Iceberg and De
 ---
 
 `forze[duckdb]` implements the analytics query contract with an **embedded**
-DuckDB engine. Where [ClickHouse](clickhouse.md) and [BigQuery](bigquery.md) are
+DuckDB engine. Where [ClickHouse](clickhouse.md) and [Postgres](postgres.md) are
 standing warehouses, DuckDB is *compute without a server*: point it at Parquet,
 CSV, Iceberg or Delta files on S3/GCS (or local disk) and it runs the scan
 in-process. It suits heavy analytics that don't need ultra-low-latency

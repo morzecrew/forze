@@ -41,8 +41,7 @@ Backend limits:
 
 A queue delay is one-shot. For *recurring* work, register a **durable function**
 with a cron trigger and let the durable side own the schedule — pass the spec to
-the self-hosted scheduler step, or let [Inngest](../integrations/inngest.md)
-register the cron with the provider (see
+the self-hosted scheduler step (see
 [Recurring schedules](../data-events/durable-execution.md#recurring-schedules)):
 
 ```python

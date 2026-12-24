@@ -148,9 +148,7 @@ kms-aws = [
 kms-gcp = ["google-cloud-kms>=2.24.0"]
 kms-yc = ["yandexcloud>=0.300.0"]
 mongo = ["pymongo>=4.16.0"]
-firestore = ["google-cloud-firestore>=2.21.0"]
 gcs = ["aiohttp>=3.11.0", "gcloud-aio-storage>=9.6.5", "python-magic>=0.4.27"]
-bigquery = ["aiohttp>=3.11.0", "gcloud-aio-bigquery>=7.3.1"]
 clickhouse = ["clickhouse-connect[async]>=1.0.0"]
 duckdb = ["duckdb>=1.5.6,<3", "pyarrow>=17.0.0", "pyarrow-stubs>=20.0.0.20260625"]
 sqlite = []  # standard library sqlite3; the extra names the integration
@@ -179,7 +177,6 @@ vault = [
     "types-hvac>=2.4.0.20260518",
     "urllib3>=2.7.0",
 ]
-inngest = ["inngest>=0.5.18"]
 meilisearch = ["meilisearch-python-sdk>=7.2.1"]
 http = ["httpx>=0.28.0"]
 load = ["httpx>=0.28.0"]
@@ -251,14 +248,12 @@ packages = [
     "src/forze_cli",
     "src/forze_load",
     "src/forze_mongo",
-    "src/forze_firestore",
     "src/forze_postgres",
     "src/forze_rabbitmq",
     "src/forze_kafka",
     "src/forze_redis",
     "src/forze_s3",
     "src/forze_gcs",
-    "src/forze_bigquery",
     "src/forze_clickhouse",
     "src/forze_duckdb",
     "src/forze_sqlite",
@@ -268,7 +263,6 @@ packages = [
     "src/forze_sqs",
     "src/forze_kms",
     "src/forze_temporal",
-    "src/forze_inngest",
     "src/forze_vault",
     "src/forze_meilisearch",
     "src/forze_http",
@@ -477,7 +471,7 @@ cohere = { package = "forze_inference" }
 [tool.conformance_manifest.planes.counter]
 scenario = "forze_dst.conformance.counters:run_counter_allocation"
 dep_keys = ["counter", "counter_admin"]
-engines = ["mock", "postgres", "redis", "mongo", "firestore", "sqlite"]
+engines = ["mock", "postgres", "redis", "mongo", "sqlite"]
 
 [tool.conformance_manifest.planes.series]
 scenario = "tests.support.series_conformance:SERIES_BATTERY"
@@ -545,13 +539,6 @@ dep_keys = ["transaction_manager", "document_command", "document_query"]
 engines = ["mock", "postgres", "mongo"]
 
 [tool.conformance_manifest.planes.isolation.waivers]
-firestore = """
-Firestore transactions are not a general isolation surface: the client exposes optimistic \
-read-then-commit retries over a single document set, with no session-per-participant model, \
-so the N-independent-sessions ConformanceBackend the anomaly battery requires cannot be \
-built against it. The document adapter is covered by its own suite; a real isolation leg \
-needs a different harness, not this one.\
-"""
 neo4j = """
 Neo4j registers the transaction manager for the graph plane, which has no document store \
 for the Adya anomalies to act on — the battery's read/write sets are document rows. Graph \
@@ -579,11 +566,6 @@ Mongo has no advisory or transaction-scoped lock: it locks a document only by wr
 Its transaction manager is not TxLockCapable, so a lock asked of a Mongo route is refused at \
 resolve (tx_lock_unsupported), which tests/unit/test_forze_mongo/test_execution_deps.py pins.\
 """
-firestore = """
-Firestore has no transaction-scoped lock to take without a write: its transactions retry an \
-optimistic read set. Its transaction manager is not TxLockCapable, so a lock asked of a \
-Firestore route is refused at resolve (tx_lock_unsupported).\
-"""
 neo4j = """
 Neo4j registers its transaction manager for the graph plane and offers no transaction-scoped \
 lock. The manager is not TxLockCapable, so a lock asked of its route is refused at resolve \
@@ -605,12 +587,6 @@ engines = ["mock", "postgres", "mongo", "sqlite"]
 derive_from = ["transaction_manager"]
 
 [tool.conformance_manifest.planes.tx_rollback_only.waivers]
-firestore = """
-No Firestore emulator leg: the battery's checks are the kernel's, and the Firestore client \
-rolls back on the signal as on a cancellation (tests/unit/test_forze_firestore/\
-test_firestore_client_tx.py pins it), while a nested scope is refused by its capabilities, \
-which report no savepoints (test_txmanager_isolation.py).\
-"""
 neo4j = """
 Neo4j registers its transaction manager for the graph plane. Its client rolls back on any \
 BaseException, the signal included, and a nested scope reuses the root's transaction, so its \
@@ -621,7 +597,7 @@ tests/unit/test_forze_neo4j/test_txmanager.py pins the manager's half of both.\
 [tool.conformance_manifest.planes.owned_reads]
 scenario = "tests.support.owned_reads_conformance:OWNED_READS_BATTERY"
 dep_keys = []
-engines = ["mock", "postgres", "mongo", "firestore", "sqlite"]
+engines = ["mock", "postgres", "mongo", "sqlite"]
 # The document ports are claimed by the isolation plane; this battery is one more claim on
 # them — whoever provides a document query port owes a leg showing a foreign row is not found.
 derive_from = ["document_query"]
@@ -629,8 +605,8 @@ derive_from = ["document_query"]
 [tool.conformance_manifest.planes.unique_indexes]
 scenario = "tests.support.unique_index_conformance:assert_unique_indexes"
 # No dep_keys of its own: a unique required index rides the document ports the isolation plane
-# claims. Firestore serves those ports and keeps no unique index, which the contract allows, so
-# the engines are declared rather than derived.
+# claims. An engine that serves those ports and keeps no unique index is allowed by the contract,
+# so the engines are declared rather than derived.
 dep_keys = []
 engines = ["mock", "postgres", "mongo", "sqlite"]
 
@@ -728,9 +704,9 @@ publish, consume, nack and redelivery is the leg this gap is waiting for.\
 
 [tool.conformance_manifest.gaps.analytics]
 dep_keys = ["analytics_ingest", "analytics_query"]
-engines = ["bigquery", "clickhouse", "duckdb", "postgres"]
+engines = ["clickhouse", "duckdb", "postgres"]
 reason = """
-Four engines answer the analytics ports and no shared scenario runs against more than one. \
+Three engines answer the analytics ports and no shared scenario runs against more than one. \
 Scoping is the work here, as it was for search: most of what an analytics engine does is \
 meant to differ, so the battery must assert the structural contract (row shape, typed \
 scalars, empty results, parameter binding) and nothing about the plan or the dialect.\
@@ -744,14 +720,14 @@ dep_keys = [
     "durable_function_schedule_store",
     "durable_function_event_command",
 ]
-engines = ["postgres", "mongo", "inngest"]
+engines = ["postgres", "mongo"]
 reason = """
-Postgres, Mongo and Inngest implement the durable-function ports with materially different \
+Postgres and Mongo implement the durable-function ports with materially different \
 execution models (in-process replay against a step store versus a hosted event-driven \
-runner). The two self-hosted stores are each pinned against the mock oracle by a scenario \
+runner). The two stores are each pinned against the mock oracle by a scenario \
 battery (tests/support/durable_conformance.py), which is what keeps them agreeing with each \
-other; Inngest is compared to nothing. Step idempotency, replay determinism and JSON-only \
-step results across the hosted runner are what a differential still has to pin.\
+other. Step idempotency, replay determinism and JSON-only step results are what a \
+differential still has to pin.\
 """
 
 [tool.conformance_manifest.planes.field_encryption]
@@ -762,7 +738,7 @@ dep_keys = [
     "crypto.aead",
     "crypto.key_directory",
 ]
-engines = ["postgres", "mongo", "firestore"]
+engines = ["postgres", "mongo"]
 # Nobody REGISTERS the crypto keys — they are bound once in core and consumed by each
 # adapter that seals values — so deriving from this plane's own keys would find no engines
 # and require nothing. The document ports answer the same question exactly: this battery
@@ -1042,16 +1018,13 @@ root_packages = [
     "forze_redis",
     "forze_s3",
     "forze_gcs",
-    "forze_bigquery",
     "forze_clickhouse",
     "forze_duckdb",
     "forze_sqlite",
     "forze_localfs",
     "forze_socketio",
     "forze_temporal",
-    "forze_inngest",
     "forze_mongo",
-    "forze_firestore",
     "forze_rabbitmq",
     "forze_kafka",
     "forze_sqs",
@@ -1168,16 +1141,13 @@ protected_modules = [
     "forze_redis",
     "forze_s3",
     "forze_gcs",
-    "forze_bigquery",
     "forze_clickhouse",
     "forze_duckdb",
     "forze_sqlite",
     "forze_localfs",
     "forze_socketio",
     "forze_temporal",
-    "forze_inngest",
     "forze_mongo",
-    "forze_firestore",
     "forze_rabbitmq",
     "forze_kafka",
     "forze_sqs",
@@ -1227,16 +1197,13 @@ paths = [
     "src/forze_redis",
     "src/forze_s3",
     "src/forze_gcs",
-    "src/forze_bigquery",
     "src/forze_clickhouse",
     "src/forze_duckdb",
     "src/forze_sqlite",
     "src/forze_localfs",
     "src/forze_socketio",
     "src/forze_temporal",
-    "src/forze_inngest",
     "src/forze_mongo",
-    "src/forze_firestore",
     "src/forze_rabbitmq",
     "src/forze_kafka",
     "src/forze_sqs",
@@ -1277,16 +1244,13 @@ known_first_party = [
     "forze_redis",
     "forze_s3",
     "forze_gcs",
-    "forze_bigquery",
     "forze_clickhouse",
     "forze_duckdb",
     "forze_sqlite",
     "forze_localfs",
     "forze_socketio",
     "forze_temporal",
-    "forze_inngest",
     "forze_mongo",
-    "forze_firestore",
     "forze_rabbitmq",
     "forze_kafka",
     "forze_sqs",

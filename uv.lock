@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.13, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -1358,10 +1358,6 @@ authn = [
     { name = "email-validator" },
     { name = "pyjwt", extra = ["crypto"] },
 ]
-bigquery = [
-    { name = "aiohttp" },
-    { name = "gcloud-aio-bigquery" },
-]
 cli = [
     { name = "typer" },
 ]
@@ -1386,9 +1382,6 @@ fastapi = [
     { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
 ]
-firestore = [
-    { name = "google-cloud-firestore" },
-]
 gcs = [
     { name = "aiohttp" },
     { name = "gcloud-aio-storage" },
@@ -1405,9 +1398,6 @@ inference-sagemaker = [
     { name = "aiobotocore" },
     { name = "aiohttp" },
     { name = "botocore" },
-]
-inngest = [
-    { name = "inngest" },
 ]
 kafka = [
     { name = "aiokafka" },
@@ -1557,7 +1547,6 @@ requires-dist = [
     { name = "aiobotocore", marker = "extra == 'kms-aws'", specifier = ">=2.25.1,!=3.8.*" },
     { name = "aiobotocore", marker = "extra == 's3'", specifier = ">=2.25.1,!=3.8.*" },
     { name = "aiobotocore", marker = "extra == 'sqs'", specifier = ">=2.25.1,!=3.8.*" },
-    { name = "aiohttp", marker = "extra == 'bigquery'", specifier = ">=3.11.0" },
     { name = "aiohttp", marker = "extra == 'gcs'", specifier = ">=3.11.0" },
     { name = "aiohttp", marker = "extra == 'inference-sagemaker'", specifier = ">=3.13.3" },
     { name = "aiohttp", marker = "extra == 'kms-aws'", specifier = ">=3.13.3" },
@@ -1579,9 +1568,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.138.0" },
     { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=4.0.0b3" },
     { name = "fido2", marker = "extra == 'webauthn'", specifier = ">=2.2,<3" },
-    { name = "gcloud-aio-bigquery", marker = "extra == 'bigquery'", specifier = ">=7.3.1" },
     { name = "gcloud-aio-storage", marker = "extra == 'gcs'", specifier = ">=9.6.5" },
-    { name = "google-cloud-firestore", marker = "extra == 'firestore'", specifier = ">=2.21.0" },
     { name = "google-cloud-kms", marker = "extra == 'kms-gcp'", specifier = ">=2.24.0" },
     { name = "hiredis", marker = "extra == 'redis'", specifier = ">=3.3.0" },
     { name = "httpx", marker = "extra == 'fastapi'", specifier = ">=0.28.0" },
@@ -1592,7 +1579,6 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'sandbox-container'", specifier = ">=0.28.0" },
     { name = "hvac", extras = ["parser"], marker = "extra == 'vault'", specifier = ">=2.4.0" },
     { name = "hypothesis", marker = "extra == 'dst'", specifier = ">=6.153.0" },
-    { name = "inngest", marker = "extra == 'inngest'", specifier = ">=0.5.18" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.0.0" },
     { name = "meilisearch-python-sdk", marker = "extra == 'meilisearch'", specifier = ">=7.2.1" },
     { name = "neo4j", marker = "extra == 'neo4j'", specifier = ">=6.1.0" },
@@ -1641,7 +1627,7 @@ requires-dist = [
     { name = "yarl", marker = "extra == 'rabbitmq'", specifier = ">=1.24.5" },
     { name = "zstandard", marker = "extra == 'zstd'", specifier = ">=0.23.0" },
 ]
-provides-extras = ["authn", "bigquery", "cli", "clickhouse", "dst", "duckdb", "fastapi", "firestore", "gcs", "http", "inference-http", "inference-sagemaker", "inngest", "kafka", "kms-aws", "kms-gcp", "kms-yc", "load", "localfs", "mcp", "meilisearch", "mock-server", "mongo", "neo4j", "observability", "oidc", "postgres", "rabbitmq", "redis", "s3", "sandbox-container", "socketio", "sqlite", "sqs", "temporal", "vault", "webauthn", "zstd"]
+provides-extras = ["authn", "cli", "clickhouse", "dst", "duckdb", "fastapi", "gcs", "http", "inference-http", "inference-sagemaker", "kafka", "kms-aws", "kms-gcp", "kms-yc", "load", "localfs", "mcp", "meilisearch", "mock-server", "mongo", "neo4j", "observability", "oidc", "postgres", "rabbitmq", "redis", "s3", "sandbox-container", "socketio", "sqlite", "sqs", "temporal", "vault", "webauthn", "zstd"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1781,19 +1767,6 @@ wheels = [
 ]
 
 [[package]]
-name = "gcloud-aio-bigquery"
-version = "7.3.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "gcloud-aio-auth" },
-    { name = "python-dateutil" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/38/17/0ba9da782a79d8beee7b7675fd7be602589cb1ab35f6f47513c2435faeec/gcloud_aio_bigquery-7.3.1.tar.gz", hash = "sha256:a81d9d680c7134c290e174e7eac4d20dfd96422901344707b00b55687b4d38fa", size = 9405, upload-time = "2026-11-04T19:48:12.746Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/c2/98f37ebdca7a59c910ed91796d2202c7b0efdcf5fdb307ee63a02d4dcaa9/gcloud_aio_bigquery-7.3.1-py3-none-any.whl", hash = "sha256:daf24864b528519d3d45530e4804471eb8bc4a35141b89732d17ab0eef086f4f", size = 13154, upload-time = "2026-11-04T19:48:10.14Z" },
-]
-
-[[package]]
 name = "gcloud-aio-storage"
 version = "9.6.5"
 source = { registry = "https://pypi.org/simple" }
@@ -1870,23 +1843,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/35/1c/bb7ca295b6bf6618e2c271e425463f11233c2cb4d725581d812be99dd45f/google_cloud_datastore-2.26.0.tar.gz", hash = "sha256:1ac4882f033fcb90bd75d1171b46400ecd5def23768598843d9c041e0c0b4a6a", size = 265861, upload-time = "2026-07-08T17:03:47.579Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f3/f5/1477eaa0577f653ce7168db03950cb46173844f59885074e74671ab09fba/google_cloud_datastore-2.26.0-py3-none-any.whl", hash = "sha256:1bde5694308468da5c932153a6b0331d5b54e1c21de366b6a75ddb0000fd5f4b", size = 207526, upload-time = "2026-07-08T17:03:17.967Z" },
-]
-
-[[package]]
-name = "google-cloud-firestore"
-version = "2.34.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "google-api-core", extra = ["grpc"] },
-    { name = "google-auth" },
-    { name = "google-cloud-core" },
-    { name = "grpcio" },
-    { name = "proto-plus" },
-    { name = "protobuf" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/fd/24/c578fe02430fcaa29dd487595463a4a2b7c7fa8879e24032d3d63f558488/google_cloud_firestore-2.34.1.tar.gz", hash = "sha256:d403b12375e4f68176bb638451417330a7a66d11c9cace98f7778109b884d9ab", size = 672743, upload-time = "2026-10-08T18:12:50.095Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e1/88/e064d77571324edaa78f0523620ad7076a74e5848c05d671fe440f665b67/google_cloud_firestore-2.34.1-py3-none-any.whl", hash = "sha256:6279f049336e49181e8c1d2dbf14e9c0cfb75ddf03c70971adc88fb272cdae29", size = 443943, upload-time = "2026-10-08T18:12:21.536Z" },
 ]
 
 [[package]]
@@ -2557,30 +2513,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/72/34/14ca021ce8e5dfedc35312d08ba8bf51fdd999c576889fc2c24cb97f4f10/iniconfig-2.3.0.tar.gz", hash = "sha256:c76315c77db068650d49c5b56314774a7804df16fee4402c1f19d6d15d8c4730", size = 20503, upload-time = "2025-10-18T21:55:43.219Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/cb/b1/3846dd7f199d53cb17f49cba7e651e9ce294d8497c8c150530ed11865bb8/iniconfig-2.3.0-py3-none-any.whl", hash = "sha256:f631c04d2c48c52b84d0d0549c99ff3859c98df65b3101406327ecc7d53fbf12", size = 7484, upload-time = "2025-10-18T21:55:41.639Z" },
-]
-
-[[package]]
-name = "inngest"
-version = "0.5.20"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "httpx" },
-    { name = "jcs" },
-    { name = "pydantic" },
-    { name = "typing-extensions" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/8a/06/8c8660e32c4609e1f89845fe34853de039d3bd2ce26f9c3f75c125c5810c/inngest-0.5.20.tar.gz", hash = "sha256:eda7f333aae34d64533ad0c985b577016f622bd5438027083ad8a020c9347fac", size = 184244, upload-time = "2026-11-02T20:02:57.628Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/87/e8/e002a5773b80b795cd7bd0e590545e061d402d47c882241ce0d8ce362835/inngest-0.5.20-py3-none-any.whl", hash = "sha256:154650839dceb3d6a97755f639eb21c6cc8a98a1f5b664c770c3e9edbfce22b8", size = 247005, upload-time = "2026-11-02T20:02:55.972Z" },
-]
-
-[[package]]
-name = "jcs"
-version = "0.2.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/47/e5/9d547f0d42ba00f68eec773aa7b2145e0c0335eb632cbaf519f480a429af/jcs-0.2.1.tar.gz", hash = "sha256:9f20360b2f3b0a410d65493b448f96306d80e37fb46283f3f4aa5db2c7c1472b", size = 6886, upload-time = "2022-04-10T14:41:24.904Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c0/d4/9a99bc15266a842bd14a1913afdb05182888ebab035666c1ce8a64537ca2/jcs-0.2.1-py3-none-any.whl", hash = "sha256:e23a3e1de60f832d33cd811bb9c3b3be79219cdf95f63b88f0972732c3fa8476", size = 7603, upload-time = "2022-04-10T14:41:23.207Z" },
 ]
 
 [[package]]

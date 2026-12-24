@@ -34,14 +34,10 @@ from forze.application.contracts.transport.kex import KexObservation
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
 from forze.base.primitives import FrozenTimeSource, GuardedLifecycle, bind_time_source, utcnow
-from forze_bigquery.kernel.client import BigQueryClient
-from forze_bigquery.kernel.client import client as bigquery_module
 from forze_clickhouse.kernel.client import ClickHouseClient, ClickHouseConfig
 from forze_clickhouse.kernel.client import client as clickhouse_module
 from forze_duckdb.kernel.client import DuckDbClient
 from forze_duckdb.kernel.client import client as duckdb_module
-from forze_firestore.kernel.client import FirestoreClient
-from forze_firestore.kernel.client import client as firestore_module
 from forze_gcs.kernel.client import GCSClient
 from forze_gcs.kernel.client import client as gcs_module
 from forze_http.kernel.client.client import HttpClient
@@ -49,7 +45,6 @@ from forze_inference.http.kernel import client as inference_module
 from forze_inference.http.kernel.client import InferenceHttpClient
 from forze_inference.sagemaker.kernel import client as sagemaker_module
 from forze_inference.sagemaker.kernel.client import SageMakerRuntimeClient
-from forze_inngest.kernel.client import InngestClient, InngestConfig
 from forze_kafka.kernel.client import KafkaClient, KafkaConfig
 from forze_kafka.kernel.client import client as kafka_module
 from forze_kms.aws.kernel.client import AwsKmsClient
@@ -366,36 +361,6 @@ class TestReworkFindings:
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
         assert _admitted(evidence) == []
 
-    async def test_bigquery_close_cancellation_still_releases_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        evidence, ledger = _evidence()
-        started = asyncio.Event()
-
-        class _Session:
-            async def close(self) -> None:
-                started.set()
-                await asyncio.Event().wait()
-
-        monkeypatch.setattr(
-            bigquery_module.transport, "session", lambda *args, **kwargs: _Session()
-        )
-        client = BigQueryClient()
-        await client.initialize(
-            "p",
-            transport_guard=_guard(evidence),
-            transport_target=TARGET,
-        )
-        task = asyncio.create_task(client.close())
-        await asyncio.wait_for(started.wait(), 1)
-        task.cancel()
-
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
-        assert _admitted(evidence) == []
-
     async def test_gcs_close_cancellation_still_releases_evidence(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -428,48 +393,6 @@ class TestReworkFindings:
 
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
         assert _admitted(evidence) == []
-
-    async def test_inngest_close_resets_judged_so_send_initializes_again(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        for name in (
-            "INNGEST_DEV",
-            "INNGEST_BASE_URL",
-            "INNGEST_API_BASE_URL",
-            "INNGEST_EVENT_API_BASE_URL",
-            "INNGEST_EVENT_KEY",
-            "INNGEST_SIGNING_KEY",
-        ):
-            monkeypatch.delenv(name, raising=False)
-
-        evidence, ledger = _evidence()
-        guard = _guard(evidence)
-        calls: list[dict[str, Any]] = []
-        original = InngestClient.initialize
-
-        async def spy(self: InngestClient, **kwargs: Any) -> None:
-            calls.append(kwargs)
-            await original(self, **kwargs)
-
-        monkeypatch.setattr(InngestClient, "initialize", spy)
-        client = InngestClient(
-            app_id="forze-evidence-ownership",
-            config=InngestConfig(is_production=True),
-        )
-        await client.initialize(transport_guard=guard, transport_target=TARGET)
-        assert len(calls) == 1
-
-        await client.close()
-        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
-        calls.clear()
-        send = AsyncMock(return_value=[])
-        monkeypatch.setattr(client.native, "send", send)
-
-        await client.send([])
-
-        assert len(calls) == 1
-        assert send.await_count == 1
-
 
 class _KafkaResource:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -687,76 +610,6 @@ class TestReinit:
             transport_guard=replacement,
             transport_target=TARGET,
         )
-
-        after = _sources(evidence)
-        assert after
-        assert set(after) == set(before)
-        assert all(after[key] is not before[key] for key in before)
-        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
-        await client.close()
-
-    async def test_inngest_refused_reinit_preserves_the_old_evidence(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        for name in (
-            "INNGEST_DEV",
-            "INNGEST_BASE_URL",
-            "INNGEST_API_BASE_URL",
-            "INNGEST_EVENT_API_BASE_URL",
-            "INNGEST_EVENT_KEY",
-            "INNGEST_SIGNING_KEY",
-        ):
-            monkeypatch.delenv(name, raising=False)
-
-        evidence, ledger = _evidence()
-        allowed = TransportGuard(evidence=evidence)
-        refusing = TransportGuard(
-            policy=TransportPolicy(enforce=True, min_tls=TlsFloor.TLS1_3),
-            production=True,
-            evidence=evidence,
-        )
-        client = InngestClient(
-            app_id="forze-evidence-ownership",
-            config=InngestConfig(is_production=True),
-        )
-        await client.initialize(transport_guard=allowed, transport_target=TARGET)
-        before = _sources(evidence)
-        assert len(before) == 2
-
-        with pytest.raises(CoreException):
-            await client.initialize(transport_guard=refusing, transport_target=TARGET)
-
-        assert _sources(evidence) == before
-        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
-        await client.close()
-
-    async def test_inngest_successful_reinit_records_the_new_admission_and_releases_the_old(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        for name in (
-            "INNGEST_DEV",
-            "INNGEST_BASE_URL",
-            "INNGEST_API_BASE_URL",
-            "INNGEST_EVENT_API_BASE_URL",
-            "INNGEST_EVENT_KEY",
-            "INNGEST_SIGNING_KEY",
-        ):
-            monkeypatch.delenv(name, raising=False)
-
-        evidence, ledger = _evidence()
-        allowed = TransportGuard(evidence=evidence)
-        replacement = TransportGuard(
-            policy=TransportPolicy(min_tls=TlsFloor.TLS1_2), evidence=evidence
-        )
-        client = InngestClient(
-            app_id="forze-evidence-ownership",
-            config=InngestConfig(is_production=True),
-        )
-        await client.initialize(transport_guard=allowed, transport_target=TARGET)
-        before = _sources(evidence)
-        assert len(before) == 2
-
-        await client.initialize(transport_guard=replacement, transport_target=TARGET)
 
         after = _sources(evidence)
         assert after
@@ -1483,23 +1336,11 @@ async def _open_sandbox_engine(guard: TransportGuard) -> None:
 
 _INITIAL_ADMISSIONS: list[tuple[str, Any]] = [
     (
-        "bigquery",
-        lambda guard: BigQueryClient().initialize(
-            "p", transport_guard=guard, transport_target=TARGET
-        ),
-    ),
-    (
         "clickhouse",
         lambda guard: ClickHouseClient().initialize(
             ClickHouseConfig(host="olap.example", secure=True),
             transport_guard=guard,
             transport_target=TARGET,
-        ),
-    ),
-    (
-        "firestore",
-        lambda guard: FirestoreClient().initialize(
-            project_id="p", transport_guard=guard, transport_target=TARGET
         ),
     ),
     (
@@ -2012,32 +1853,6 @@ class TestReworkCoverage:
 
         assert _admitted(evidence) == []
 
-    async def test_firestore_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        evidence, ledger = _evidence()
-        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
-        monkeypatch.setattr(firestore_module, "AsyncClient", MagicMock(return_value=MagicMock()))
-        client = FirestoreClient()
-
-        async def initialize(guard: TransportGuard) -> None:
-            await client.initialize(project_id="p", transport_guard=guard, transport_target=TARGET)
-
-        await _reinit_and_close(client, evidence, ledger, initialize)
-
-        monkeypatch.setattr(
-            firestore_module,
-            "AsyncClient",
-            MagicMock(side_effect=RuntimeError("cannot build firestore")),
-        )
-
-        with pytest.raises(RuntimeError, match="cannot build firestore"):
-            await FirestoreClient().initialize(
-                project_id="p",
-                transport_guard=_guard(evidence),
-                transport_target=TARGET,
-            )
-
-        assert _admitted(evidence) == []
-
     async def test_aws_kms_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
@@ -2390,38 +2205,6 @@ class TestReworkCoverage:
 
         await _reinit_and_close(client, evidence, ledger, initialize)
 
-    async def test_bigquery_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        evidence, ledger = _evidence()
-        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
-        session = MagicMock()
-        session.close = AsyncMock()
-        monkeypatch.setattr(bigquery_module.transport, "session", lambda *a, **kw: session)
-        client = BigQueryClient()
-
-        async def initialize(guard: TransportGuard) -> None:
-            await client.initialize(
-                "p",
-                transport_guard=guard,
-                transport_target=TARGET,
-            )
-
-        await _reinit_and_close(client, evidence, ledger, initialize)
-
-        monkeypatch.setattr(
-            bigquery_module.transport,
-            "session",
-            MagicMock(side_effect=RuntimeError("cannot build bigquery")),
-        )
-
-        with pytest.raises(RuntimeError, match="cannot build bigquery"):
-            await BigQueryClient().initialize(
-                "p",
-                transport_guard=_guard(evidence),
-                transport_target=TARGET,
-            )
-
-        assert _admitted(evidence) == []
-
     async def test_gcs_reinit_swaps_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         evidence, ledger = _evidence()
         monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
@@ -2574,30 +2357,6 @@ class TestReworkCoverage:
             )
 
         assert _admitted(evidence) == []
-
-    async def test_bigquery_close_reports_session_and_credential_errors(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        class _FailingSession:
-            async def close(self) -> None:
-                raise RuntimeError("session close failed")
-
-        monkeypatch.setattr(
-            bigquery_module.transport, "session", lambda *a, **kw: _FailingSession()
-        )
-        client = BigQueryClient()
-        await client.initialize("p")
-        credential_path = MagicMock()
-        credential_path.release.side_effect = RuntimeError("release failed")
-        client._BigQueryClient__credential_path = credential_path
-
-        with pytest.raises(ExceptionGroup) as caught:
-            await client.close()
-
-        assert {str(error) for error in caught.value.exceptions} == {
-            "session close failed",
-            "release failed",
-        }
 
     async def test_gcs_close_reports_storage_session_and_credential_errors(
         self, monkeypatch: pytest.MonkeyPatch

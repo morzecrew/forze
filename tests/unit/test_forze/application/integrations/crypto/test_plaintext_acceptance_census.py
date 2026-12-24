@@ -44,10 +44,6 @@ _NOT_A_DECODER: Final[dict[str, str]] = {
     "forze_redis/adapters/codecs.py": (
         "a transport codec: it passes a wrapper through to the consumer, which decrypts it"
     ),
-    "forze_inngest/execution/registration.py": (
-        "not gated yet: the receive side cannot tell which event specs seal, so a gate would "
-        "refuse, under reject, events whose spec never sealed"
-    ),
 }
 
 _GATE_USES: Final = frozenset({"accept", "plaintext_gate", "PlaintextGate"})

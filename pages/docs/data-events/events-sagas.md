@@ -96,7 +96,7 @@ wrote one, so the handler's logs join the publishing request's. Without the head
 comes from metadata you bound, or is fresh. The consumed event's id becomes the causation.
 A claim the handler takes in a store outside the delivery's transaction, such as Redis,
 outlives a delivery that crashes. Its redelivery's claim on the same key then gets
-`conflict` until the pending claim's `IdempotencySpec.ttl` expires, as on Inngest.
+`conflict` until the pending claim's `IdempotencySpec.ttl` expires.
 
 ## Sagas: many steps, one outcome
 
