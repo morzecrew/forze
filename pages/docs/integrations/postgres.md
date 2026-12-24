@@ -114,7 +114,9 @@ By default, forze checks its own document tables before it serves. Each bound ro
 forze ships is compared with its table once the lifecycle step that opens the pool has run, and
 a missing column refuses the boot. A spec counts as forze's when the deps module that resolves
 it says so (`AuthnDepsModule`, `AuthzDepsModule`, `TenancyDepsModule` and `AuditDepsModule`
-do), or when the runtime's spec registry catalogues it as framework-owned, as each contribution
+do; the kit modules are `ProgressDepsModule`, `RealtimeDocumentsDepsModule` and
+`StoredFileDepsModule`), or when the runtime's spec registry catalogues it as framework-owned,
+as each contribution
 helper does (the progress, realtime and stored-file documents among them). No spec registry is
 needed for the first, but the modules say so only when the runtime is given them as modules: the
 `Deps` they build, as the identity presets return them, name nothing, so those routes need a

@@ -20,6 +20,7 @@ one record span a terminate-and-resume pause (``waiting``) instead of showing a 
 is waiting on a human as finished.
 """
 
+from .deps import ProgressDepsModule
 from .events import JOB_PROGRESS_EVENT, JOB_PROGRESS_EVENT_NAME, JobProgress
 from .inventory import progress_spec_contributions
 from .lifecycle import DEFAULT_STALENESS_INTERVAL, job_staleness_lifecycle_step
@@ -77,6 +78,7 @@ __all__ = [
     "JobStatus",
     "OTHER_KIND_LABEL",
     "ProgressReporter",
+    "ProgressDepsModule",
     "ProgressSink",
     "RealtimeProgressSink",
     "RecordProgressSink",

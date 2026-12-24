@@ -8,3 +8,7 @@ entries:
 - n: 1
   at: "2026-12-13T19:26:40Z"
   audit: "8 LOCKED rows: 0 hold, 8 not built, 0 superseded, 0 contradict"
+- n: 2
+  at: "2026-12-24T04:00:18Z"
+  note: |-
+    P2 built: ProgressDepsModule, RealtimeDocumentsDepsModule, StoredFileDepsModule each implement FrameworkSpecSource returning their package contribution helper's registry; per-module tests pin helper parity; freeze/Postgres boot tests and docs wiring added. No port registered by any of the three (row 10 delegation). CHANGELOG untouched per D3. Phase p2 closed (review recorded, 10 entries); PR #1239.

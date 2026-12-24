@@ -1,0 +1,86 @@
+# telltale: the log of phase 2 of spec 0117: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 117
+phase: 2
+entries:
+- n: 1
+  at: "2026-12-24T03:48:34Z"
+  plan: |-
+    Files: src/forze_kits/integrations/progress/deps.py (new ProgressDepsModule; row 10), src/forze_kits/integrations/progress/__init__.py (export), src/forze_kits/integrations/realtime/deps.py (new RealtimeDocumentsDepsModule; row 10), src/forze_kits/integrations/realtime/__init__.py (export), src/forze_kits/aggregates/stored_file/deps.py (new StoredFileDepsModule; row 10), src/forze_kits/aggregates/stored_file/__init__.py (export); tests/unit/test_forze_kits/integrations/test_progress_deps.py, test_realtime_deps.py, tests/unit/test_forze_kits/aggregates/stored_file/test_deps.py (framework_specs pinned to package helper; row 3, row 10), tests/unit/test_forze_kits/integrations/test_framework_document_contributions.py (freeze merge and Postgres default-step coverage; rows 1, 2, 10); pages/docs/running-in-prod/operation-progress.md, pages/docs/data-events/realtime.md, pages/docs/reference/fastapi-routes.md, pages/docs/integrations/postgres.md (show modules wired; design §7). Non-trivial choices: row 10 leaves names and port registration to implementation; rows 1,2,3,9 govern the protocol shape and never-reconciled/import boundary. Unsettled: (1) no standalone stored-file docs page exists, so where its wiring is shown; (2) whether the new modules register a port at all; (3) exact module and attribute names.
+- n: 2
+  decision: unlisted
+  grade: UNLISTED
+  class: spec-gap
+  at: "2026-12-24T03:48:53Z"
+  attempt: 1
+  claim: |-
+    The repository has no standalone stored-file docs page, so §7's 'stored-file page' has nowhere to show StoredFileDepsModule wired
+  evidence: |-
+    `ls pages/docs` -> no stored-file page; stored-file kit is documented in pages/docs/reference/fastapi-routes.md under Stored-file downloads
+  action: decided
+  proposal: |-
+    ASSUMED: P2 shows the three new modules wired on the pages that document each plane: operation-progress.md for progress, data-events/realtime.md for the mailbox and cursor, and reference/fastapi-routes.md#stored-file-downloads for stored files.
+  options:
+  - |-
+    create a new stored-file docs page and add it to zensical.toml nav: zensical.toml is outside this phase's pages/docs/** scope
+  - |-
+    document stored-file wiring under the stored-file section already in fastapi-routes.md: no new page, slightly buried
+  lean: existing stored-file section in reference/fastapi-routes.md
+- n: 3
+  at: "2026-12-24T03:48:53Z"
+  note: |-
+    P2 module names chosen under row 10's delegation: ProgressDepsModule (forze_kits.integrations.progress), RealtimeDocumentsDepsModule (forze_kits.integrations.realtime), StoredFileDepsModule (forze_kits.aggregates.stored_file). None registers a port; each __call__ returns Deps(), holding the specs the application wires for framework_specs(). Progress/realtime take optional spec halves matching their helpers; stored-file takes its StoredFileKitSpec.
+- n: 4
+  decision: 1
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-24T03:53:21Z"
+  attempt: 1
+  claim: |-
+    New kit modules' specs are collected into the framework catalogue only; a runtime with no application registry builds no inventory guard and a boot with the modules validates their bound tables
+  evidence: |-
+    tests/unit/test_forze_kits/integrations/test_framework_document_contributions.py:119-158
+  action: decided
+- n: 5
+  decision: 10
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-24T03:53:27Z"
+  attempt: 1
+  claim: |-
+    Added ProgressDepsModule, RealtimeDocumentsDepsModule and StoredFileDepsModule, each returning its package contribution helper's registry; none registers a port, names chosen under row 10's delegation
+  evidence: |-
+    `PYTHONPATH=$PWD/src:$PWD/tests /home/misery7100/GitLibrary/Morze/forze/.venv/bin/python -m pytest tests/unit/test_forze_kits/integrations/test_progress_deps.py tests/unit/test_forze_kits/integrations/test_realtime_deps.py tests/unit/test_forze_kits/aggregates/stored_file/test_deps.py tests/unit/test_forze_kits/integrations/test_framework_document_contributions.py -q` 20 passed in 0.59s
+  action: decided
+- n: 6
+  decision: 3
+  grade: ASSUMED
+  kind: resolved
+  at: "2026-12-24T03:53:27Z"
+  attempt: 1
+  claim: |-
+    Each new module's framework_specs() returns its package helper's registry for the specs it holds, pinned by per-module tests
+  evidence: "`cat tests/unit/test_forze_kits/integrations/test_progress_deps.py`"
+  action: decided
+- n: 7
+  decision: 2
+  grade: LOCKED
+  kind: resolved
+  at: "2026-12-24T03:53:32Z"
+  attempt: 1
+  claim: |-
+    forze_postgres is unchanged and the new kit modules import only forze.application contracts and their own package helpers; import-linter contracts cover the boundary in the project check
+  evidence: src/forze_kits/integrations/progress/deps.py:1-20
+  action: decided
+- n: 8
+  at: "2026-12-24T03:53:32Z"
+  note: |-
+    Row 9 shape followed: the new kit deps modules mirror AuditDepsModule (final attrs frozen kw_only module with __call__ + framework_specs); AuditDepsModule itself is unchanged.
+- n: 9
+  at: "2026-12-24T03:55:37Z"
+  note: |-
+    Reviewer noted P2's new public kit deps modules are not in CHANGELOG [Unreleased]; D3 assigns CHANGELOG.md to the parallel 0115 P2 thread this wave and the lead arranges the entry after merge, so this phase leaves it untouched.
+- n: 10
+  at: "2026-12-24T03:55:37Z"
+  review: "2 findings: 0 fixed, 1 logged (p2#9), 1 already logged (p2#2)"

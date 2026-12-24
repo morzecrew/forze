@@ -8,6 +8,7 @@ consumes the stream and bridges to live connections. Sibling of the ``notify`` k
 
 from forze.application.contracts.realtime import RealtimeShard
 
+from .deps import RealtimeDocumentsDepsModule
 from .inventory import realtime_document_contributions
 from .lifecycle import (
     realtime_group_ensure_lifecycle_step,
@@ -51,6 +52,7 @@ from .specs import (
 
 __all__ = [
     "RealtimePublisher",
+    "RealtimeDocumentsDepsModule",
     "RealtimePubSubPublisher",
     "build_realtime_publisher",
     "build_realtime_pubsub_publisher",

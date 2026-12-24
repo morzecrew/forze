@@ -322,6 +322,20 @@ flow above needs them.
 
 ### Stored-file downloads
 
+To have Postgres validate the bound stored-file table at startup without a spec
+registry, pass `StoredFileDepsModule(kit=kit)` among the runtime's modules. It
+registers no port and names the same spec `kit.document_contributions()`
+catalogues:
+
+```python
+from forze_kits.aggregates.stored_file import StoredFileDepsModule
+
+runtime = build_runtime(
+    [*modules, StoredFileDepsModule(kit=kit)],
+    lifecycle_steps=...,
+)
+```
+
 The stored-file kit ships no generated JSON routes. It has four read-only
 download operations, and each one loads the row first: a row the caller can't
 read (another tenant's, or a missing one) answers not-found, and a `pending` or
