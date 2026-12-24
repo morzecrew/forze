@@ -89,6 +89,7 @@ class CryptoMigrationRecordDoc(Document):
     consumed: bool = False
     claimed: bool = False
     claim_token: str | None = None
+    operation_started: bool = False
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -119,6 +120,7 @@ class CryptoMigrationRecordCreate(BaseDTO):
     consumed: bool = False
     claimed: bool = False
     claim_token: str | None = None
+    operation_started: bool = False
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -146,6 +148,7 @@ class CryptoMigrationRecordUpdate(BaseDTO):
     consumed: bool | None = None
     claimed: bool | None = None
     claim_token: str | None = None
+    operation_started: bool | None = None
     updated_at: datetime | None = None
 
 
@@ -176,6 +179,7 @@ class CryptoMigrationRecord(ReadDocument):
     consumed: bool = False
     claimed: bool = False
     claim_token: str | None = None
+    operation_started: bool = False
     updated_at: datetime
 
 
@@ -433,7 +437,11 @@ class MigrationRecordStore:
             if row.consumed:
                 return False, None
 
-            if row.claimed and (now - row.updated_at) < _RETIREMENT_CLAIM_LEASE:
+            # A started non-terminal provider op is fail-closed: only claim-only
+            # claims (op never started) may auto-reclaim after the lease.
+            if row.claimed and (
+                row.operation_started or (now - row.updated_at) < _RETIREMENT_CLAIM_LEASE
+            ):
                 await self.record_pending_retirement(key_id)
                 return False, None
 
@@ -448,6 +456,7 @@ class MigrationRecordStore:
                     CryptoMigrationRecordUpdate(
                         claimed=True,
                         claim_token=token,
+                        operation_started=False,
                         updated_at=now,
                     ),
                     merge=False,
@@ -466,6 +475,44 @@ class MigrationRecordStore:
         raise exc.internal(
             f"Retirement claim for {key_id!r} did not converge",
             code="crypto_migration.proof_claim_stalled",
+        )
+
+    async def begin_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
+        """Persist that the claimed provider operation is about to start."""
+
+        if not claim_token:
+            return False
+
+        for _ in range(_CAS_ATTEMPTS):
+            row = await self.find_retirement(key_id)
+
+            if row is None or row.consumed or not row.claimed:
+                return False
+
+            if row.claim_token != claim_token:
+                return False
+
+            if row.operation_started:
+                return True
+
+            try:
+                await self.command.update(
+                    row.id,
+                    row.rev,
+                    CryptoMigrationRecordUpdate(
+                        operation_started=True,
+                        updated_at=utcnow(),
+                    ),
+                    merge=False,
+                )
+                return True
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+        raise exc.internal(
+            f"Retirement begin for {key_id!r} did not converge",
+            code="crypto_migration.retirement_begin_stalled",
         )
 
     async def renew_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
@@ -523,6 +570,7 @@ class MigrationRecordStore:
                         consumed=True,
                         claimed=False,
                         claim_token=None,
+                        operation_started=False,
                         pending_retirement=False,
                         updated_at=utcnow(),
                     ),
@@ -560,6 +608,7 @@ class MigrationRecordStore:
                     CryptoMigrationRecordUpdate(
                         claimed=False,
                         claim_token=None,
+                        operation_started=False,
                         pending_retirement=True,
                         updated_at=utcnow(),
                     ),
@@ -592,6 +641,10 @@ class _RecordRetirementProof:
     @property
     def renew_interval(self) -> timedelta:
         return _RETIREMENT_CLAIM_LEASE / 3
+
+    async def begin(self, key_ref: KeyRef) -> bool:
+        token = (self._tokens.get() or {}).get(key_ref.key_id)
+        return await self.store.begin_retirement(key_ref.key_id, claim_token=token)
 
     async def renew(self, key_ref: KeyRef) -> bool:
         token = (self._tokens.get() or {}).get(key_ref.key_id)

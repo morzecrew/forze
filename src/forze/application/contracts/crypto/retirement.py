@@ -153,6 +153,11 @@ async def run_retirement_operation(
     claim is kept and pending retirement is recorded, so the caller must not release it.
     """
 
+    begin = getattr(proof, "begin", None)
+
+    if begin is not None and not await begin(key_ref):
+        raise RuntimeError("Retirement claim is not active for the provider operation")
+
     task = asyncio.ensure_future(operation())
     renew = getattr(proof, "renew", None)
     interval = getattr(proof, "renew_interval", None)

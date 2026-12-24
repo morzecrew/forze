@@ -2498,3 +2498,59 @@ class TestRound11RecordErrors:
         with pytest.raises(CoreException) as release_stalled:
             await stalled.release_retirement(key_id, claim_token=token)
         assert release_stalled.value.code == "crypto_migration.retirement_release_stalled"
+
+
+# ....................... #
+# Round 13: started-operation fence and claim-only crash recovery
+
+
+class TestRound13StartedFence:
+    async def test_started_stale_claim_refuses_reclaim_and_records_pending(self) -> None:
+        store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        assert await proof(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None and row.claim_token is not None
+        assert await store.begin_retirement(key_id, row.claim_token) is True
+        started = await store.find_retirement(key_id)
+        assert started is not None and started.operation_started is True
+        await store.patch(started, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
+        assert await build_retirement_proof(store)(KeyRef(key_id=key_id)) is False
+        refused = await store.find_retirement(key_id)
+        assert refused is not None
+        assert refused.claimed is True
+        assert refused.consumed is False
+        assert refused.pending_retirement is True
+
+    async def test_claim_only_crash_still_auto_reclaims_after_lease(self) -> None:
+        store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        assert await proof(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.operation_started is False
+        await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
+        assert await build_retirement_proof(store)(KeyRef(key_id=key_id)) is True
+        reclaimed = await store.find_retirement(key_id)
+        assert reclaimed is not None and reclaimed.claimed is True
+        assert reclaimed.pending_retirement is False
+
+    async def test_release_and_commit_clear_the_started_marker(self) -> None:
+        store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        assert await proof(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None and row.claim_token is not None
+        assert await store.begin_retirement(key_id, row.claim_token) is True
+        await release_retirement_proof(proof, KeyRef(key_id=key_id))
+        released = await store.find_retirement(key_id)
+        assert released is not None
+        assert released.claimed is False
+        assert released.operation_started is False
+        assert released.pending_retirement is True
+        assert await proof(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None and row.claim_token is not None
+        assert await store.begin_retirement(key_id, row.claim_token) is True
+        await commit_retirement_proof(proof, KeyRef(key_id=key_id))
+        consumed = await store.find_retirement(key_id)
+        assert consumed is not None
+        assert consumed.consumed is True
+        assert consumed.operation_started is False

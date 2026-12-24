@@ -426,6 +426,12 @@ class _FlakyRenewProof:
     def renew_interval(self):
         return self.inner.renew_interval
 
+    async def begin(self, key_ref: KeyRef) -> bool:
+        return await self.inner.begin(key_ref)
+
+    async def defer(self, key_ref: KeyRef) -> None:
+        await self.inner.defer(key_ref)
+
     async def renew(self, key_ref: KeyRef) -> bool:
         self.renew_calls += 1
         if self.renew_calls <= self.fail_count:
@@ -511,12 +517,145 @@ async def test_vault_hung_cancel_is_bounded_and_fails_closed(
         assert row.consumed is False
         assert row.pending_retirement is True
 
-        # Recorded recovery path: once the lease has expired a retry may reclaim.
+        # Started non-terminal ops stay fenced even after lease expiry; the pending
+        # retirement is the recorded recovery path (the op may still be running).
         await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
         from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
-        assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is True
+        assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+        still = await store.find_retirement(key_id)
+        assert still is not None and still.pending_retirement is True
     finally:
         gate.set()
         with suppress(BaseException):
             await task
+
+
+# ....................... #
+# Round 13: started-op fence survives store errors and cancellation
+
+
+class _RenewOutageProof:
+    def __init__(self, inner, outage_seconds: float) -> None:
+        self.inner = inner
+        self.outage_seconds = outage_seconds
+        self.renew_calls = 0
+        self.renew_ok = 0
+
+    async def __call__(self, key_ref: KeyRef) -> bool:
+        return await self.inner(key_ref)
+
+    @property
+    def renew_interval(self):
+        return self.inner.renew_interval
+
+    async def begin(self, key_ref: KeyRef) -> bool:
+        return await self.inner.begin(key_ref)
+
+    async def defer(self, key_ref: KeyRef) -> None:
+        await self.inner.defer(key_ref)
+
+    async def renew(self, key_ref: KeyRef) -> bool:
+        import asyncio
+
+        self.renew_calls += 1
+        if self.renew_calls == 1:
+            self._deadline = asyncio.get_running_loop().time() + self.outage_seconds
+        if asyncio.get_running_loop().time() < self._deadline:
+            raise RuntimeError("store unavailable")
+        self.renew_ok += 1
+        return await self.inner.renew(key_ref)
+
+    async def commit(self, key_ref: KeyRef) -> None:
+        await self.inner.commit(key_ref)
+
+    async def release(self, key_ref: KeyRef) -> None:
+        await self.inner.release(key_ref)
+
+
+async def test_renewal_outage_longer_than_lease_still_fences_a_second_claimant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from contextlib import suppress
+    from datetime import timedelta
+
+    import forze_kits.aggregates.crypto_migration.records as records_mod
+
+    monkeypatch.setattr(records_mod, "_RETIREMENT_CLAIM_LEASE", timedelta(seconds=0.2))
+    store, proof, tenant, key_id = await _approved_vault_store()
+    outage = _RenewOutageProof(proof, 0.8)
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def delete_key(name: str) -> None:
+        started.set()
+        await gate.wait()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=outage)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    await asyncio.sleep(0.45)
+
+    try:
+        assert outage.renew_calls >= 1
+        assert outage.renew_ok == 0
+        from forze_kits.aggregates.crypto_migration import build_retirement_proof
+
+        assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+    finally:
+        gate.set()
+        with suppress(BaseException):
+            await task
+
+
+async def test_cancel_timeout_leaves_the_started_op_fenced_after_heartbeat_stops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from datetime import timedelta
+
+    import forze_kits.aggregates.crypto_migration.records as records_mod
+
+    monkeypatch.setattr(records_mod, "_RETIREMENT_CLAIM_LEASE", timedelta(seconds=0.2))
+    monkeypatch.setattr(
+        __import__("forze.application.contracts.crypto.retirement", fromlist=["x"]),
+        "_OPERATION_CANCEL_GRACE",
+        0.1,
+        raising=False,
+    )
+    store, proof, tenant, key_id = await _approved_vault_store()
+    started = asyncio.Event()
+    finished = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def hung(name: str) -> None:
+        started.set()
+        await gate.wait()
+        finished.set()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=hung)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    task.cancel()
+    done, _pending = await asyncio.wait({task}, timeout=1.0)
+    assert task in done
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    await asyncio.sleep(0.35)
+    try:
+        assert finished.is_set() is False
+        from forze_kits.aggregates.crypto_migration import build_retirement_proof
+
+        assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.claimed is True
+        assert row.pending_retirement is True
+    finally:
+        gate.set()
