@@ -235,24 +235,6 @@ class TestWithdrawals:
         state.admit("read", _GCM)
         state.admit("issue", _CHACHA)
 
-    def test_a_label_names_its_suite_and_one_outside_the_table_names_none(self) -> None:
-        state = SecurityFloorState(policy_epoch=3)
-        state.apply(_record(3, withdrawn={"read": [_GCM]}), now=utcnow())
-
-        with pytest.raises(CoreException):
-            state.admit_label("read", "AES-256-GCM", chunked=False)
-
-        state.admit_label("read", "ROT13", chunked=False)
-
-        below = SecurityFloorState(policy_epoch=3)
-        below.apply(_record(3), now=utcnow())
-        below.observe(_record(4), now=utcnow())
-
-        with pytest.raises(CoreException) as caught:
-            below.admit_label("read", "ROT13", chunked=False)
-
-        assert _code(caught) == "core.crypto.policy_below_floor"
-
     def test_a_grant_readmits_a_withdrawn_pair(self) -> None:
         state = SecurityFloorState(policy_epoch=3)
         grant = _grant(readmit={"issue": [_GCM]})

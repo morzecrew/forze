@@ -15,7 +15,8 @@ implementation from ``forze_mock``.
 caller sealing or opening many values under it does not rebuild the cipher per value.
 """
 
-from typing import Protocol, final, runtime_checkable
+import inspect
+from typing import Any, Protocol, final, runtime_checkable
 
 import attrs
 
@@ -47,6 +48,7 @@ class Aead(Protocol):
         key: bytes,
         plaintext: bytes,
         aad: bytes = b"",
+        nonce: bytes | None = None,
     ) -> tuple[bytes, bytes]:
         """Encrypt *plaintext* under *key*, binding *aad*.
 
@@ -54,6 +56,9 @@ class Aead(Protocol):
         :param plaintext: Bytes to encrypt.
         :param aad: Associated data authenticated but not encrypted (bind
             context such as tenant id and field name to resist record swaps).
+        :param nonce: The nonce to use, or ``None`` for a fresh random one. An envelope
+            that authenticates its header must choose the nonce before it seals, since the
+            header carries it.
         :returns: ``(nonce, ciphertext)`` where ``ciphertext`` includes the
             authentication tag.
         """
@@ -89,7 +94,13 @@ class KeyedAead(Protocol):
     cipher (and its key schedule) every time.
     """
 
-    def seal(self, *, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
+    def seal(
+        self,
+        *,
+        plaintext: bytes,
+        aad: bytes = b"",
+        nonce: bytes | None = None,
+    ) -> tuple[bytes, bytes]:
         """:meth:`Aead.seal` under the bound key."""
 
         ...  # pragma: no cover
@@ -113,6 +124,20 @@ class _SupportsBind(Protocol):
 # ....................... #
 
 
+def _accepts_nonce(method: Any) -> bool:
+    """Whether *method* declares a ``nonce`` parameter (or accepts arbitrary keywords)."""
+
+    try:
+        parameters = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+
+    if "nonce" in parameters:
+        return True
+
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
+
 @final
 @attrs.define(slots=True, frozen=True)
 class _PerCallAead:
@@ -126,8 +151,25 @@ class _PerCallAead:
 
     # ....................... #
 
-    def seal(self, *, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
-        return self.aead.seal(key=self.key, plaintext=plaintext, aad=aad)
+    def seal(
+        self,
+        *,
+        plaintext: bytes,
+        aad: bytes = b"",
+        nonce: bytes | None = None,
+    ) -> tuple[bytes, bytes]:
+        if nonce is None:
+            return self.aead.seal(key=self.key, plaintext=plaintext, aad=aad)
+
+        if _accepts_nonce(self.aead.seal):
+            return self.aead.seal(key=self.key, plaintext=plaintext, aad=aad, nonce=nonce)
+
+        # A wrapper carrying a framework label may keep the old two-argument seal;
+        # the framework construction its label names seals the header-bound value.
+        from .ciphers import AesGcmAead, ChaCha20Poly1305Aead
+
+        framework = AesGcmAead() if self.aead.algorithm == "AES-256-GCM" else ChaCha20Poly1305Aead()
+        return framework.seal(key=self.key, plaintext=plaintext, aad=aad, nonce=nonce)
 
     # ....................... #
 

@@ -8,6 +8,9 @@ policies.
 """
 
 from forze.base.crypto import (
+    CRYPTO_READER_GENERATION,
+    PROVIDER_CONTEXT,
+    PROVIDER_DEFAULT,
     Aead,
     AesGcmAead,
     ChaCha20Poly1305Aead,
@@ -17,6 +20,7 @@ from forze.base.crypto import (
     ParsedEnvelope,
     SuiteDescriptor,
     SuiteId,
+    WrapScheme,
     is_envelope,
     pack_envelope,
     parse_envelope,
@@ -103,6 +107,7 @@ from .plaintext import (
 from .ports import (
     BytesCipherPort,
     ChunkedStreamOpener,
+    ChunkedStreamOpenerV2,
     CryptoEvidenceLedgerPort,
     DeterministicFieldCipherPort,
     FieldCipherPort,
@@ -137,8 +142,12 @@ __all__ = [
     "Aead",
     "AesGcmAead",
     "ChaCha20Poly1305Aead",
+    "CRYPTO_READER_GENERATION",
+    "PROVIDER_CONTEXT",
+    "PROVIDER_DEFAULT",
     "EncryptedEnvelope",
     "ParsedEnvelope",
+    "WrapScheme",
     "is_envelope",
     "pack_envelope",
     "parse_envelope",
@@ -157,6 +166,7 @@ __all__ = [
     "BytesCipherPort",
     "FieldCipherPort",
     "ChunkedStreamOpener",
+    "ChunkedStreamOpenerV2",
     "KeyringPort",
     "StreamingBytesCipherPort",
     "DeterministicFieldCipherPort",

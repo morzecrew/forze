@@ -14,12 +14,13 @@ marker so callers can cheaply distinguish ciphertext from legacy plaintext (see
 
 import base64
 import struct
-from typing import final
+from typing import cast, final
 
 import attrs
 
 from ..exceptions import exc
-from .suites import SuiteId, v1_suite
+from .envelope_v2 import PROVIDER_DEFAULT, WrapScheme, parse_whole_fields
+from .suites import SuiteDescriptor, SuiteId, v1_suite
 
 # ----------------------- #
 
@@ -176,36 +177,12 @@ def ensure_algorithm(envelope: EncryptedEnvelope, cipher_algorithm: str) -> None
 # ....................... #
 
 
-def unpack_envelope(blob: bytes) -> EncryptedEnvelope:
-    """Parse a packed envelope, validating its magic and scheme version.
-
-    :raises CoreException: ``validation`` kind when *blob* is not a Forze
-        envelope, uses an unsupported scheme version, or is truncated/malformed.
-    """
-
-    if not is_envelope(blob):
-        raise exc.validation(
-            "Not a Forze envelope (missing magic marker)",
-            code="core.crypto.envelope_bad_magic",
-        )
+def _unpack_v1_fields(
+    blob: bytes,
+) -> tuple[str, str, str | None, bytes, bytes, bytes]:
+    """Decode the length-prefixed fields of a validated v1 envelope."""
 
     size = len(blob)
-
-    if size < _HEADER.size:
-        raise exc.validation(
-            "Truncated envelope: missing header",
-            code="core.crypto.envelope_truncated",
-            details={"size": size},
-        )
-
-    scheme = blob[_HEADER.size - 1]
-
-    if scheme != _SCHEME_VERSION:
-        raise exc.validation(
-            f"Unsupported envelope scheme version {scheme}",
-            code="core.crypto.envelope_unsupported_scheme",
-            details={"scheme": scheme, "supported": _SCHEME_VERSION},
-        )
 
     # One straight pass over the length-prefixed fields: lengths are read by indexing
     # (big-endian) rather than one helper call and ``struct`` unpack per field — this
@@ -239,6 +216,47 @@ def unpack_envelope(blob: bytes) -> EncryptedEnvelope:
             "Malformed envelope: text field is not valid UTF-8",
             code="core.crypto.envelope_bad_encoding",
         ) from error
+
+    return alg, key_id, key_version, nonce, wrapped_dek, ciphertext
+
+
+def _check_v1_header(blob: bytes) -> None:
+    """Validate the v1 magic, length and scheme version."""
+
+    if not is_envelope(blob):
+        raise exc.validation(
+            "Not a Forze envelope (missing magic marker)",
+            code="core.crypto.envelope_bad_magic",
+        )
+
+    size = len(blob)
+
+    if size < _HEADER.size:
+        raise exc.validation(
+            "Truncated envelope: missing header",
+            code="core.crypto.envelope_truncated",
+            details={"size": size},
+        )
+
+    scheme = blob[_HEADER.size - 1]
+
+    if scheme != _SCHEME_VERSION:
+        raise exc.validation(
+            f"Unsupported envelope scheme version {scheme}",
+            code="core.crypto.envelope_unsupported_scheme",
+            details={"scheme": scheme, "supported": _SCHEME_VERSION},
+        )
+
+
+def unpack_envelope(blob: bytes) -> EncryptedEnvelope:
+    """Parse a packed envelope, validating its magic and scheme version.
+
+    :raises CoreException: ``validation`` kind when *blob* is not a Forze
+        envelope, uses an unsupported scheme version, or is truncated/malformed.
+    """
+
+    _check_v1_header(blob)
+    alg, key_id, key_version, nonce, wrapped_dek, ciphertext = _unpack_v1_fields(blob)
 
     return EncryptedEnvelope(
         alg=alg,
@@ -280,6 +298,15 @@ class ParsedEnvelope:
     ciphertext: bytes
     """AEAD ciphertext, tag included."""
 
+    key_namespace: str | None = None
+    """Provider namespace of the key identity; ``None`` for v1."""
+
+    wrap: WrapScheme = PROVIDER_DEFAULT
+    """How the data key was wrapped; ``PROVIDER_DEFAULT`` for v1."""
+
+    associated_prefix: bytes = b""
+    """Every v2 byte before the payload, authenticated with the caller AAD; ``b""`` for v1."""
+
 
 # ....................... #
 
@@ -298,13 +325,54 @@ def parse_envelope(blob: bytes) -> ParsedEnvelope:
         the table, without echoing it.
     """
 
-    envelope = unpack_envelope(blob)
+    if not is_envelope(blob):
+        raise exc.validation(
+            "Not a Forze envelope (missing magic marker)",
+            code="core.crypto.envelope_bad_magic",
+        )
+
+    if len(blob) < _HEADER.size:
+        raise exc.validation(
+            "Truncated envelope: missing header",
+            code="core.crypto.envelope_truncated",
+            details={"size": len(blob)},
+        )
+
+    if blob[_HEADER.size - 1] == 2:
+        fields = parse_whole_fields(blob)
+        descriptor = cast("SuiteDescriptor", fields["descriptor"])
+
+        return ParsedEnvelope(
+            suite=descriptor.id,
+            key_namespace=fields["key_namespace"],  # type: ignore[arg-type]
+            key_id=fields["key_id"],  # type: ignore[arg-type]
+            key_version=fields["key_version"],  # type: ignore[arg-type]
+            wrap=fields["wrap"],  # type: ignore[arg-type]
+            wrapped_dek=fields["wrapped_dek"],  # type: ignore[arg-type]
+            nonce=fields["nonce"],  # type: ignore[arg-type]
+            associated_prefix=fields["associated_prefix"],  # type: ignore[arg-type]
+            ciphertext=fields["ciphertext"],  # type: ignore[arg-type]
+        )
+
+    scheme = blob[_HEADER.size - 1]
+
+    if scheme != _SCHEME_VERSION:
+        raise exc.validation(
+            f"Unsupported envelope scheme version {scheme}",
+            code="core.crypto.envelope_unsupported_scheme",
+            details={"scheme": scheme, "supported": _SCHEME_VERSION},
+        )
+
+    alg, key_id, key_version, nonce, wrapped_dek, ciphertext = _unpack_v1_fields(blob)
 
     return ParsedEnvelope(
-        suite=v1_suite(envelope.alg, chunked=False).id,
-        key_id=envelope.key_id,
-        key_version=envelope.key_version,
-        nonce=envelope.nonce,
-        wrapped_dek=envelope.wrapped_dek,
-        ciphertext=envelope.ciphertext,
+        suite=v1_suite(alg, chunked=False).id,
+        key_id=key_id,
+        key_version=key_version,
+        nonce=nonce,
+        wrapped_dek=wrapped_dek,
+        ciphertext=ciphertext,
+        key_namespace=None,
+        wrap=PROVIDER_DEFAULT,
+        associated_prefix=b"",
     )

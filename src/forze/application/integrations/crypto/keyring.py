@@ -58,26 +58,44 @@ from forze.application.contracts.crypto import (
     key_backend_evidence,
 )
 from forze.application.contracts.crypto.assurance import CryptoOperation
-from forze.application.contracts.crypto.cipher import SuiteDispatch, aead_storage_evidence
+from forze.application.contracts.crypto.cipher import (
+    SuiteDispatch,
+    aead_storage_evidence,
+    key_namespace_for,
+)
 from forze.application.contracts.crypto.value_objects import _expiring_at_once
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.crypto import (
     DEFAULT_CHUNK_SIZE,
     DEFAULT_MAX_CHUNK_SIZE,
     MAX_CHUNK_SIZE,
+    PROVIDER_DEFAULT,
     Aead,
     ChunkedHeader,
+    ChunkedHeaderV2,
     ChunkedStreamReader,
-    ChunkFrame,
+    ChunkedStreamReaderV2,
     EncryptedEnvelope,
     KeyedAead,
+    ParsedEnvelope,
     bind_aead,
+    chunk_frame_aad,
+    chunk_frame_nonce,
+    fresh_nonce,
     open_chunk,
+    open_chunk_v2,
     pack_chunked_header,
+    pack_chunked_header_v2,
     pack_envelope,
+    pack_whole_header,
+    parse_chunked_header_v2,
+    parse_envelope,
+    parse_frame,
+    parse_frame_v2,
     seal_chunk,
     unpack_chunked_header,
-    unpack_envelope,
+    v1_suite,
+    whole_aad,
 )
 from forze.base.exceptions import exc
 from forze.base.primitives import current_time_source
@@ -111,10 +129,28 @@ def _scope(tenant: TenantIdentity | None) -> str | None:
     return None if tenant is None else str(tenant.tenant_id)
 
 
-def _dec_key(scope: str | None, envelope: EncryptedEnvelope) -> _DecKey:
-    # The suite part is the label the envelope records: the v1 table maps each whole-value
-    # label to one suite, and every path maps it there before it looks a key up.
-    return (scope, envelope.key_id, envelope.key_version, envelope.alg, envelope.wrapped_dek)
+def _as_parsed(envelope: ParsedEnvelope | EncryptedEnvelope) -> ParsedEnvelope:
+    """A v1 :class:`EncryptedEnvelope` as a parsed envelope, or *envelope* when already parsed."""
+
+    if isinstance(envelope, ParsedEnvelope):
+        return envelope
+
+    return ParsedEnvelope(
+        suite=v1_suite(envelope.alg, chunked=False).id,
+        key_namespace=None,
+        key_id=envelope.key_id,
+        key_version=envelope.key_version,
+        wrap=PROVIDER_DEFAULT,
+        wrapped_dek=envelope.wrapped_dek,
+        nonce=envelope.nonce,
+        associated_prefix=b"",
+        ciphertext=envelope.ciphertext,
+    )
+
+
+def _dec_key(scope: str | None, envelope: ParsedEnvelope | EncryptedEnvelope) -> _DecKey:
+    parsed = _as_parsed(envelope)
+    return (scope, parsed.key_id, parsed.key_version, parsed.suite, parsed.wrapped_dek)
 
 
 def _not_warm(operation: str) -> Exception:
@@ -267,7 +303,7 @@ class _FrozenFieldCipher:
 
     async def ensure_unwrapped(
         self,
-        envelopes: Iterable[EncryptedEnvelope],
+        envelopes: Iterable[ParsedEnvelope | EncryptedEnvelope],
         *,
         tenant: TenantIdentity | None = None,
     ) -> None:
@@ -293,13 +329,13 @@ class _FrozenFieldCipher:
         aad: bytes = b"",
         tenant: TenantIdentity | None = None,
     ) -> bytes:
-        return self.decrypt_envelope_sync(unpack_envelope(blob), aad=aad, tenant=tenant)
+        return self.decrypt_envelope_sync(parse_envelope(blob), aad=aad, tenant=tenant)
 
     # ....................... #
 
     def decrypt_envelope_sync(
         self,
-        envelope: EncryptedEnvelope,
+        envelope: ParsedEnvelope | EncryptedEnvelope,
         *,
         aad: bytes = b"",
         tenant: TenantIdentity | None = None,
@@ -307,19 +343,21 @@ class _FrozenFieldCipher:
         """Open *envelope* with a data key frozen under *tenant*'s scope (the deployment's
         when ``None``); a key frozen under another scope is a miss (``cipher_not_warm``)."""
 
-        self.ring._suites.aead_for(envelope.alg, chunked=False)
+        parsed = _as_parsed(envelope)
+        self.ring._suites.aead_for(parsed.suite, chunked=False)
 
         if self.ring._floor is not None:  # the per-field path: no call without a floor
             # Maybe in a worker thread: judge the floor as held, revoking nothing from here.
-            self.ring._admit("read", envelope.alg, chunked=False, expire=False)
+            self.ring._admit("read", parsed.suite, chunked=False, expire=False)
 
         self.ring._check_fence(self.fence)
-        cipher = self.ciphers.get(_dec_key(_scope(tenant), envelope))
+        cipher = self.ciphers.get(_dec_key(_scope(tenant), parsed))
 
         if cipher is None:
             raise _not_warm("decrypt")
 
-        return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
+        open_aad = whole_aad(parsed.associated_prefix, aad) if parsed.associated_prefix else aad
+        return cipher.open(nonce=parsed.nonce, ciphertext=parsed.ciphertext, aad=open_aad)
 
 
 # ....................... #
@@ -407,6 +445,9 @@ class _ActiveDataKey:
 
     key_version: str | None
     """Version of the data key."""
+
+    suite: str = ""
+    """The suite this active key seals under."""
 
     uses: int = 0
     """Number of times the data key has been used."""
@@ -498,12 +539,65 @@ class _ChunkedStreamOpener:
     _fence: int = attrs.field(alias="fence")
     """The keyring's revocation fence when the stream was opened."""
 
+    suite: str = ""
+    """The catalogued suite the header names."""
+
+    is_v2: bool = False
+    """Whether the stream is the authenticated-header v2 format."""
+
+    tag_size: int = 16
+    """The AEAD tag length of the suite."""
+
+    _v2_header: ChunkedHeaderV2 | None = attrs.field(default=None, repr=False)
+    """The parsed v2 header, for a v2 stream."""
+
     # ....................... #
 
-    def open_frame(self, index: int, frame: ChunkFrame) -> bytes:
+    @property
+    def v2_header(self) -> ChunkedHeaderV2 | None:
+        """The parsed v2 header, or ``None`` for a v1 stream."""
+
+        return self._v2_header
+
+    @property
+    def frame_stride(self) -> int | None:
+        """A v1 stream's computed stride is unknown until a frame is parsed; a v2 stream's
+        non-final frame is fixed: ``1 + chunk_size + tag``."""
+
+        return 1 + self.chunk_size + self.tag_size if self.is_v2 else None
+
+    # ....................... #
+
+    def parse_frame(self, data: bytes | bytearray, offset: int = 0) -> tuple[Any, int]:
+        """Parse one frame from *data* at *offset* in this stream's format."""
+
+        if self.is_v2:
+            if self._v2_header is None:
+                raise exc.internal("v2 chunked opener has no parsed header")
+
+            return parse_frame_v2(data, offset, header=self._v2_header)
+
+        return parse_frame(bytes(data), offset)
+
+    # ....................... #
+
+    def open_frame(self, index: int, frame: Any) -> bytes:
         """Open the frame at *index*; on the event loop, where a grant's end may revoke."""
 
         self._ring._check_chunk(self._fence)
+
+        if self.is_v2:
+            if self._v2_header is None:
+                raise exc.internal("v2 chunked opener has no parsed header")
+
+            return open_chunk_v2(
+                self.aead,
+                key=self._dek,
+                header=self._v2_header,
+                caller_aad=self._aad,
+                index=index,
+                frame=frame,
+            )
 
         return open_chunk(
             self.aead,
@@ -512,9 +606,6 @@ class _ChunkedStreamOpener:
             index=index,
             frame=frame,
         )
-
-
-# ....................... #
 
 
 @final
@@ -559,6 +650,14 @@ class Keyring:
     _policy: CryptoPolicy | None = attrs.field(default=None, alias="policy")
     """The deployment's crypto policy (see :attr:`policy`)."""
 
+    min_reader_generation: int = 1
+    """The lowest reader generation every reader of this deployment's data runs; an issue
+    suite needing a higher generation is refused at wiring."""
+
+    key_namespace: str | None = None
+    """The provider namespace written into a v2 header's ``key_ns``, or a value derived from
+    the key backend's evidence when omitted."""
+
     _floor: SecurityFloorState | None = attrs.field(default=None, alias="floor")
     """The security floor the process holds, asked before each seal and open: a withdrawn
     suite fails closed, a policy below the floor refuses everything, and each raise or new
@@ -568,8 +667,11 @@ class Keyring:
     # ....................... #
 
     _suites: SuiteDispatch = attrs.field(init=False, repr=False)
-    """Which AEAD opens each suite this keyring may read, compiled from :attr:`aead` and
-    :attr:`policy` when it is built."""
+    """Which AEAD opens each suite this keyring may read, compiled from :attr:`aead`,
+    :attr:`policy` and :attr:`min_reader_generation` when it is built."""
+
+    _key_namespace: str = attrs.field(init=False, repr=False)
+    """The provider namespace written into v2 headers."""
 
     _budget: DataKeyBudget = attrs.field(init=False)
     """The budget in force: the one given, or the one its aliases describe."""
@@ -674,7 +776,14 @@ class Keyring:
                 code="core.crypto.chunked_bad_chunk_size",
             )
 
-        self._suites = SuiteDispatch(self._aead, self._policy)
+        self._suites = SuiteDispatch(
+            self._aead,
+            self._policy,
+            self.min_reader_generation,
+        )
+        self._key_namespace = (
+            self.key_namespace if self.key_namespace is not None else key_namespace_for(self.kms)
+        )
 
         if self._floor is not None:
             self._floor.attach(self)
@@ -769,10 +878,30 @@ class Keyring:
         configuration only."""
 
         backend = key_backend_evidence(self.kms)
+        whole = self._suites.issue_whole
+        chunked = self._suites.issue_chunked
+
+        if chunked is None:
+            raise exc.internal("keyring has no chunked issue suite")
+
+        whole_opener = self._suites.opener_for_issue(whole)
+        chunked_opener = self._suites.opener_for_issue(chunked)
 
         return (
-            *aead_storage_evidence("crypto.keyring/fzev1", self._aead, backend, chunked=False),
-            *aead_storage_evidence("crypto.keyring/fzec1", self._aead, backend, chunked=True),
+            *aead_storage_evidence(
+                f"crypto.keyring/{whole.encoding}",
+                whole_opener,
+                backend,
+                chunked=False,
+                suite=whole.id,
+            ),
+            *aead_storage_evidence(
+                f"crypto.keyring/{chunked.encoding}",
+                chunked_opener,
+                backend,
+                chunked=True,
+                suite=chunked.id,
+            ),
             *backend,
         )
 
@@ -821,7 +950,7 @@ class Keyring:
     # ....................... #
 
     def _admit(
-        self, operation: CryptoOperation, alg: str, *, chunked: bool, expire: bool = True
+        self, operation: CryptoOperation, suite: str, *, chunked: bool = False, expire: bool = True
     ) -> None:
         """Ask the security floor, when one is wired and it can refuse anything; *expire*
         as :meth:`SecurityFloorState.admit` takes it."""
@@ -829,7 +958,7 @@ class Keyring:
         floor = self._floor
 
         if floor is not None and floor.restricting:
-            floor.admit_label(operation, alg, chunked=chunked, expire=expire)
+            floor.admit(operation, suite, expire=expire)
 
     # ....................... #
 
@@ -945,7 +1074,7 @@ class Keyring:
     # ....................... #
 
     def _enc_key(self, key_ref: KeyRef) -> _EncKey:
-        return (key_ref.key_id, key_ref.version, self._aead.algorithm)
+        return (key_ref.key_id, key_ref.version, self._suites.issue_whole.id)
 
     # ....................... #
 
@@ -1013,6 +1142,15 @@ class Keyring:
 
         if max_bytes is not None and size > max_bytes:
             raise _over_budget(size, max_bytes)
+
+    # ....................... #
+
+    def _refuse_v2_payload(self, issue: Any, size: int) -> None:
+        if issue.encoding == "fzev2" and size > int(issue.limits["max_payload"]):
+            raise exc.validation(
+                "Value exceeds the suite's max_payload",
+                code="core.crypto.envelope_noncanonical",
+            )
 
     # ....................... #
 
@@ -1120,15 +1258,34 @@ class Keyring:
             KMS call, when *plaintext* is longer than :attr:`DataKeyBudget.encrypt_max_bytes`.
         """
 
-        self._admit("issue", self._aead.algorithm, chunked=False)
+        issue = self._suites.issue_whole
+        opener = self._suites.opener_for_issue(issue)
+        self._admit("issue", issue.id, chunked=False)
         self._refuse_over_budget(len(plaintext))
+        self._refuse_v2_payload(issue, len(plaintext))
         dek = await self._sealing_key(tenant, size=len(plaintext))
         # Asked again: the floor may have tightened while the key was out.
-        self._admit("issue", self._aead.algorithm, chunked=False)
+        self._admit("issue", issue.id, chunked=False)
+
+        if issue.encoding == "fzev2":
+            nonce = fresh_nonce(int(issue.parameters["nonce"]))
+            header = pack_whole_header(
+                issue,
+                key_namespace=self._key_namespace,
+                key_id=dek.key_id,
+                key_version=dek.key_version,
+                wrapped_dek=dek.wrapped,
+                nonce=nonce,
+            )
+            _, ciphertext = dek.cipher.seal(
+                plaintext=plaintext, aad=whole_aad(header, aad), nonce=nonce
+            )
+            return header + ciphertext
+
         nonce, ciphertext = dek.cipher.seal(plaintext=plaintext, aad=aad)
 
         envelope = EncryptedEnvelope(
-            alg=self._aead.algorithm,
+            alg=opener.algorithm,
             key_id=dek.key_id,
             key_version=dek.key_version,
             nonce=nonce,
@@ -1157,14 +1314,15 @@ class Keyring:
         and it is opened with that suite's AEAD alone.
         """
 
-        envelope = unpack_envelope(blob)
-        aead = self._suites.aead_for(envelope.alg, chunked=False)
-        self._admit("read", envelope.alg, chunked=False)
+        envelope = parse_envelope(blob)
+        aead = self._suites.aead_for(envelope.suite, chunked=False)
+        self._admit("read", envelope.suite, chunked=False)
         cipher = await self._unwrap(envelope, aead, tenant=tenant)
         # Asked again: the floor may have tightened while the key was out.
-        self._admit("read", envelope.alg, chunked=False)
+        self._admit("read", envelope.suite, chunked=False)
+        open_aad = whole_aad(envelope.associated_prefix, aad) if envelope.associated_prefix else aad
 
-        return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
+        return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=open_aad)
 
     # ....................... #
 
@@ -1179,9 +1337,9 @@ class Keyring:
         """
 
         self._n_unscoped += 1
-        envelope = unpack_envelope(blob)
-        aead = self._suites.aead_for(envelope.alg, chunked=False)
-        self._admit("read", envelope.alg, chunked=False)
+        envelope = parse_envelope(blob)
+        aead = self._suites.aead_for(envelope.suite, chunked=False)
+        self._admit("read", envelope.suite, chunked=False)
         key = _dec_key(_UNSCOPED, envelope)
         cipher = await self._fill_dek(key, envelope, aead, fence=self._fence)
 
@@ -1192,9 +1350,10 @@ class Keyring:
             raise _revoked()
 
         # Asked again: the floor may have tightened while the key was out.
-        self._admit("read", envelope.alg, chunked=False)
+        self._admit("read", envelope.suite, chunked=False)
+        open_aad = whole_aad(envelope.associated_prefix, aad) if envelope.associated_prefix else aad
 
-        return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
+        return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=open_aad)
 
     # ....................... #
 
@@ -1208,9 +1367,10 @@ class Keyring:
     ) -> AsyncIterator[bytes]:
         """Encrypt *plaintext* as a chunked-AEAD stream (bounded to one chunk in memory).
 
-        One data key is generated for the whole stream and wrapped in the header; each
+        One fresh data key is generated for the whole stream and wrapped in the header; each
         re-chunked piece is sealed under it with an AAD binding *aad* plus the chunk's
-        position and terminator flag.
+        position and terminator flag. A v2 stream derives each frame's nonce from its
+        ``stream_nonce`` and index, so the suite asserts the fresh key per stream invariant.
 
         :param chunk_size: Plaintext bytes per chunk, in ``[1, DEFAULT_MAX_CHUNK_SIZE]``
             (``chunked_bad_chunk_size`` outside it), so every reader at its default
@@ -1222,7 +1382,14 @@ class Keyring:
             that would pass :attr:`DataKeyBudget.stream_max_chunks`.
         """
 
-        self._admit("issue", self._aead.algorithm, chunked=True)
+        issue = self._suites.issue_chunked
+
+        if issue is None:
+            raise exc.internal("keyring has no chunked issue suite")
+
+        opener = self._suites.opener_for_issue(issue)
+        is_v2 = issue.encoding == "fzec2"
+        self._admit("issue", issue.id, chunked=True)
         fence = self._fence
         max_chunks = self._budget.stream_max_chunks
 
@@ -1235,6 +1402,8 @@ class Keyring:
         key_ref = await self._resolve_key_ref(tenant)
 
         try:
+            # A fresh data key per stream, never cached: fzec2's derived frame nonces
+            # depend on no two streams sharing a key.
             data_key = await self.kms.generate_data_key(key_ref)
 
         except Exception:
@@ -1244,9 +1413,53 @@ class Keyring:
         self._n_generated += 1
         self._check_fence(fence)
 
+        if is_v2:
+            max_frames = int(issue.limits["max_frames"])
+            stream_nonce = fresh_nonce(int(issue.parameters["nonce"]))
+            header = pack_chunked_header_v2(
+                issue,
+                key_namespace=self._key_namespace,
+                key_id=data_key.key_id,
+                key_version=data_key.key_version,
+                wrapped_dek=data_key.wrapped,
+                chunk_size=chunk_size,
+                stream_nonce=stream_nonce,
+            )
+            yield header.associated_prefix
+            keyed = bind_aead(opener, data_key.plaintext)
+            index = 0
+
+            async for chunk, is_final in _rechunk(plaintext, chunk_size):
+                self._check_chunk(fence)
+
+                if max_chunks is not None and index >= max_chunks:
+                    raise _stream_over_budget(max_chunks)
+
+                if index >= max_frames:
+                    raise exc.validation(
+                        "Chunk stream reaches the suite's max_frames",
+                        code="core.crypto.envelope_noncanonical",
+                    )
+
+                _, ciphertext = keyed.seal(
+                    plaintext=chunk,
+                    aad=chunk_frame_aad(
+                        header.associated_prefix, aad, index=index, is_final=is_final
+                    ),
+                    nonce=chunk_frame_nonce(stream_nonce, index),
+                )
+
+                if is_final:
+                    yield b"\x01" + len(chunk).to_bytes(4, "big") + ciphertext
+                else:
+                    yield b"\x00" + ciphertext
+                index += 1
+
+            return
+
         yield pack_chunked_header(
             ChunkedHeader(
-                alg=self._aead.algorithm,
+                alg=opener.algorithm,
                 key_id=data_key.key_id,
                 key_version=data_key.key_version,
                 wrapped_dek=data_key.wrapped,
@@ -1263,7 +1476,7 @@ class Keyring:
                 raise _stream_over_budget(max_chunks)
 
             yield seal_chunk(
-                self._aead,
+                opener,
                 key=data_key.plaintext,
                 base_aad=aad,
                 index=index,
@@ -1292,6 +1505,62 @@ class Keyring:
 
         self._drop_expired()
         fence = self._fence
+        iterator = ciphertext.__aiter__()
+        prefix = bytearray()
+
+        while len(prefix) < 5:
+            try:
+                piece = await anext(iterator)
+            except StopAsyncIteration:
+                break
+
+            prefix.extend(piece)
+
+        if len(prefix) < 5:
+            raise exc.validation(
+                "Chunked stream ended before its header was complete",
+                code="core.crypto.chunked_truncated",
+            )
+
+        if prefix[:4] != b"FZEc":
+            raise exc.validation(
+                "Not a chunked-AEAD stream (missing magic marker)",
+                code="core.crypto.chunked_bad_magic",
+            )
+
+        first = bytes(prefix)
+        version = prefix[4]
+
+        if version == 2:
+            async for chunk in self._decrypt_stream_v2(
+                iterator, first=first, fence=fence, aad=aad, tenant=tenant
+            ):
+                yield chunk
+            return
+
+        if version != 1:
+            raise exc.validation(
+                f"Unsupported chunked scheme version {version}",
+                code="core.crypto.chunked_unsupported_scheme",
+                details={"scheme": version, "supported": 1},
+            )
+
+        async for chunk in self._decrypt_stream_v1(
+            iterator, first=first, fence=fence, aad=aad, tenant=tenant
+        ):
+            yield chunk
+
+    # ....................... #
+
+    async def _decrypt_stream_v1(
+        self,
+        ciphertext: AsyncIterator[bytes],
+        *,
+        first: bytes,
+        fence: int,
+        aad: bytes,
+        tenant: TenantIdentity | None,
+    ) -> AsyncIterator[bytes]:
         reader = ChunkedStreamReader(max_chunk_size=self.max_chunk_size)
         header: ChunkedHeader | None = None
         aead: Aead | None = None
@@ -1299,7 +1568,17 @@ class Keyring:
         index = 0
         seen_final = False
 
-        async for piece in ciphertext:
+        pending: bytes | None = first
+
+        while True:
+            if pending is not None:
+                piece, pending = pending, None
+            else:
+                try:
+                    piece = await anext(ciphertext)
+                except StopAsyncIteration:
+                    break
+
             reader.feed(piece)
 
             if header is None:
@@ -1308,8 +1587,9 @@ class Keyring:
                 if header is None:
                     continue
 
-                aead = self._suites.aead_for(header.alg, chunked=True)
-                self._admit("read", header.alg, chunked=True)
+                suite = v1_suite(header.alg, chunked=True).id
+                aead = self._suites.aead_for(suite, chunked=True)
+                self._admit("read", suite, chunked=True)
                 await self._authorize_key_id_value(header.key_id, tenant)
 
                 try:
@@ -1364,6 +1644,104 @@ class Keyring:
 
     # ....................... #
 
+    async def _decrypt_stream_v2(
+        self,
+        ciphertext: AsyncIterator[bytes],
+        *,
+        first: bytes,
+        fence: int,
+        aad: bytes,
+        tenant: TenantIdentity | None,
+    ) -> AsyncIterator[bytes]:
+        reader = ChunkedStreamReaderV2(max_chunk_size=self.max_chunk_size)
+        header: ChunkedHeaderV2 | None = None
+        aead: Aead | None = None
+        dek: bytes | None = None
+        index = 0
+        seen_final = False
+
+        pending: bytes | None = first
+
+        while True:
+            if pending is not None:
+                piece, pending = pending, None
+            else:
+                try:
+                    piece = await anext(ciphertext)
+                except StopAsyncIteration:
+                    break
+
+            reader.feed(piece)
+
+            if header is None:
+                header = reader.take_header()
+
+                if header is None:
+                    continue
+
+                aead = self._suites.aead_for(header.suite, chunked=True)
+                self._admit("read", header.suite, chunked=True)
+                await self._authorize_key_id_value(header.key_id, tenant)
+
+                try:
+                    dek = await self.kms.unwrap_data_key(
+                        wrapped=header.wrapped_dek,
+                        key_ref=KeyRef(key_id=header.key_id, version=header.key_version),
+                    )
+
+                except Exception:
+                    self._check_fence(fence)  # a revoke during the call outranks its failure
+                    raise
+
+                self._n_unwrapped += 1
+                self._check_fence(fence)
+
+            for frame in reader.take_frames():
+                if seen_final:
+                    raise exc.validation(
+                        "Chunked stream carries a frame after its final chunk",
+                        code="core.crypto.chunked_trailing_data",
+                    )
+
+                if index >= header.max_frames:
+                    raise exc.validation(
+                        "Chunk frame index is at or past the suite's max_frames",
+                        code="core.crypto.envelope_noncanonical",
+                    )
+
+                self._check_chunk(fence)
+
+                yield open_chunk_v2(
+                    aead,  # type: ignore[arg-type]
+                    key=dek,  # type: ignore[arg-type]
+                    header=header,
+                    caller_aad=aad,
+                    index=index,
+                    frame=frame,
+                )
+                index += 1
+                seen_final = frame.is_final
+
+        if header is None:
+            raise exc.validation(
+                "Chunked stream ended before its header was complete",
+                code="core.crypto.chunked_truncated",
+            )
+
+        if not seen_final:
+            raise exc.validation(
+                "Chunked stream ended without a final chunk (truncated)",
+                code="core.crypto.chunked_truncated",
+            )
+
+        if reader.has_buffered_bytes():
+            raise exc.validation(
+                "Chunked stream carries trailing bytes after its final chunk",
+                code="core.crypto.chunked_trailing_data",
+            )
+
+    # ....................... #
+
     async def open_chunked_stream(
         self,
         header_bytes: bytes,
@@ -1373,23 +1751,45 @@ class Keyring:
     ) -> _ChunkedStreamOpener:
         """Parse a chunked header and return a random-access opener (data key unwrapped once).
 
-        The header's key id is authorized against the call's scope (confused-deputy guard)
-        before the KMS unwrap, mirroring :meth:`decrypt_stream`. A revoke while the KMS call
-        is out raises ``core.crypto.key_revoked`` and returns no opener; the opener raises
-        it at its next frame once :meth:`revoke` runs.
+        Handles both v1 and v2 headers; the header's key id is authorized against the call's
+        scope (confused-deputy guard) before the KMS unwrap. A revoke while the KMS call is
+        out raises ``core.crypto.key_revoked`` and returns no opener; the opener raises it at
+        its next frame once :meth:`revoke` runs.
         """
 
         self._drop_expired()
         fence = self._fence
-        header, header_len = unpack_chunked_header(header_bytes, max_chunk_size=self.max_chunk_size)
-        aead = self._suites.aead_for(header.alg, chunked=True)
-        self._admit("read", header.alg, chunked=True)
-        await self._authorize_key_id_value(header.key_id, tenant)
+        is_v2 = len(header_bytes) >= 5 and header_bytes[:4] == b"FZEc" and header_bytes[4] == 2
+
+        if is_v2:
+            header_v2, header_len = parse_chunked_header_v2(
+                header_bytes, max_chunk_size=self.max_chunk_size
+            )
+            suite = header_v2.suite
+            key_id = header_v2.key_id
+            key_version = header_v2.key_version
+            wrapped_dek = header_v2.wrapped_dek
+            chunk_size = header_v2.chunk_size
+            aead = self._suites.aead_for(suite, chunked=True)
+        else:
+            header, header_len = unpack_chunked_header(
+                header_bytes, max_chunk_size=self.max_chunk_size
+            )
+            suite = v1_suite(header.alg, chunked=True).id
+            key_id = header.key_id
+            key_version = header.key_version
+            wrapped_dek = header.wrapped_dek
+            chunk_size = header.chunk_size
+            header_v2 = None
+            aead = self._suites.aead_for(suite, chunked=True)
+
+        self._admit("read", suite, chunked=True)
+        await self._authorize_key_id_value(key_id, tenant)
 
         try:
             dek = await self.kms.unwrap_data_key(
-                wrapped=header.wrapped_dek,
-                key_ref=KeyRef(key_id=header.key_id, version=header.key_version),
+                wrapped=wrapped_dek,
+                key_ref=KeyRef(key_id=key_id, version=key_version),
             )
 
         except Exception:
@@ -1403,10 +1803,14 @@ class Keyring:
             aead=aead,
             dek=dek,
             aad=aad,
-            chunk_size=header.chunk_size,
+            chunk_size=chunk_size,
             header_len=header_len,
             ring=self,
             fence=fence,
+            suite=str(suite),
+            is_v2=is_v2,
+            tag_size=header_v2.tag_size if header_v2 is not None else 16,
+            v2_header=header_v2,
         )
 
     # ....................... #
@@ -1444,7 +1848,7 @@ class Keyring:
 
     async def ensure_unwrapped(
         self,
-        envelopes: Iterable[EncryptedEnvelope],
+        envelopes: Iterable[ParsedEnvelope | EncryptedEnvelope],
         *,
         tenant: TenantIdentity | None = None,
     ) -> None:
@@ -1472,8 +1876,8 @@ class Keyring:
 
         floor = self._floor
         scope = _scope(tenant)
-        batch = list(envelopes)
-        aeads = [self._suites.aead_for(envelope.alg, chunked=False) for envelope in batch]
+        batch = [_as_parsed(envelope) for envelope in envelopes]
+        aeads = [self._suites.aead_for(envelope.suite, chunked=False) for envelope in batch]
 
         for _ in range(2):
             for envelope, aead in zip(batch, aeads, strict=True):
@@ -1520,9 +1924,12 @@ class Keyring:
             *plaintext* is longer than :attr:`DataKeyBudget.encrypt_max_bytes`.
         """
 
-        self._admit("issue", self._aead.algorithm, chunked=False)
+        issue = self._suites.issue_whole
+        opener = self._suites.opener_for_issue(issue)
+        self._admit("issue", issue.id, chunked=False)
         size = len(plaintext)
         self._refuse_over_budget(size)
+        self._refuse_v2_payload(issue, size)
         scope = _scope(tenant)
         remembered = scope in self._tenant_key
         key_ref = self._known_key_ref(scope)
@@ -1551,11 +1958,27 @@ class Keyring:
 
         active.uses += 1
         active.sealed += size
+
+        if issue.encoding == "fzev2":
+            nonce = fresh_nonce(int(issue.parameters["nonce"]))
+            header = pack_whole_header(
+                issue,
+                key_namespace=self._key_namespace,
+                key_id=active.key_id,
+                key_version=active.key_version,
+                wrapped_dek=active.wrapped,
+                nonce=nonce,
+            )
+            _, ciphertext = active.cipher.seal(
+                plaintext=plaintext, aad=whole_aad(header, aad), nonce=nonce
+            )
+            return header + ciphertext
+
         nonce, ciphertext = active.cipher.seal(plaintext=plaintext, aad=aad)
 
         return pack_envelope(
             EncryptedEnvelope(
-                alg=self._aead.algorithm,
+                alg=opener.algorithm,
                 key_id=active.key_id,
                 key_version=active.key_version,
                 nonce=nonce,
@@ -1581,39 +2004,40 @@ class Keyring:
         deployment's for ``None``) answer it.
         """
 
-        return self.decrypt_envelope_sync(unpack_envelope(blob), aad=aad, tenant=tenant)
+        return self.decrypt_envelope_sync(parse_envelope(blob), aad=aad, tenant=tenant)
 
     # ....................... #
 
     def decrypt_envelope_sync(
         self,
-        envelope: EncryptedEnvelope,
+        envelope: ParsedEnvelope | EncryptedEnvelope,
         *,
         aad: bytes = b"",
         tenant: TenantIdentity | None = None,
     ) -> bytes:
         """:meth:`decrypt_sync` for an envelope the caller already parsed.
 
-        Lets the field codec parse each stored value once and hand the result to both its
-        pre-pass and this open, instead of the keyring parsing the bytes a second time. The
-        envelope's suite is checked against :attr:`policy` before the cache is read.
+        The envelope's suite is checked against :attr:`policy` before the cache is read.
         """
 
-        if envelope.alg not in self._suites.whole_labels:
-            self._suites.aead_for(envelope.alg, chunked=False)  # raises for a label outside it
+        parsed = _as_parsed(envelope)
+
+        if parsed.suite not in self._suites.readable_whole:
+            self._suites.aead_for(parsed.suite, chunked=False)
 
         if self._floor is not None:  # the per-field path: no call without a floor
-            self._admit("read", envelope.alg, chunked=False)
+            self._admit("read", parsed.suite, chunked=False)
 
-        cipher = self._cached_dek(_dec_key(_scope(tenant), envelope))
+        cipher = self._cached_dek(_dec_key(_scope(tenant), parsed))
 
         if cipher is None:
             self._n_cold += 1
             raise _not_warm("decrypt")
 
         self._n_dec_hits += 1
+        open_aad = whole_aad(parsed.associated_prefix, aad) if parsed.associated_prefix else aad
 
-        return cipher.open(nonce=envelope.nonce, ciphertext=envelope.ciphertext, aad=aad)
+        return cipher.open(nonce=parsed.nonce, ciphertext=parsed.ciphertext, aad=open_aad)
 
     # ....................... #
     # synchronous fill — only under a computation-only key backend (the mock wiring)
@@ -1632,7 +2056,7 @@ class Keyring:
 
     def ensure_unwrapped_sync(
         self,
-        envelopes: Iterable[EncryptedEnvelope],
+        envelopes: Iterable[ParsedEnvelope | EncryptedEnvelope],
         *,
         tenant: TenantIdentity | None = None,
     ) -> None:
@@ -1652,13 +2076,13 @@ class Keyring:
 
         scope = _scope(tenant)
         suites = self._suites
-        batch = tuple(envelopes)
+        batch = tuple(_as_parsed(envelope) for envelope in envelopes)
 
-        readable = suites.whole_labels
+        readable = suites.readable_whole
 
         for envelope in batch:  # every suite is checked before the first key check
-            if envelope.alg not in readable:
-                suites.aead_for(envelope.alg, chunked=False)  # raises for a label outside it
+            if envelope.suite not in readable:
+                suites.aead_for(envelope.suite, chunked=False)
 
         for envelope in batch:
             self._authorize_key_id_sync(envelope.key_id, tenant)
@@ -1670,7 +2094,7 @@ class Keyring:
                     key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),
                 )
                 self._n_unwrapped += 1
-                aead = suites.aead_for(envelope.alg, chunked=False)
+                aead = suites.aead_for(envelope.suite, chunked=False)
                 self._store_dek(key, bind_aead(aead, dek))
 
     # ....................... #
@@ -1720,13 +2144,15 @@ class Keyring:
 
         data_key = kms.generate_data_key_sync(key_ref)
         self._n_generated += 1
-        cipher = bind_aead(self._aead, data_key.plaintext)
+        issue = self._suites.issue_whole
+        cipher = bind_aead(self._suites.opener_for_issue(issue), data_key.plaintext)
 
         active = _ActiveDataKey(
             cipher=cipher,
             wrapped=data_key.wrapped,
             key_id=data_key.key_id,
             key_version=data_key.key_version,
+            suite=issue.id,
             uses=0,
             expires_at=self._deadline(self._budget.encrypt_ttl),
             opens_until=self._deadline(self._longest_ttl()),
@@ -1749,7 +2175,7 @@ class Keyring:
         an unwrap left, is kept.
         """
 
-        key = (scope, active.key_id, active.key_version, self._aead.algorithm, active.wrapped)
+        key = (scope, active.key_id, active.key_version, active.suite, active.wrapped)
         expires_at = self._deadline(self._budget.decrypt_ttl)
 
         if expires_at is None or (
@@ -1839,7 +2265,7 @@ class Keyring:
 
     def freeze_decryptor(
         self,
-        envelopes: Iterable[EncryptedEnvelope],
+        envelopes: Iterable[ParsedEnvelope | EncryptedEnvelope],
         *,
         tenant: TenantIdentity | None = None,
     ) -> _FrozenFieldCipher:
@@ -1860,10 +2286,10 @@ class Keyring:
         fence = self._fence
         scope = _scope(tenant)
         ciphers: dict[_DecKey, KeyedAead] = {}
-        batch = list(envelopes)
+        batch = [_as_parsed(envelope) for envelope in envelopes]
 
         for envelope in batch:  # every suite is checked before the first cache read
-            self._suites.aead_for(envelope.alg, chunked=False)
+            self._suites.aead_for(envelope.suite, chunked=False)
 
         for envelope in batch:
             key = _dec_key(scope, envelope)
@@ -1943,13 +2369,15 @@ class Keyring:
                 self._n_fenced += 1
                 return None
 
-            cipher = bind_aead(self._aead, data_key.plaintext)
+            issue = self._suites.issue_whole
+            cipher = bind_aead(self._suites.opener_for_issue(issue), data_key.plaintext)
 
             active = _ActiveDataKey(
                 cipher=cipher,
                 wrapped=data_key.wrapped,
                 key_id=data_key.key_id,
                 key_version=data_key.key_version,
+                suite=issue.id,
                 uses=1 if consume else 0,
                 sealed=size if consume else 0,
                 expires_at=self._deadline(self._budget.encrypt_ttl),
@@ -1974,7 +2402,7 @@ class Keyring:
 
     async def _unwrap(
         self,
-        envelope: EncryptedEnvelope,
+        envelope: ParsedEnvelope | EncryptedEnvelope,
         aead: Aead,
         *,
         tenant: TenantIdentity | None,
@@ -2012,7 +2440,7 @@ class Keyring:
     async def _fill_dek(
         self,
         key: _DecKey,
-        envelope: EncryptedEnvelope,
+        envelope: ParsedEnvelope | EncryptedEnvelope,
         aead: Aead,
         *,
         fence: int,
@@ -2082,7 +2510,7 @@ class Keyring:
 
     async def _authorize_key_id(
         self,
-        envelope: EncryptedEnvelope,
+        envelope: ParsedEnvelope | EncryptedEnvelope,
         tenant: TenantIdentity | None,
     ) -> None:
         """Fail closed before a KMS unwrap if the envelope names a key the scope lacks.

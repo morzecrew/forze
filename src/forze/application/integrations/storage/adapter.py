@@ -7,6 +7,7 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing, suppress
 from datetime import datetime, timedelta
+from typing import cast
 from uuid import UUID
 
 import attrs
@@ -15,6 +16,7 @@ from forze.application.contracts.crypto import (
     TOLERATE,
     BytesCipherPort,
     ChunkedStreamOpener,
+    ChunkedStreamOpenerV2,
     PlaintextGate,
     StreamingBytesCipherPort,
 )
@@ -68,6 +70,7 @@ from forze.base.crypto import (
     chunk_frame_stride,
     is_chunked_envelope,
     is_envelope,
+    parse_chunked_header_v2,
     parse_frame,
     unpack_chunked_header,
 )
@@ -123,7 +126,10 @@ def _header_short(prefix: bytearray) -> bool:
     """Whether *prefix* ends inside a chunked header; one that is malformed is not short."""
 
     try:
-        unpack_chunked_header(bytes(prefix), max_chunk_size=MAX_CHUNK_SIZE)
+        if len(prefix) >= 5 and prefix[:4] == b"FZEc" and prefix[4] == 2:
+            parse_chunked_header_v2(bytes(prefix), max_chunk_size=MAX_CHUNK_SIZE)
+        else:
+            unpack_chunked_header(bytes(prefix), max_chunk_size=MAX_CHUNK_SIZE)
 
     except CoreException as error:
         return error.code == "core.crypto.chunked_truncated"
@@ -1279,6 +1285,19 @@ class ObjectStorageAdapter(
         )
         chunk_size = opener.chunk_size
 
+        if getattr(opener, "is_v2", False):
+            return await self._chunked_download_range_v2(
+                bucket,
+                key,
+                start=start,
+                end=end,
+                raw_total=raw_total,
+                content_type=content_type,
+                filename=filename,
+                opener=cast("ChunkedStreamOpenerV2", opener),
+                etag=etag,
+            )
+
         if raw_total <= opener.header_len:
             raise exc.validation(
                 "Chunked object ends before its first frame (truncated)",
@@ -1354,6 +1373,159 @@ class ObjectStorageAdapter(
             total_size=plaintext_total,
             filename=filename,
         )
+
+    # ....................... #
+
+    async def _chunked_download_range_v2(
+        self,
+        bucket: str,
+        key: str,
+        *,
+        start: int,
+        end: int | None,
+        raw_total: int,
+        content_type: str,
+        filename: str,
+        opener: ChunkedStreamOpenerV2,
+        etag: str,
+    ) -> RangedDownload:
+        """Serve a v2 chunked object's range from its fixed-stride frames.
+
+        Non-final frames are ``1 + chunk_size + tag`` bytes, so the final frame's offset
+        follows from the stored length and the header alone. Opening it authenticates the
+        header (and with it the stride) and gives the exact plaintext length.
+        """
+
+        header_len = opener.header_len
+        chunk_size = opener.chunk_size
+        tag_size = opener.tag_size
+        stride = opener.frame_stride
+
+        if stride is None:
+            raise exc.internal("v2 chunked opener has no fixed frame stride")
+
+        payload_bytes = raw_total - header_len
+        final_floor = 5 + tag_size
+
+        if payload_bytes < final_floor:
+            raise exc.validation(
+                "Chunked object ends before its first frame (truncated)",
+                code="core.crypto.chunked_truncated",
+            )
+
+        quotient, remainder = divmod(payload_bytes - final_floor, stride)
+        last_index = quotient
+
+        if remainder > chunk_size:
+            raise exc.validation(
+                "Chunked object's frames do not match the header chunk size",
+                code="core.crypto.chunked_bad_chunk_size",
+            )
+
+        last_plaintext, last_frame_len = await self._open_chunk_at_v2(
+            bucket, key, opener, stride, last_index, last_index, raw_total, etag
+        )
+
+        if last_frame_len != final_floor + len(last_plaintext):
+            raise exc.validation(
+                "Chunked object's final frame length does not match its plaintext length",
+                code="core.crypto.chunked_bad_chunk_size",
+            )
+
+        plaintext_total = last_index * chunk_size + len(last_plaintext)
+
+        if start >= plaintext_total:
+            raise unsatisfiable_range(start, plaintext_total)
+
+        end_byte = plaintext_total - 1 if end is None else min(end, plaintext_total - 1)
+        first_chunk = start // chunk_size
+        last_chunk = end_byte // chunk_size
+
+        out = bytearray()
+
+        for index in range(first_chunk, last_chunk + 1):
+            out += (
+                last_plaintext
+                if index == last_index
+                else (
+                    await self._open_chunk_at_v2(
+                        bucket, key, opener, stride, index, last_index, raw_total, etag
+                    )
+                )[0]
+            )
+
+        front = start - first_chunk * chunk_size
+        data = bytes(out[front : front + (end_byte - start + 1)])
+
+        return RangedDownload(
+            data=data,
+            content_type=content_type,
+            content_range=f"bytes {start}-{end_byte}/{plaintext_total}",
+            total_size=plaintext_total,
+            filename=filename,
+        )
+
+    # ....................... #
+
+    async def _open_chunk_at_v2(
+        self,
+        bucket: str,
+        key: str,
+        opener: ChunkedStreamOpenerV2,
+        stride: int,
+        index: int,
+        last_index: int,
+        raw_total: int,
+        etag: str,
+    ) -> tuple[bytes, int]:
+        """Fetch, parse and authenticate one v2 frame by its fixed-stride index."""
+
+        header = opener.v2_header
+
+        if header is None:
+            raise exc.internal("v2 chunked opener has no parsed header")
+
+        if index >= header.max_frames:
+            raise exc.validation(
+                "Chunk frame index is at or past the suite's max_frames",
+                code="core.crypto.envelope_noncanonical",
+            )
+
+        offset = opener.header_len + index * stride
+        end = raw_total - 1 if index == last_index else min(offset + stride, raw_total) - 1
+
+        if offset >= raw_total:
+            raise exc.validation(
+                "Chunked object ends before the requested frame (truncated)",
+                code="core.crypto.chunked_truncated",
+            )
+
+        async with self.client.client():
+            body, _cr, _t = await self.client.download_range_bytes(
+                bucket=bucket, key=key, start=offset, end=end, if_match=etag
+            )
+
+        frame, frame_len = opener.parse_frame(body.data, 0)
+
+        if index == last_index and not frame.is_final:
+            raise exc.validation(
+                "Chunked object's last stored frame is not its final chunk (truncated)",
+                code="core.crypto.chunked_truncated",
+            )
+
+        if index != last_index and frame.is_final:
+            raise exc.validation(
+                "Chunked object carries a frame after its final chunk",
+                code="core.crypto.chunked_trailing_data",
+            )
+
+        if index == last_index and frame_len != raw_total - offset:
+            raise exc.validation(
+                "Chunked object carries trailing bytes after its final chunk",
+                code="core.crypto.chunked_trailing_data",
+            )
+
+        return opener.open_frame(index, frame), frame_len
 
     # ....................... #
 

@@ -51,6 +51,12 @@ class StorageQueryPort(Protocol):
         :data:`~forze.application.contracts.storage.READ_PRECONDITION_FAILED_CODE`
         rather than mixing two versions (the mock serves the version it opened); a
         deleted object raises ``not_found``.
+
+        **Partial output is documented, not prevented:** each yielded chunk is
+        authenticated before it is returned, while truncation or a bad terminator is
+        learned only at the end. A consumer that cannot tolerate partial output must
+        stage it (in memory or on storage the deployment already trusts) before any
+        irreversible effect, never on an untrusted disk.
         """
         ...  # pragma: no cover
 

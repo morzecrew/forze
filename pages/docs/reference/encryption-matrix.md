@@ -131,6 +131,8 @@ observed at runtime.
 |--------------|---------|------------------------|-------|---------|
 | Envelope AEAD | `aead_storage` | AES-256-GCM by default, or ChaCha20-Poly1305 (`CryptoDepsModule(aead=...)`). A 32-byte data key from the KMS backend, a fresh 96-bit random nonce per seal, a 128-bit tag. AES-GCM seals only under a 32-byte key, and still opens values written under a 16- or 24-byte key. | `fzev1/aes-256-gcm` or `fzev1/chacha20-poly1305` | length |
 | Chunked envelope AEAD | `aead_storage` | The envelope AEAD per chunk, each chunk bound to its index and to whether it is the last, so reordering and truncation fail to open. | `fzec1/aes-256-gcm` or `fzec1/chacha20-poly1305` | length |
+| Envelope AEAD v2 | `aead_storage` | The same AEAD under an authenticated fixed-order header; every header byte is bound with the length-framed caller AAD. A fresh 96-bit nonce per value. | `fzev2/aes-256-gcm` or `fzev2/chacha20-poly1305` | length |
+| Chunked envelope AEAD v2 | `aead_storage` | The v2 header bound into every frame's AAD, fixed-length non-final frames with a derived nonce (`stream_nonce ⊕ index`) under a fresh data key per stream, one final frame carrying its plaintext length. Ranged reads open only covering frames plus the terminator. | `fzec2/aes-256-gcm` or `fzec2/chacha20-poly1305` | length |
 | Field SIV | `deterministic` | AES-256-SIV under a 64-byte key per tenant and field, derived by HKDF-SHA256 from a `deterministic_root` of at least 32 bytes. | `fzsiv1/aes-256-siv` | equality, length |
 | SQLite refs | `deterministic`, `mac` | A row's id is sealed by AES-SIV and a counter's key is an HMAC-SHA256, both under a 32-byte key the file keeps sealed by the keyring. With a 32-byte key, AES-SIV is AES-128-SIV. | none | equality |
 | Cursor cipher | `aead_storage`, `kdf` | The envelope AEAD (AES-256-GCM by default) under a 32-byte key derived by HKDF-SHA256 from the static `secret` (at least 32 bytes), with a fixed salt and a label naming the AEAD's algorithm. No KMS is involved. A version 1 token, read only while `accept_v1` is on, is opened under the earlier key, SHA-256 of the secret and a fixed label. | none | length |
@@ -155,6 +157,23 @@ CryptoRequirement(
   (SSE-S3 or SSE-KMS) or `GCSStorageConfig.kms_key_name` (CMEK). Forze passes the setting to
   the backend and runs no cipher for it, so it has no construction here and does not count
   toward `required_encryption`. It combines with client-side `encrypt=True`.
+
+## Wire formats and provider context
+
+| Surface | Wire format | Versions readable | Notes |
+|---------|-------------|-------------------|-------|
+| Document fields, search, analytics, graph, procedure params, outbox, direct transport, idempotency results, caches, durable runs/steps/events, Temporal payloads | `FZEv` whole-value envelope | v1 and v2 | v2 is read and can be issued per policy; v1 stays the default issue format |
+| Object storage | `FZEv` for `upload()`; `FZEc` chunked stream for `upload_stream()` / `overwrite_stream()` | v1 and v2 | ranged reads support streamed v1 and v2 objects; a whole envelope cannot be sliced |
+| Sealed SQLite documents and counters | own row/file format (its token key and counters are sealed through the keyring) | inner envelope v1 and v2 | the outer row format stays the store's own |
+| Sealed series | own file format (rows sealed through the keyring) | inner envelope v1 and v2 | the outer file/row format stays the series store's own |
+| Portable archives | `FZEc` frames under a per-archive key | v1 only | RFC 0113 decides whether a future archive format adopts `fzec2` frames |
+| Cursor tokens | the cursor cipher, not an envelope | — | see [Cursor cipher](#constructions) |
+
+Provider-side context binding is the `wrap` header byte: `0` is provider default and is what
+every KMS adapter emits today; `1` reserves the opt-in context sub-protocol ([Envelope
+format](envelope-format.md)), not yet shipped for AWS, GCP, YC, Vault or local keys. Until then
+provider-side encryption context is not bound; the caller AAD, header bytes and the
+confused-deputy key-id check bind scope and key.
 
 ## Not encrypted
 

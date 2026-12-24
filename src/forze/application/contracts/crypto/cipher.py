@@ -16,17 +16,22 @@ from typing import TYPE_CHECKING, Final, final
 
 import attrs
 
-from forze.application._logger import logger
 from forze.base.crypto import (
+    CRYPTO_READER_GENERATION,
+    SUITE_CATALOGUE,
     Aead,
     AesGcmAead,
     ChaCha20Poly1305Aead,
     CryptoPurpose,
     EncryptedEnvelope,
+    SuiteDescriptor,
     SuiteId,
+    fresh_nonce,
     pack_envelope,
-    unpack_envelope,
+    pack_whole_header,
+    parse_envelope,
     v1_suite,
+    whole_aad,
 )
 from forze.base.exceptions import CoreException, exc
 
@@ -64,34 +69,164 @@ def _catalogued_suite(aead: Aead, *, chunked: bool) -> SuiteId | None:
         return None
 
 
+_ALG_FOR_PRIMITIVE: Final[dict[str, str]] = {
+    "aes-256-gcm": "AES-256-GCM",
+    "chacha20-poly1305": "ChaCha20-Poly1305",
+}
+_V1_ENCODINGS: Final = {"whole": "fzev1", "chunked": "fzec1"}
+_V2_ENCODINGS: Final = {"whole": "fzev2", "chunked": "fzec2"}
+
+
+def _v2_suite_id(descriptor: SuiteDescriptor) -> SuiteId:
+    return SuiteId(f"{_V2_ENCODINGS[descriptor.framing]}/{descriptor.primitive}")
+
+
+def _policy_names_aead(policy: CryptoPolicy | None) -> bool:
+    """Whether *policy* names any AEAD-storage suite in its suites mapping."""
+
+    if policy is None or policy.suites is None:
+        return False
+
+    return any(
+        s in SUITE_CATALOGUE and SUITE_CATALOGUE[s].purpose is CryptoPurpose.AEAD_STORAGE
+        for suites in policy.suites.values()
+        for s in suites
+    )
+
+
+def _policy_is_about_other_operations(policy: CryptoPolicy | None) -> bool:
+    """A policy whose suites mapping names only other operations' suites leaves the keyring's
+    envelope read/issue behaviour at the wired v1 default (no row-29 refusal)."""
+
+    if policy is None or policy.suites is None or _policy_names_aead(policy):
+        return False
+
+    return any(bool(suites) for suites in policy.suites.values())
+
+
+def _opener_for(descriptor: SuiteDescriptor, wired: Aead) -> Aead:
+    algorithm = _ALG_FOR_PRIMITIVE.get(descriptor.primitive)
+
+    for framework in _FRAMEWORK_AEADS:
+        if framework.algorithm == algorithm:
+            return wired if wired.algorithm == algorithm else framework
+
+    raise exc.configuration(
+        f"No framework AEAD implements suite {descriptor.id}",
+        code="core.crypto.aead_uncatalogued",
+    )
+
+
 def _read_table(
     dispatch: "SuiteDispatch",
-) -> tuple[Mapping[str, Aead], Mapping[str, Aead]]:
-    """The AEAD that opens each suite *dispatch* may read, keyed by the v1 label that names the
-    suite, for whole values and for chunked streams.
-
-    Keyed by what a header carries, so a read finds its AEAD in one lookup; every key is a row of
-    the closed v1 table, so a label outside it finds nothing."""
+) -> tuple[Mapping[SuiteId, Aead], Mapping[SuiteId, Aead]]:
+    """The AEAD that opens each suite *dispatch* may read, keyed by suite id, whole then chunked."""
 
     own = dispatch.aead.algorithm
     policy = dispatch.policy
-    whole: dict[str, Aead] = {}
-    chunked_table: dict[str, Aead] = {}
+    whole: dict[SuiteId, Aead] = {}
+    chunked_table: dict[SuiteId, Aead] = {}
 
     for framework in _FRAMEWORK_AEADS:
-        # The wired AEAD opens its own suites, as it always has. Any other suite is opened by
-        # the framework class that implements it, never by anything an application supplies.
         opener = dispatch.aead if framework.algorithm == own else framework
 
-        for chunked in (False, True):
-            suite = v1_suite(framework.algorithm, chunked=chunked).id
+        for chunked, _framing in ((False, "whole"), (True, "chunked")):
+            v1_desc = v1_suite(framework.algorithm, chunked=chunked)
+            v2_id = _v2_suite_id(v1_desc)
+            v2_desc = SUITE_CATALOGUE[v2_id]
+            candidates = (v1_desc.id, v2_desc.id)
 
-            # The wired AEAD's own suites always open: it seals under them whatever the policy
-            # says, so refusing them would refuse the reader's own writes.
-            if framework.algorithm == own or (policy is not None and policy.permits("read", suite)):
-                (chunked_table if chunked else whole)[framework.algorithm] = opener
+            for suite_id in candidates:
+                if policy is None or _policy_is_about_other_operations(policy):
+                    permitted = framework.algorithm == own and suite_id == v1_desc.id
+                else:
+                    permitted = policy.permits("read", suite_id)
+
+                if permitted:
+                    (chunked_table if chunked else whole)[suite_id] = opener
 
     return MappingProxyType(whole), MappingProxyType(chunked_table)
+
+
+def _select_issue(dispatch: "SuiteDispatch", framing: str) -> SuiteDescriptor | None:
+    policy = dispatch.policy
+
+    if policy is None or policy.suites is None or _policy_is_about_other_operations(policy):
+        return v1_suite(dispatch.aead.algorithm, chunked=framing == "chunked")
+
+    candidates = [
+        SUITE_CATALOGUE[s]
+        for s in policy.suites.get("issue", frozenset())
+        if s in SUITE_CATALOGUE
+        and SUITE_CATALOGUE[s].purpose is CryptoPurpose.AEAD_STORAGE
+        and SUITE_CATALOGUE[s].framing == framing
+    ]
+
+    if len(candidates) != 1:
+        if framing == "chunked" and not dispatch.require_chunked_issue and not candidates:
+            return None
+
+        raise exc.configuration(
+            f"Crypto policy {policy.name!r} must name exactly one AEAD storage issue suite "
+            f"framed {framing!r}, got {len(candidates)}",
+            code="core.crypto.policy_declaration",
+        )
+
+    descriptor = candidates[0]
+
+    if descriptor.reader_generation > dispatch.min_reader_generation:
+        raise exc.configuration(
+            f"Issue suite {descriptor.id} needs a reader generation of "
+            f"{descriptor.reader_generation}, above the configured minimum "
+            f"{dispatch.min_reader_generation}",
+            code="core.crypto.reader_generation_low",
+        )
+
+    if not policy.permits("read", descriptor.id):
+        raise exc.configuration(
+            f"Crypto policy {policy.name!r} issues {descriptor.id} without reading it",
+            code="core.crypto.policy_denied",
+        )
+
+    return descriptor
+
+
+def _resolve_issues(
+    dispatch: "SuiteDispatch",
+) -> tuple[SuiteDescriptor, SuiteDescriptor | None]:
+    """Validate the dispatch wiring once and resolve its whole and chunked issue suites."""
+
+    if _catalogued_suite(dispatch.aead, chunked=False) is None:
+        raise exc.configuration(
+            f"AEAD {type(dispatch.aead).__qualname__} is outside the suite catalogue, so no "
+            "suite names its construction. Wire AesGcmAead or ChaCha20Poly1305Aead, or "
+            "propose the construction upstream",
+            code="core.crypto.aead_uncatalogued",
+        )
+
+    if (
+        isinstance(dispatch.min_reader_generation, bool)
+        or not isinstance(dispatch.min_reader_generation, int)
+        or dispatch.min_reader_generation < 1
+    ):
+        raise exc.configuration(
+            "Keyring min_reader_generation must be a positive integer",
+            code="core.crypto.policy_declaration",
+        )
+
+    if dispatch.min_reader_generation > CRYPTO_READER_GENERATION:
+        raise exc.configuration(
+            f"This build reads reader generation {CRYPTO_READER_GENERATION}, below the "
+            f"minimum reader generation {dispatch.min_reader_generation}",
+            code="core.crypto.reader_generation_low",
+        )
+
+    whole = _select_issue(dispatch, "whole")
+
+    if whole is None:
+        raise exc.internal("SuiteDispatch has no whole-value issue suite")
+
+    return whole, _select_issue(dispatch, "chunked")
 
 
 # ....................... #
@@ -100,28 +235,39 @@ def _read_table(
 @final
 @attrs.define(slots=True, frozen=True)
 class SuiteDispatch:
-    """Which AEAD opens a value, by the suite its header names, under a reader's policy.
+    """Which AEAD opens a value, by the suite its header names, under a reader's policy, and
+    which suite the reader issues.
 
-    A reader (the keyring, :class:`EnvelopeCipher`) builds one from the AEAD it is wired with
-    and its policy. A header's label maps through the closed v1 table to exactly one suite, the
-    suite must be the wired AEAD's own or in the policy's read set, and the value is then opened
-    with that suite's AEAD alone: a failed open is never retried under another suite. With no
-    policy, a reader reads its own AEAD's suites only, as before. A policy whose read set leaves
-    out the AEAD's own suites is warned about when the reader is built, since a later release
-    refuses it at wiring.
+    A reader (the keyring, :class:`EnvelopeCipher`) builds one from the AEAD it is wired with,
+    its policy and the minimum reader generation the deployment promises. A header's suite must
+    be catalogued and permitted by the policy's read set; a failed open is never retried under
+    another suite. With no policy, a reader reads its wired AEAD's v1 suites only. Writes use
+    the policy's issue set, exactly one suite per framing, or the wired AEAD's v1 pair when the
+    policy names no suites. An issue suite above :attr:`min_reader_generation` and an issue
+    suite the policy does not read are refused at wiring.
 
     :raises CoreException: ``configuration`` ``core.crypto.aead_uncatalogued`` for an AEAD whose
-        label the table does not know, since no suite names its construction.
+        label the table does not know; ``core.crypto.reader_generation_low`` for an issue suite
+        above the minimum generation or a minimum above this build's; ``core.crypto.policy_denied``
+        for an issue suite outside the read set; ``core.crypto.policy_declaration`` for an issue
+        set with no or several suites of one framing.
     """
 
     aead: Aead
-    """The AEAD the reader is wired with, which also seals its writes."""
+    """The AEAD the reader is wired with; it also seals the reader's default v1 writes."""
 
     policy: CryptoPolicy | None = None
-    """The policy whose read set decides which other framework suites open beside the AEAD's
-    own; ``None`` reads the AEAD's own only."""
+    """The policy whose read set decides which suites open and whose issue set decides which
+    suite seals; ``None`` reads and writes the wired AEAD's v1 pair."""
 
-    _table: tuple[Mapping[str, Aead], Mapping[str, Aead]] = attrs.field(
+    min_reader_generation: int = 1
+    """The lowest reader generation every reader of this deployment's data runs."""
+
+    require_chunked_issue: bool = True
+    """Whether a missing chunked issue suite is refused at wiring (the keyring writes both
+    formats; :class:`EnvelopeCipher` writes whole values only)."""
+
+    _table: tuple[Mapping[SuiteId, Aead], Mapping[SuiteId, Aead]] = attrs.field(
         init=False,
         repr=False,
         eq=False,
@@ -129,63 +275,65 @@ class SuiteDispatch:
     )
     """Each readable suite's AEAD, whole-value then chunked, compiled once."""
 
-    whole_labels: frozenset[str] = attrs.field(
+    _issues: tuple[SuiteDescriptor, SuiteDescriptor | None] = attrs.field(
         init=False,
+        repr=False,
+        eq=False,
+        default=attrs.Factory(_resolve_issues, takes_self=True),
+    )
+    """The whole and chunked issue suites selected once at construction."""
+
+    _readable_whole: frozenset[SuiteId] = attrs.field(
+        init=False,
+        repr=False,
         eq=False,
         default=attrs.Factory(lambda self: frozenset(self._table[0]), takes_self=True),
     )
-    """The header labels of the whole-value suites this reader opens: a label outside it makes
-    :meth:`aead_for` raise, so a hot path may test membership and call it only then."""
+    """The readable whole-value suite ids, materialized once at construction."""
 
     # ....................... #
 
-    def __attrs_post_init__(self) -> None:
-        if _catalogued_suite(self.aead, chunked=False) is None:
-            raise exc.configuration(
-                f"AEAD {type(self.aead).__qualname__} is outside the suite catalogue, so no "
-                "suite names its construction. Wire AesGcmAead or ChaCha20Poly1305Aead, or "
-                "propose the construction upstream",
-                code="core.crypto.aead_uncatalogued",
-            )
+    @property
+    def issue_whole(self) -> SuiteDescriptor:
+        return self._issues[0]
 
-        if self.policy is None:
-            return
+    @property
+    def issue_chunked(self) -> SuiteDescriptor | None:
+        return self._issues[1]
 
-        own = (v1_suite(self.aead.algorithm, chunked=chunked).id for chunked in (False, True))
+    @property
+    def readable_whole(self) -> frozenset[SuiteId]:
+        return self._readable_whole
 
-        if unread := [suite for suite in own if not self.policy.permits("read", suite)]:
-            logger.warning(
-                "Crypto policy %r leaves %s out of its read set, though AEAD %s seals under "
-                "them. This release still opens them; a later release refuses this at wiring. "
-                "Add them to the policy's read suites",
-                self.policy.name,
-                ", ".join(unread),
-                self.aead.algorithm,
-            )
+    def opener_for_issue(self, descriptor: SuiteDescriptor) -> Aead:
+        return _opener_for(descriptor, self.aead)
 
-    # ....................... #
+    def aead_for(self, suite_id: SuiteId | str, *, chunked: bool) -> Aead:
+        """The AEAD that opens a value whose header names *suite_id*, checked against the policy.
 
-    def aead_for(self, alg: str, *, chunked: bool) -> Aead:
-        """The AEAD that opens a value whose header carries *alg*, checked against the policy.
-
-        :param alg: The AEAD label from the value's header.
-        :param chunked: Whether the value is a chunked stream.
-        :returns: The one AEAD that may open it.
-        :raises CoreException: ``validation``: ``core.crypto.unknown_suite`` for a label
-            outside the v1 table; ``core.crypto.policy_denied`` for a suite the policy does not
-            let the reader read; ``core.crypto.algorithm_mismatch`` for another AEAD's suite
-            when there is no policy.
+        :raises CoreException: ``validation``: ``core.crypto.unknown_suite`` for anything not
+            catalogued as an envelope suite of that framing; ``core.crypto.policy_denied`` for a
+            suite the policy does not let the reader read; ``core.crypto.algorithm_mismatch`` for
+            another AEAD's suite when there is no policy.
         """
 
-        opener = self._table[chunked].get(alg)
+        descriptor = SUITE_CATALOGUE.get(SuiteId(suite_id)) if isinstance(suite_id, str) else None
+
+        if (
+            descriptor is None
+            or descriptor.purpose is not CryptoPurpose.AEAD_STORAGE
+            or descriptor.framing != ("chunked" if chunked else "whole")
+        ):
+            raise exc.validation("Unknown crypto suite", code="core.crypto.unknown_suite")
+
+        opener = self._table[1 if chunked else 0].get(descriptor.id)
 
         if opener is not None:
             return opener
 
-        v1_suite(alg, chunked=chunked)  # a label outside the table: unknown_suite
-
         if self.policy is None:
-            raise _algorithm_mismatch(alg, self.aead.algorithm)
+            wired = v1_suite(self.aead.algorithm, chunked=chunked).id
+            raise _algorithm_mismatch(str(descriptor.id), str(wired))
 
         raise exc.validation("Crypto suite not permitted", code="core.crypto.policy_denied")
 
@@ -224,12 +372,30 @@ def key_backend_evidence(kms: KeyManagementPort) -> tuple[CryptoEvidence, ...]:
 # ....................... #
 
 
+def key_namespace_for(kms: KeyManagementPort) -> str:
+    """A short ASCII provider namespace for the key backend *kms*, for a v2 header's key_ns."""
+
+    report = getattr(kms, "crypto_evidence", None)
+    records = tuple(report()) if inspect.ismethod(report) else ()
+
+    for record in records:
+        if record.purpose is CryptoPurpose.KEY_WRAP:
+            value = str(record.implementation or record.component)
+            return value.encode("ascii", "replace").decode("ascii")[:128]
+
+    return type(kms).__qualname__.encode("ascii", "replace").decode("ascii")[:128]
+
+
+# ....................... #
+
+
 def aead_storage_evidence(
     component: str,
     aead: Aead,
     backend: Sequence[CryptoEvidence],
     *,
     chunked: bool,
+    suite: SuiteId | None = None,
 ) -> tuple[CryptoEvidence, ...]:
     """Records for values *aead* seals under data keys from a backend that reports *backend*.
 
@@ -240,7 +406,7 @@ def aead_storage_evidence(
     any storage requirement.
     """
 
-    suite = _catalogued_suite(aead, chunked=chunked)
+    resolved = suite if suite is not None else _catalogued_suite(aead, chunked=chunked)
 
     # Every size the backend reports gets its own record, so a smaller one is judged too.
     # De-duplicated in report order, never sorted: a size may be text beside a number.
@@ -257,11 +423,11 @@ def aead_storage_evidence(
             component=component,
             purpose=CryptoPurpose.AEAD_STORAGE,
             implementation=type(aead).__qualname__,
-            configured_suite=suite,
+            configured_suite=resolved,
             parameters={} if size is None else {"key": size},
             # An AEAD outside the catalogue names no construction, so it cannot back a pass
             # under any storage requirement, even one that names no suite.
-            limitations=frozenset() if suite else frozenset({"unobservable"}),
+            limitations=frozenset() if resolved else frozenset({"unobservable"}),
         )
         for size in sizes or (None,)
     )
@@ -282,17 +448,27 @@ class EnvelopeCipher:
     """Local authenticated cipher applied under each data key."""
 
     policy: CryptoPolicy | None = None
-    """The policy whose read set decides which other framework suites :meth:`decrypt` opens
-    beside the one :attr:`aead` seals; ``None`` opens that one only, as before (see
-    :class:`SuiteDispatch`)."""
+    """The policy whose read set decides which suites :meth:`decrypt` opens and whose issue set
+    decides which suite :meth:`encrypt` writes; ``None`` uses the wired AEAD's v1 pair."""
+
+    min_reader_generation: int = 1
+    """The lowest reader generation every reader of this deployment's data runs."""
 
     _suites: SuiteDispatch = attrs.field(
         init=False,
         repr=False,
         eq=False,
-        default=attrs.Factory(lambda self: SuiteDispatch(self.aead, self.policy), takes_self=True),
+        default=attrs.Factory(
+            lambda self: SuiteDispatch(
+                self.aead,
+                self.policy,
+                self.min_reader_generation,
+                require_chunked_issue=False,
+            ),
+            takes_self=True,
+        ),
     )
-    """Which AEAD opens each suite :meth:`decrypt` may read."""
+    """Which AEAD opens each suite :meth:`decrypt` may read and which suite :meth:`encrypt` writes."""
 
     # ....................... #
 
@@ -307,14 +483,20 @@ class EnvelopeCipher:
     # ....................... #
 
     def crypto_evidence(self) -> tuple[CryptoEvidence, ...]:
-        """A ``crypto.envelope/fzev1`` record for :attr:`aead` (see
-        :func:`aead_storage_evidence`), then the key backend's own (see
-        :func:`key_backend_evidence`), so both are judged however this cipher is wired."""
+        """An envelope record for the whole-value issue suite, then the key backend's own."""
 
         backend = key_backend_evidence(self.kms)
+        issue = self._suites.issue_whole
+        opener = self._suites.opener_for_issue(issue)
 
         return (
-            *aead_storage_evidence("crypto.envelope/fzev1", self.aead, backend, chunked=False),
+            *aead_storage_evidence(
+                f"crypto.envelope/{issue.encoding}",
+                opener,
+                backend,
+                chunked=False,
+                suite=issue.id,
+            ),
             *backend,
         )
 
@@ -334,16 +516,41 @@ class EnvelopeCipher:
             field name); the identical value is required to decrypt.
         """
 
+        issue = self._suites.issue_whole
+        opener = self._suites.opener_for_issue(issue)
         data_key = await self.kms.generate_data_key(key_ref)
 
-        nonce, ciphertext = self.aead.seal(
+        if issue.encoding == "fzev2":
+            if len(plaintext) > int(issue.limits["max_payload"]):
+                raise exc.validation(
+                    "Value exceeds the suite's max_payload",
+                    code="core.crypto.envelope_noncanonical",
+                )
+
+            nonce = fresh_nonce(int(issue.parameters["nonce"]))
+            header = pack_whole_header(
+                issue,
+                key_namespace=key_namespace_for(self.kms),
+                key_id=data_key.key_id,
+                key_version=data_key.key_version,
+                wrapped_dek=data_key.wrapped,
+                nonce=nonce,
+            )
+            _, ciphertext = opener.seal(
+                key=data_key.plaintext,
+                plaintext=plaintext,
+                aad=whole_aad(header, aad),
+                nonce=nonce,
+            )
+            return header + ciphertext
+
+        nonce, ciphertext = opener.seal(
             key=data_key.plaintext,
             plaintext=plaintext,
             aad=aad,
         )
-
         envelope = EncryptedEnvelope(
-            alg=self.aead.algorithm,
+            alg=opener.algorithm,
             key_id=data_key.key_id,
             key_version=data_key.key_version,
             nonce=nonce,
@@ -358,28 +565,21 @@ class EnvelopeCipher:
     async def decrypt(self, blob: bytes, *, aad: bytes = b"") -> bytes:
         """Decrypt a packed envelope produced by :meth:`encrypt`.
 
-        The key-encryption key and version are read from the envelope, so values
-        wrapped under a now-rotated key still decrypt. The envelope's suite is checked against
-        :attr:`policy` before the data key is unwrapped, and the value is opened with that
-        suite's AEAD alone.
-
-        :param aad: Must equal the value passed to :meth:`encrypt`.
-        :raises CoreException: ``validation`` for a malformed envelope, a suite it may not
-            read (see :meth:`SuiteDispatch.aead_for`), or an authentication failure surfaced
-            by the AEAD on tamper / wrong ``aad``.
+        The envelope's suite is checked against :attr:`policy` before the data key is unwrapped,
+        and the value is opened with that suite's AEAD alone.
         """
 
-        envelope = unpack_envelope(blob)
-        aead = self._suites.aead_for(envelope.alg, chunked=False)
-
+        envelope = parse_envelope(blob)
+        aead = self._suites.aead_for(envelope.suite, chunked=False)
         data_key = await self.kms.unwrap_data_key(
             wrapped=envelope.wrapped_dek,
             key_ref=KeyRef(key_id=envelope.key_id, version=envelope.key_version),
         )
+        open_aad = whole_aad(envelope.associated_prefix, aad) if envelope.associated_prefix else aad
 
         return aead.open(
             key=data_key,
             nonce=envelope.nonce,
             ciphertext=envelope.ciphertext,
-            aad=aad,
+            aad=open_aad,
         )

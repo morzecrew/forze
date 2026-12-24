@@ -46,7 +46,7 @@ from forze.application.contracts.search import (
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import payload_aad
 from forze.application.integrations.crypto.codec import takes_decrypt_scope
-from forze.base.crypto import unpack_envelope
+from forze.base.crypto import parse_envelope
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import (
     MISSING,
@@ -341,7 +341,7 @@ class SearchResultSnapshot:
         # The tenant bound into the AAD is also the scope the data keys are authorized and
         # cached under, so the open names it too.
         await self.cipher.ensure_unwrapped(
-            (unpack_envelope(blob) for blob in blobs if blob is not None), tenant=tenant
+            (parse_envelope(blob) for blob in blobs if blob is not None), tenant=tenant
         )
 
         cipher = self.cipher
@@ -353,7 +353,7 @@ class SearchResultSnapshot:
                 opened.append(key)  # legacy plaintext record, replayed as-is
 
             elif scoped is not None:
-                raw = scoped.decrypt_envelope_sync(unpack_envelope(blob), aad=aad, tenant=tenant)
+                raw = scoped.decrypt_envelope_sync(parse_envelope(blob), aad=aad, tenant=tenant)
                 opened.append(raw.decode("utf-8"))
 
             else:

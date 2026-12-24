@@ -37,7 +37,7 @@ from forze.application.contracts.crypto import (
     SecurityFloorDepKey,
     key_backend_evidence,
 )
-from forze.application.contracts.crypto.cipher import aead_storage_evidence
+from forze.application.contracts.crypto.cipher import SuiteDispatch, aead_storage_evidence
 from forze.application.contracts.crypto.floor import DEFAULT_MAX_GRANT
 from forze.application.contracts.crypto.plaintext import plane_of
 from forze.application.contracts.deps import DepKey, Deps
@@ -239,6 +239,14 @@ class CryptoDepsModule:
     :class:`Keyring.max_chunk_size`). Raise it only to read objects written with a larger
     chunk."""
 
+    min_reader_generation: int = 1
+    """The lowest reader generation every reader of this deployment's data runs. An issue
+    suite needing a higher generation, such as v2 at generation 2, is refused at wiring until
+    this is raised; v1 stays the default issue suite."""
+
+    key_namespace: str | None = None
+    """Provider namespace written into v2 headers; derived from the key backend when omitted."""
+
     deterministic_root: bytes | None = attrs.field(default=None, repr=False)
     """Stable root secret (>= 32 bytes) enabling searchable (deterministic) fields.
 
@@ -388,6 +396,8 @@ class CryptoDepsModule:
             max_chunk_size=self.max_chunk_size,
             policy=self.required_crypto,
             floor=floor,
+            min_reader_generation=self.min_reader_generation,
+            key_namespace=self.key_namespace,
         )
 
         deps: dict[DepKey[Any], Any] = {
@@ -436,6 +446,14 @@ class CryptoDepsModule:
         now = utcnow()
         acceptance = self.plaintext.in_force(now)
         backend = key_backend_evidence(self.kms)
+        suites = SuiteDispatch(
+            self.aead,
+            self.required_crypto,
+            self.min_reader_generation,
+            require_chunked_issue=False,
+        )
+        issue = suites.issue_whole
+        opener = suites.opener_for_issue(issue)
         refused = frozenset({CryptoProperty.PLAINTEXT_REFUSED})
         sources = [("*", acceptance.default == "reject")]
         sources.extend((allowance.source, False) for allowance in acceptance.allow)
@@ -448,7 +466,11 @@ class CryptoDepsModule:
                 attrs.evolve(record, observed_properties=refused if rejects else frozenset())
                 for source, rejects in sources
                 for record in aead_storage_evidence(
-                    f"plaintext:{source}", self.aead, backend, chunked=False
+                    f"plaintext:{source}",
+                    opener,
+                    backend,
+                    chunked=False,
+                    suite=issue.id,
                 )
             ),
         )

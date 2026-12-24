@@ -4,7 +4,15 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Protocol, runtime_checkable
 
 from forze.application.contracts.tenancy import TenantIdentity
-from forze.base.crypto import DEFAULT_CHUNK_SIZE, ChunkFrame, CryptoPurpose, EncryptedEnvelope
+from forze.base.crypto import (
+    DEFAULT_CHUNK_SIZE,
+    ChunkedHeaderV2,
+    ChunkFrame,
+    ChunkFrameV2,
+    CryptoPurpose,
+    EncryptedEnvelope,
+    ParsedEnvelope,
+)
 
 from .assurance import CryptoEvidence
 from .value_objects import DataKey, KeyRef
@@ -222,7 +230,7 @@ class FieldCipherPort(Protocol):
 
     def ensure_unwrapped(
         self,
-        envelopes: Iterable[EncryptedEnvelope],
+        envelopes: Iterable[ParsedEnvelope | EncryptedEnvelope],
         *,
         tenant: TenantIdentity | None = None,
     ) -> Awaitable[None]:
@@ -303,6 +311,50 @@ class ChunkedStreamOpener(Protocol):
         :raises CoreException: ``validation`` on an authentication failure (tampered,
             reordered — wrong *index* — or mis-flagged chunk).
         """
+        ...  # pragma: no cover
+
+
+# ....................... #
+
+
+@runtime_checkable
+class ChunkedStreamOpenerV2(Protocol):
+    """The optional v2 extension of :class:`ChunkedStreamOpener`: authenticated-header
+    framing, fixed-stride non-final frames and the parsed v2 header. A protocol-conforming
+    v1 opener need not implement any of it."""
+
+    @property
+    def chunk_size(self) -> int: ...  # pragma: no cover
+
+    @property
+    def header_len(self) -> int: ...  # pragma: no cover
+
+    @property
+    def is_v2(self) -> bool:
+        """Whether the stream is the v2 authenticated-header format."""
+        ...  # pragma: no cover
+
+    @property
+    def tag_size(self) -> int:
+        """The AEAD tag length of the stream's suite."""
+        ...  # pragma: no cover
+
+    @property
+    def frame_stride(self) -> int | None:
+        """Fixed non-final frame bytes for v2 (``1 + chunk_size + tag``), or ``None`` for v1."""
+        ...  # pragma: no cover
+
+    @property
+    def v2_header(self) -> ChunkedHeaderV2 | None:
+        """The parsed v2 header, or ``None`` for a v1 stream."""
+        ...  # pragma: no cover
+
+    def parse_frame(self, data: bytes | bytearray, offset: int = 0) -> tuple[ChunkFrameV2, int]:
+        """Parse one v2 frame from *data* at *offset*."""
+        ...  # pragma: no cover
+
+    def open_frame(self, index: int, frame: ChunkFrameV2) -> bytes:
+        """Verify and decrypt the v2 frame at position *index*."""
         ...  # pragma: no cover
 
 

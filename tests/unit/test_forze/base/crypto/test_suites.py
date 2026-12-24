@@ -215,6 +215,56 @@ _RELEASED = (
     ),
 )
 
+_V2_LIMITS = {
+    "whole": {
+        "max_header": 2048,
+        "key_ns": 128,
+        "key_id": 512,
+        "key_version": 64,
+        "wrapped_dek": 1024,
+        "max_payload": 16 << 20,
+    },
+    "chunked": {
+        "max_header": 2048,
+        "key_ns": 128,
+        "key_id": 512,
+        "key_version": 64,
+        "wrapped_dek": 1024,
+        "max_chunk_size": 64 << 20,
+        "max_frames": 81920,
+    },
+}
+
+
+def _v2(code: int, encoding: str, framing: str, primitive: str) -> dict[str, Any]:
+    return {
+        "code": code,
+        "id": f"{encoding}/{primitive}",
+        "purpose": "aead_storage",
+        "primitive": primitive,
+        "encoding": encoding,
+        "framing": framing,
+        "transcript": "header+aad" if framing == "whole" else "header+aad+chunk-index+final",
+        "key_role": "data_key",
+        "reader_generation": 2,
+        "parameters": _AEAD,
+        "limits": _V2_LIMITS[framing],
+        "properties": {"key_256", "header_authenticated"},
+        "leakage": {"length"},
+    }
+
+
+_RELEASED = (
+    *_RELEASED,
+    (
+        *_RELEASED[-1],
+        _v2(37, "fzev2", "whole", "aes-256-gcm"),
+        _v2(38, "fzev2", "whole", "chacha20-poly1305"),
+        _v2(39, "fzec2", "chunked", "aes-256-gcm"),
+        _v2(40, "fzec2", "chunked", "chacha20-poly1305"),
+    ),
+)
+
 _SUITE_ID = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9.-]*)?")
 
 

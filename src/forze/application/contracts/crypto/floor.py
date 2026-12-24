@@ -23,7 +23,7 @@ import attrs
 from pydantic import Field
 
 from forze.application._logger import logger
-from forze.base.crypto import SUITE_CATALOGUE, v1_suite
+from forze.base.crypto import SUITE_CATALOGUE
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import monotonic, utcnow
 from forze.domain.models import BaseDTO, Document, ReadDocument
@@ -520,22 +520,6 @@ class SecurityFloorState:
 
         if suite is not None and (operation, suite) in self._denied:
             raise exc.validation("Crypto suite not permitted", code="core.crypto.policy_denied")
-
-    # ....................... #
-
-    def admit_label(
-        self, operation: CryptoOperation, alg: str, *, chunked: bool, expire: bool = True
-    ) -> None:
-        """:meth:`admit` for the suite a v1 envelope label names; a label outside the table
-        names none."""
-
-        try:
-            suite: str | None = v1_suite(alg, chunked=chunked).id
-
-        except CoreException:
-            suite = None
-
-        self.admit(operation, suite, expire=expire)
 
     # ....................... #
 
