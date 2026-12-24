@@ -139,6 +139,8 @@ class CryptoMigrationVerifySurfaceDTO(BaseDTO):
 class CryptoMigrationVerifyDTO(BaseDTO):
     passed: bool
     synthetic: bool = False
+    scope: Literal["selected"] = "selected"
+    """The verdict covers only the surfaces selected by the request, never the deployment."""
     surfaces: list[CryptoMigrationVerifySurfaceDTO]
     notice: str | None = None
     summary: str = (

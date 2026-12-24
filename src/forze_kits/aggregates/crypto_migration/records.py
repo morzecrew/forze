@@ -72,6 +72,7 @@ class CryptoMigrationRecordDoc(Document):
     reason: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
+    target_fingerprint: str | None = None
     compromised_key_id: str | None = None
     surfaces: list[SurfaceState] = Field(default_factory=list)
     report_text: str | None = None
@@ -103,6 +104,7 @@ class CryptoMigrationRecordCreate(BaseDTO):
     reason: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
+    target_fingerprint: str | None = None
     compromised_key_id: str | None = None
     surfaces: list[SurfaceState] = Field(default_factory=list)
     report_text: str | None = None
@@ -131,6 +133,7 @@ class CryptoMigrationRecordUpdate(BaseDTO):
     reason: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
+    target_fingerprint: str | None = None
     compromised_key_id: str | None = None
     surfaces: list[SurfaceState] | None = None
     report_text: str | None = None
@@ -162,6 +165,7 @@ class CryptoMigrationRecord(ReadDocument):
     reason: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
+    target_fingerprint: str | None = None
     compromised_key_id: str | None = None
     surfaces: list[SurfaceState] = Field(default_factory=list)
     report_text: str | None = None
