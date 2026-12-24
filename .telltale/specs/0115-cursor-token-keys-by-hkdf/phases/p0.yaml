@@ -8,3 +8,7 @@ entries:
 - n: 1
   at: "2026-12-13T19:26:20Z"
   audit: "1 LOCKED row: 1 hold, 0 not built, 0 superseded, 0 contradict"
+- n: 2
+  at: "2026-12-24T03:48:29Z"
+  note: |-
+    P2 built: accept_v1 defaults off on CursorTokenSigner and CursorTokenCipher; docs overlap table and CHANGELOG updated; tests updated, 92 passed (cursor token), 139 passed (query+pagination+census guard). Review p2#2 no findings.

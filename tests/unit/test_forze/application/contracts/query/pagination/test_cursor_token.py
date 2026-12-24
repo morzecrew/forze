@@ -1307,20 +1307,28 @@ def test_another_version_marker_is_refused() -> None:
 
 
 def test_a_v1_token_opens_only_while_accept_v1_is_on() -> None:
+    signer = CursorTokenSigner(secret=_MAC_SECRET)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET)
+    _refused(_V1_SIGNED, signer=CursorTokenSigner(secret=_MAC_SECRET))
+    _refused(_V1_SEALED, cipher=CursorTokenCipher(secret=_AEAD_SECRET))
+
     assert decode_keyset_v1(
-        _V1_SIGNED, signer=CursorTokenSigner(secret=_MAC_SECRET), binding=_BINDING
+        _V1_SIGNED,
+        signer=CursorTokenSigner(secret=_MAC_SECRET, accept_v1=True),
+        binding=_BINDING,
     )[3] == [5]
     assert decode_keyset_v1(
-        _V1_SEALED, cipher=CursorTokenCipher(secret=_AEAD_SECRET), binding=_BINDING
+        _V1_SEALED,
+        cipher=CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=True),
+        binding=_BINDING,
     )[3] == [5]
 
-    _refused(_V1_SIGNED, signer=CursorTokenSigner(secret=_MAC_SECRET, accept_v1=False))
-    _refused(_V1_SEALED, cipher=CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=False))
+    assert not signer.accept_v1 and not cipher.accept_v1
 
 
 def test_open_and_verify_refuse_v1_even_while_accept_v1_is_on() -> None:
-    signer = CursorTokenSigner(secret=_MAC_SECRET)
-    cipher = CursorTokenCipher(secret=_AEAD_SECRET)
+    signer = CursorTokenSigner(secret=_MAC_SECRET, accept_v1=True)
+    cipher = CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=True)
     payload, _, signature = _V1_SIGNED.rpartition(".")
 
     assert signer.accept_v1 and cipher.accept_v1
@@ -1369,6 +1377,23 @@ def test_accept_v1_takes_only_a_bool() -> None:
 
     with pytest.raises(TypeError):
         CursorTokenCipher(secret=_AEAD_SECRET, accept_v1=0)  # type: ignore[arg-type]
+
+
+def test_accept_v1_is_part_of_equality() -> None:
+    assert CursorTokenSigner(secret=_MAC_SECRET) != CursorTokenSigner(
+        secret=_MAC_SECRET, accept_v1=True
+    )
+    assert CursorTokenCipher(secret=_AEAD_SECRET) != CursorTokenCipher(
+        secret=_AEAD_SECRET, accept_v1=True
+    )
+
+
+def test_default_evidence_reports_accept_v1_off() -> None:
+    for evidence in (
+        *CursorTokenSigner(secret=_MAC_SECRET).crypto_evidence(),
+        *CursorTokenCipher(secret=_AEAD_SECRET).crypto_evidence(),
+    ):
+        assert evidence.parameters["accept_v1"] == "off"
 
 
 @pytest.mark.parametrize("accept_v1", [True, False])

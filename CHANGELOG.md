@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- ...
+- **Version 1 cursor tokens are refused by default.** `CursorTokenSigner` and `CursorTokenCipher` have `accept_v1` off unless constructed with `accept_v1=True`; the v1 branch is removed in the release after. **Breaking** for apps holding a version 1 cursor across the upgrade: their next request returns the uniform `core.validation` "Invalid cursor token" and pagination restarts from page one.
 
 ### Fixed
 
