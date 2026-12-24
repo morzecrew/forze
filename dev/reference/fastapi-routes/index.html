@@ -7803,6 +7803,17 @@ error propagates to a normal error status. <strong>Server-side</strong> (<abbr t
 encryption is transparent and does not refuse.</p>
 </div>
 <h3 id="stored-file-downloads">Stored-file downloads<a class="headerlink" href="#stored-file-downloads" title="Permanent link">&para;</a></h3>
+<p>To have Postgres validate the bound stored-file table at startup without a spec
+registry, pass <code>StoredFileDepsModule(kit=kit)</code> among the runtime's modules. It
+registers no port and names the same spec <code>kit.document_contributions()</code>
+catalogues:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.aggregates.stored_file</span><span class="w"> </span><span class="kn">import</span> <span class="n">StoredFileDepsModule</span>
+
+<span class="n">runtime</span> <span class="o">=</span> <span class="n">build_runtime</span><span class="p">(</span>
+    <span class="p">[</span><span class="o">*</span><span class="n">modules</span><span class="p">,</span> <span class="n">StoredFileDepsModule</span><span class="p">(</span><span class="n">kit</span><span class="o">=</span><span class="n">kit</span><span class="p">)],</span>
+    <span class="n">lifecycle_steps</span><span class="o">=...</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
 <p>The stored-file kit ships no generated JSON routes. It has four read-only
 download operations, and each one loads the row first: a row the caller can't
 read (another tenant's, or a missing one) answers not-found, and a <code>pending</code> or

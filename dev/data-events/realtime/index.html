@@ -7269,6 +7269,27 @@ size. The <code>forze.realtime.mailbox.replay_size</code> histogram from
 the unacked backlog a reconnecting device reads: a growing tail means devices fall
 behind on acks, but a device that never reconnects, the kind that freezes the trim,
 records nothing.</p>
+<p>To have Postgres validate the bound mailbox and cursor tables at startup without a
+spec registry, pass <code>RealtimeDocumentsDepsModule</code> among the runtime's modules. It
+registers no port and names the same specs <code>realtime_document_contributions</code>
+catalogues; pass only the collections this deployment wires:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.integrations.realtime</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">RealtimeDocumentsDepsModule</span><span class="p">,</span>
+    <span class="n">realtime_cursor_spec</span><span class="p">,</span>
+    <span class="n">realtime_mailbox_spec</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">runtime</span> <span class="o">=</span> <span class="n">build_runtime</span><span class="p">(</span>
+    <span class="p">[</span>
+        <span class="o">*</span><span class="n">modules</span><span class="p">,</span>
+        <span class="n">RealtimeDocumentsDepsModule</span><span class="p">(</span>
+            <span class="n">mailbox</span><span class="o">=</span><span class="n">realtime_mailbox_spec</span><span class="p">(),</span>
+            <span class="n">cursor</span><span class="o">=</span><span class="n">realtime_cursor_spec</span><span class="p">(),</span>
+        <span class="p">),</span>
+    <span class="p">],</span>
+    <span class="n">lifecycle_steps</span><span class="o">=...</span><span class="p">,</span>
+<span class="p">)</span>
+</code></pre></div>
 <h2 id="where-to-go-next">Where to go next<a class="headerlink" href="#where-to-go-next" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../../integrations/socketio/">Socket.IO integration</a> — the full wiring: the

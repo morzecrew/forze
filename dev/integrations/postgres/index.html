@@ -7343,7 +7343,9 @@ module, and open the pool from the lifecycle plan:</p>
 forze ships is compared with its table once the lifecycle step that opens the pool has run, and
 a missing column refuses the boot. A spec counts as forze's when the deps module that resolves
 it says so (<code>AuthnDepsModule</code>, <code>AuthzDepsModule</code>, <code>TenancyDepsModule</code> and <code>AuditDepsModule</code>
-do), or when the runtime's spec registry catalogues it as framework-owned, as each contribution
+do; the kit modules are <code>ProgressDepsModule</code>, <code>RealtimeDocumentsDepsModule</code> and
+<code>StoredFileDepsModule</code>), or when the runtime's spec registry catalogues it as framework-owned,
+as each contribution
 helper does (the progress, realtime and stored-file documents among them). No spec registry is
 needed for the first, but the modules say so only when the runtime is given them as modules: the
 <code>Deps</code> they build, as the identity presets return them, name nothing, so those routes need a
