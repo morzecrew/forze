@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- ...
+- **Crypto migration resume and record writes are fenced to the full target and durable attempt.** Migration records persist a canonical fingerprint of the full target configuration (suites, key reference and version, surface configuration); resume refuses any target delta with `crypto_migration.resume_target_mismatch`, with legacy rows falling back to the recorded suite and key under a warning. Verify verdicts carry their explicit `selected` scope, and kit-owned record writes check the durable run's current attempt so a stale worker cannot land a checkpoint, counter or status after reclaim (#1242, #1243).
 
 ## [0.29.0] - 2026-12-23
 

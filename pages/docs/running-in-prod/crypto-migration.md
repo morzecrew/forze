@@ -60,6 +60,11 @@ date.
    in the kit-owned migration record (`crypto_migration_record_spec`, updated by CAS). The
    durable run supplies lease, fencing and resume; its journal holds ids and counts only.
    Batches checkpoint through `on_batch`, `read_back` is on, and the kit always isolates.
+   The record persists a canonical fingerprint of the full target configuration (target
+   suites, key reference and version, every surface's configuration). Every kit-owned record
+   write — checkpoint, counter, status — is conditioned on the durable run's current attempt
+   / fence: a worker whose lease was reclaimed cannot land a record write, and is refused
+   with `crypto_migration.durable_run_fence_lost`.
 4. **Resume.** After a crash or a store outage, recover the durable run. A resume compares the
    recorded target fingerprint (the full target configuration: suites, key reference and
    version, every surface's configuration) with the configured target and refuses any delta

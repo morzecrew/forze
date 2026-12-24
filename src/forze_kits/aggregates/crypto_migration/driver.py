@@ -45,6 +45,7 @@ from forze_kits.integrations._logger import logger
 from forze_kits.integrations.durable import (
     DurableFunctionRegistry,
     resolve_durable_run_admin,
+    resolve_durable_run_store,
     resolve_durable_runner,
 )
 from forze_kits.integrations.progress import (
@@ -71,6 +72,7 @@ from .dto import (
 from .records import (
     CryptoMigrationRecord,
     CryptoMigrationRecordCreate,
+    DurableRunFence,
     MigrationRecordSpec,
     MigrationRecordStore,
     SurfaceState,
@@ -353,10 +355,23 @@ class CryptoMigrationDriver:
 
         registry.register(self.function_name, self.handler)
 
-    def _store(self, ctx: ExecutionContext) -> MigrationRecordStore:
+    def _store(
+        self, ctx: ExecutionContext, *, fence: DurableRunFence | None = None
+    ) -> MigrationRecordStore:
         return MigrationRecordStore(
             query=ctx.document.query(self.record_spec),
             command=ctx.document.command(self.record_spec),
+            fence=fence,
+        )
+
+    def _fence(self, ctx: ExecutionContext) -> DurableRunFence | None:
+        current = current_durable_run()
+        if current is None:
+            return None
+        return DurableRunFence(
+            store=resolve_durable_run_store(ctx),
+            run_id=current.run_id,
+            attempt=current.attempt,
         )
 
     # ....................... #
@@ -1102,7 +1117,7 @@ class CryptoMigrationDriver:
     # ....................... #
 
     async def execute(self, ctx: ExecutionContext, migration_id: str) -> None:
-        store = self._store(ctx)
+        store = self._store(ctx, fence=self._fence(ctx))
         row = await store.find_migration(migration_id)
 
         if row is None:
