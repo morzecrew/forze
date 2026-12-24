@@ -1,0 +1,90 @@
+# telltale: the log of phase 2 of spec 0104: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 104
+phase: 2
+entries:
+- n: 1
+  at: "2026-12-24T12:26:10Z"
+  plan: |-
+    Stage 1 (row 4 gate): commit proposed v2 fixtures, the spec page, and the row-8 measurements, then stop for the independent format review (row 26) and owner ratification (row 4/row 26).
+
+    Files:
+    - tests/support/envelope_v2/__init__.py: proposed v2 fixtures generator (clean-room cryptography, no src writer), mirroring tests/support/envelope_v1 CASES/load/sidecar/write_case pattern; python -m tests.support.envelope_v2 reproduces every <case>.hex/.json pair.
+    - tests/support/envelope_v2/measure_bounds.py: reproducible row-8 measurement script (local/mock adapters, SDK schema limits, key-id templates, chunk constants, storage transfer constants; optional --containers for floci AWS, Vault, GCP emulator).
+    - tests/support/envelope_v2/<case>.hex + <case>.json: 18 proposed v2 fixtures covering design §6 v2 list (both AEADs, whole/chunked, empty, 64 KiB, one/several frames, exact multiple, max-size header for both framings, stream at frame cap).
+    - pages/docs/reference/envelope-format.md: normative v1 spec + proposed v2 layout, suite table, AAD framing, nonce strategy, bounds and measurement record, fixture locations, refusal codes.
+    - tests/unit/test_forze/application/integrations/crypto/test_envelope_v2_fixtures.py: fixture inventory/sidecar/structure checks and generator reproduction check (no v2 reader in src; fixtures are opened directly with cryptography in the test).
+    - .telltale/specs/0104-.../phases/p2.yaml: plan, measurement method+numbers, build log, format-review request.
+
+    Rows behind choices:
+    - Row 4 LOCKED: no src v2 writer/reader, no suite catalogue entry, no preset, _SCHEME_VERSION stays 1; fixtures + page only. Row 1: keep FZEv/FZEc magic, version byte 2. Row 3: dispatch by suite code, v2 suite codes proposed 37-40 (next catalogue codes after 36). Row 5: AD = header bytes prefix + u32-framed caller AAD; per-frame adds u64 index + u8 flag. Row 6: fixed-order length-prefixed header behind u16 header_len, leftover bytes refused. Row 7: header carries key_ns/key_id/key_version/wrap/wrapped_dek/nonce (stream_nonce for chunked), no tenant/record id. Row 8: bounds settled by measurement in the p2 note and envelope-format.md. Row 9 OPEN: fixtures implement the design §5.4 derived-nonce proposal (nonce = 12-byte big-endian stream_nonce XOR zero-padded u64 index; frames carry no nonce); flagged for the review to settle. Row 10 OPEN: not adopting C2SP in the proposal; flagged for review. Row 21 OPEN: no key commitment in the proposal; flagged for review. Row 23: no cross-language reader. Row 26 owner-settled: prepare review package; lead arranges independent AI reviewer; owner ratifies.
+
+    Open items left for the format review: rows 9/10/21 and exact bounds; stage 1 records proposals and measurements only.
+
+    Measurements settled in stage 1 (method+numbers logged in p2 note):
+    - wrapped_dek <= 1024 B: measured floci AWS 106 B, GCP emulator 172 B, Vault 89/90 B, local 93 B, mock 32 B; AWS schema CiphertextBlob max 6144 B is the API request parser bound covering asymmetric blobs, while the adapter requests AES_256 symmetric keys only (documented deviation: no YC emulator; YC blob unmeasured offline).
+    - key_id <= 512 B: measured AWS alias 49 B / ARN 75 B / CMK 36 B, GCP resource name 85 B (115 B with uuid tenant), Vault Transit name 43 B, YC minted id 20 B.
+    - key_ns <= 128 B: KeyIdentity.provider examples aws-kms:<region> 20 B, vault:<mount> 13 B, local:<sha256 hex> 70 B.
+    - key_version <= 64 B: Vault v1..v11 2-3 B, YC version id UUID 36 B.
+    - max_header 2048 B > max body 1748 B (whole) / 1765 B (chunked) at field bounds.
+    - max_chunk_size 64 MiB: equals shipped DEFAULT_MAX_CHUNK_SIZE (67108864) and keyring writer ceiling; default written 1 MiB (1048576); tests write down to 32 B.
+    - max_frames 81920: ceil(5 TiB / 64 MiB) = 81920, covers S3/GCS 5 TiB max object at max chunk size.
+    - max_payload 16 MiB (whole value): largest whole fixture 64 KiB, streamed transfers use chunked above 8 MiB storage part size.
+    - storage I/O: S3 min non-final part 5 MiB, max object 5 TiB; GCS max object 5 TiB, compose 32 sources; adapter stream_part_size 8 MiB, header probe 8192 B; localfs disk chunk 1 MiB; mock unbounded in memory.
+- n: 2
+  at: "2026-12-24T12:28:28Z"
+  note: |-
+    Stage 1 row-8 measurements (method + numbers).
+
+    Reproduce: PYTHONPATH=$PWD/src:$PWD/tests .venv/bin/python -m tests.support.envelope_v2.measure_bounds [--containers]
+
+    Adapter/header measurements:
+    - local KMS: wrapped_dek=93 B (salted v2: 1 + salt32 + nonce12 + ct32+tag16), key_id=2 B test.
+    - mock KMS: wrapped_dek=32 B (XOR), key_id=2 B test.
+    - Vault Transit container (hashicorp/vault:1.16.1, aes256-gcm96): wrapped_dek=89 B at v1, 90 B at v11 after 10 rotations; transitive key name 7 B test, tenant template 43 B.
+    - AWS KMS on floci 1.5.32: wrapped_dek=106 B for AES_256; CMK id 36 B, alias 63 B / tenant alias template 49 B, ARN template 75 B. botocore GenerateDataKey CiphertextBlob schema metadata max=6144 B (API parser bound covering asymmetric blobs; adapter requests symmetric AES_256 only).
+    - GCP KMS on fake-cloud-kms emulator: wrapped_dek=172 B for 32-byte data key; resource name 85 B; template with UUID tenant 115 B.
+    - Yandex Cloud KMS: unmeasured offline (no emulator, no credentials); adapter passes opaque data_key_ciphertext through.
+    - key_ns profiles: local:<sha256 hex>=70 B, aws-kms:eu-central-1=20 B, vault:transit=13 B.
+    - key_version: vault v11=3 B, YC UUID=36 B.
+    - max header body at field bounds: whole 1748 B, chunked 1752 B, both <= max_header 2048 B.
+
+    Chunk/storage measurements:
+    - DEFAULT_CHUNK_SIZE=1048576 B (1 MiB); DEFAULT_MAX_CHUNK_SIZE=67108864 B (64 MiB); keyring encrypt_stream validates in [1, 64 MiB]; tests write down to 32 B.
+    - storage adapter _DEFAULT_STREAM_PART_SIZE=8388608 B (8 MiB), _HEADER_PROBE_SIZE=8192 B; localfs disk _CHUNK=1048576 B (1 MiB); mock unbounded in memory.
+    - S3 min non-final multipart part=5 MiB, max object=5 TiB; GCS max object=5 TiB, compose max sources=32.
+    - max_frames = ceil(5 TiB / 64 MiB) = 81920; max_payload whole = 16 MiB (largest whole fixture 64 KiB; transfer part 8 MiB).
+
+    Settled departures from RFC provisional table: key_ns 32 -> 128 B (fits local fingerprint namespace 70 B), max_chunk_size 16 -> 64 MiB (matches shipped writer ceiling), max_frames 81920, max_payload 16 MiB; max_header 2048, key_id 512, key_version 64, wrapped_dek 1024 held. YC wrapped-key size remains unmeasured; flagged for the reviewer to confirm.
+- n: 3
+  at: "2026-12-24T12:29:00Z"
+  note: |-
+    Stage 1 build and format-review request (row 4 gate).
+
+    Branch sensencajo/forze-53 at base d38728af09882ed83fe4273bb3d9bc4e09d74e59.
+
+    Reproduction / verification:
+    - A1 generator: PYTHONPATH=$PWD/src:$PWD/tests .venv/bin/python -m tests.support.envelope_v2 -> wrote 17 proposed v2 fixtures under tests/support/envelope_v2.
+    - A1 tests: .venv/bin/python -m pytest tests/unit/test_forze/application/integrations/crypto/test_envelope_v1_fixtures.py tests/unit/test_forze/application/integrations/crypto/test_envelope_v2_fixtures.py -q -> 126 passed in 0.43s.
+    - A4: git diff d38728af0 -- tests/support/envelope_v1 -> empty; v1 fixtures still open and repack byte for byte.
+    - A5: git diff d38728af0 -- src -> empty; grep -rn "fzev2|fzec2" src -> none; _SCHEME_VERSION remains 1 (envelope.py:38); no suite preset/catalogue change; tests/unit/crypto_census.toml untouched (no census drift: no src hashing/nonce helper added).
+    - A6: this note plus p2#1 plan and p2#2 measurements.
+    - Docs: pages/docs/reference/envelope-format.md written (v1 normative, v2 proposed prefix/body/frames/AAD/nonce, closed suite table 1-4 + proposed 37-40, bounds with measurement record, refusal codes, fixture locations). A2 review target.
+
+    Fixture inventory (17 cases, both AEADs):
+    whole: fzev2-aes-256-gcm, fzev2-aes-256-gcm-no-key-version, fzev2-chacha20-poly1305, fzev2-chacha20-poly1305-no-key-version, fzev2-aes-256-gcm-empty, fzev2-aes-256-gcm-64kib, fzev2-aes-256-gcm-max-header.
+    chunked: fzec2-aes-256-gcm-one-frame, fzec2-aes-256-gcm-several-frames, fzec2-aes-256-gcm-exact-multiple, fzec2-aes-256-gcm-empty, fzec2-chacha20-poly1305-one-frame, fzec2-chacha20-poly1305-several-frames, fzec2-chacha20-poly1305-exact-multiple, fzec2-chacha20-poly1305-empty, fzec2-aes-256-gcm-max-header, fzec2-aes-256-gcm-frame-cap.
+    Each has .hex + .json sidecar (data key, AAD, plaintext, every header field). Generator is clean-room in tests/support/envelope_v2 (cryptography directly; no src v2 writer).
+
+    Review package for the independent AI crypto-format reviewer (rows 9/10/21 + layout + row 5 alternative + bounds):
+    1. pages/docs/reference/envelope-format.md (proposal spec).
+    2. tests/support/envelope_v2/__init__.py (executable proposal generator; fixture bytes).
+    3. tests/support/envelope_v2/*.hex + *.json (proposed fixtures).
+    4. tests/unit/test_forze/application/integrations/crypto/test_envelope_v2_fixtures.py (inventory, sidecar, bounds, clean-room open).
+    5. tests/support/envelope_v2/measure_bounds.py (row-8 reproduction) and p2#2 numbers.
+    6. design.md §5.3-§5.5; decisions.yaml rows 4/5/6/7/8/9/10/21/26/23.
+
+    Open proposals the reviewer must settle in writing: row 9 nonce strategy (proposal: 12-byte stream_nonce XOR zero-extended u64 index; frames carry no nonce; fresh DEK per stream); row 10 C2SP chunked recipe (proposal: keep forze framing); row 21 key commitment (proposal: none); row 5 header bytes vs digest in per-frame AAD (proposal: header bytes); exact bounds (p2#2; YC wrapped size unmeasured). Row 23 no cross-language reader (D3 LOCKED).
+
+    Status: stage 1 complete; no v2 reader/writer, no fuzz/dispatch/parity/perf work started. Waiting for independent reviewer verdict (lead arranges), then owner ratification (A7); stage 2 starts only after that message.
