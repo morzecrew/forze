@@ -20,3 +20,7 @@ entries:
 - n: 2
   at: "2026-12-13T19:26:12Z"
   audit: "4 LOCKED rows: 0 hold, 3 not built, 0 superseded, 1 contradict (p0#1)"
+- n: 3
+  at: "2026-12-24T05:26:22Z"
+  note: |-
+    P2 build logged: added core RetirementProof/RetirementRecord/retirement_gate_passes (contracts/crypto/retirement.py), row-23 gate in AWS/GCP/YC/Vault tenant provisioners, verify evidence helper in core evidence.py, throttled-item retry seam in maintenance.py; added forze_kits/aggregates/crypto_migration (plan/start/status/verify, durable driver, migration+retirement record spec and CAS store, retirement proof builder, ops registry), 0105 P2 tests and perf test, runbook + operations-cli + encryption/matrix docs. Mechanical nav entry added to pages/zensical.toml for the new runbook (docs floors require every page in nav; A12). Base 6d3073632 verified. Targeted tests: 182 passed (kit, provisioners, crypto migration sweeps/verify/reencrypt/evidence, census guard); docs floors pass.

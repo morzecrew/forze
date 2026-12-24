@@ -1,0 +1,845 @@
+"""Crypto migration kit: plan, durable execute, verify, compromise, retirement, ops."""
+
+from __future__ import annotations
+
+import base64
+import json
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import pytest
+
+from forze.application.contracts.authz import AuthzSpec
+from forze.application.contracts.crypto import (
+    CryptoEvidenceDepKey,
+    KeyRef,
+    StaticKeyDirectory,
+)
+from forze.application.contracts.execution import BeforeStep
+from forze.application.contracts.resilience import BackoffStrategy, RetryStrategy
+from forze.application.contracts.storage.value_objects import UploadedObject
+from forze.application.execution import CryptoDepsModule, Deps
+from forze.application.execution.operations import run_operation
+from forze.application.hooks.authn import AuthnRequired
+from forze.application.hooks.authz import AuthzBeforeAuthorize
+from forze.application.integrations.crypto import (
+    READBACK_MISMATCH_CODE,
+    InMemoryCryptoEvidenceLedger,
+)
+from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives import StrKeyNamespace
+from forze.testing import context_from_deps
+from forze_kits.aggregates.crypto_migration import (
+    COMPROMISE_NOTICE,
+    CryptoMigrationDriver,
+    CryptoMigrationKernelOp,
+    CryptoMigrationPlanRequestDTO,
+    CryptoMigrationRecordCreate,
+    CryptoMigrationStartRequestDTO,
+    CryptoMigrationVerifyRequestDTO,
+    DocumentSurface,
+    ExpirySurface,
+    MigrationRecordStore,
+    NoPathSurface,
+    ObjectSurface,
+    build_crypto_migration_registry,
+    build_retirement_proof,
+    crypto_migration_record_spec,
+)
+from forze_kits.integrations.durable import (
+    DurableFunctionRegistry,
+    DurableFunctionRunner,
+    DurableKitsDepsModule,
+    DurableScheduler,
+)
+from forze_mock import MockDepsModule, MockKeyManagement, MockState
+from forze_mock.adapters import MockStorageAdapter
+from tests.support.crypto_migration_conformance import (
+    SPEC_NAME,
+    WHOLE,
+    PersonCreate,
+    PersonUpdate,
+    mock_documents,
+    to_update,
+)
+
+# ----------------------- #
+
+OLD = KeyRef(key_id="old")
+NEW = KeyRef(key_id="new")
+TENANT = None
+NS = StrKeyNamespace(prefix="ops")
+RECORD_SPEC = crypto_migration_record_spec()
+
+
+def _crypto(current: KeyRef, previous: KeyRef | None = None, kms: Any = None) -> Deps:
+    return CryptoDepsModule(
+        kms=kms or MockKeyManagement(),
+        directory=StaticKeyDirectory(current, previous_key_ref=previous),
+    )()
+
+
+def _ctx(state: MockState, *, ledger: Any = None, durable: Any = None) -> Any:
+    deps = [MockDepsModule(state=state)()]
+    if ledger is not None:
+        deps.append(Deps.plain({CryptoEvidenceDepKey: ledger}))
+    if durable is not None:
+        deps.append(durable)
+    return context_from_deps(*deps)
+
+
+def _driver(
+    surfaces: list[Any],
+    *,
+    key: KeyRef = NEW,
+    suites: set[Any] | None = None,
+    **kw: Any,
+) -> CryptoMigrationDriver:
+    return CryptoMigrationDriver(
+        surfaces=tuple(surfaces),
+        suites=frozenset(suites or {WHOLE}),
+        key=key,
+        record_spec=RECORD_SPEC,
+        max_concurrency=kw.pop("max_concurrency", 2),
+        retry=kw.pop(
+            "retry",
+            RetryStrategy(
+                max_attempts=5,
+                backoff=BackoffStrategy(
+                    base=timedelta(milliseconds=1),
+                    max=timedelta(milliseconds=5),
+                    jitter="none",
+                ),
+                retry_on=frozenset({ExceptionKind.THROTTLED}),
+            ),
+        ),
+        **kw,
+    )
+
+
+async def _seed(people: Any, count: int) -> list[UUID]:
+    return sorted(
+        [(await people.create(PersonCreate(name=f"p{n}", secret=f"s{n}"))).id for n in range(count)]
+    )
+
+
+def _tamper(state: MockState, pk: UUID) -> None:
+    row = state.documents[SPEC_NAME][pk]
+    sealed = base64.b64decode(row["secret"])
+    row["secret"] = base64.b64encode(sealed[:-1] + bytes([sealed[-1] ^ 1])).decode()
+
+
+def _rows(state: MockState) -> dict[Any, dict[str, Any]]:
+    return state.documents[SPEC_NAME]
+
+
+def _store(ctx: Any) -> MigrationRecordStore:
+    return MigrationRecordStore(
+        query=ctx.document.query(RECORD_SPEC),
+        command=ctx.document.command(RECORD_SPEC),
+    )
+
+
+def _guards(action: str = "crypto:migrate") -> tuple[BeforeStep, ...]:
+    return (
+        AuthnRequired().to_step(),
+        AuthzBeforeAuthorize(spec=AuthzSpec(name="api"), action=action).to_step(),
+    )
+
+
+def _durable_stack() -> tuple[DurableFunctionRegistry, DurableFunctionRunner, Any]:
+    registry = DurableFunctionRegistry()
+    runner = DurableFunctionRunner(registry=registry)
+    scheduler = DurableScheduler()
+    return registry, runner, DurableKitsDepsModule(runner=runner, scheduler=scheduler)()
+
+
+def _registry(
+    surfaces: list[Any],
+    *,
+    durable_registry: DurableFunctionRegistry | None = None,
+    key: KeyRef = NEW,
+    guards: tuple[BeforeStep, ...] = (),
+    trust_guards: bool = True,
+    **kw: Any,
+) -> Any:
+    return build_crypto_migration_registry(
+        NS,
+        surfaces=surfaces,
+        suites={WHOLE},
+        key=key,
+        guards=guards,
+        trust_guards=trust_guards,
+        durable_registry=durable_registry,
+        max_concurrency=2,
+        retry=_driver([]).retry,
+        **kw,
+    )
+
+
+def _doc_surface(people: Any, name: str = "people", **kw: Any) -> DocumentSurface:
+    return DocumentSurface(
+        name=name,
+        query=people,
+        command=people,
+        to_update=to_update,
+        chunk_size=10,
+        **kw,
+    )
+
+
+def _old_store(state: MockState) -> Any:
+    return mock_documents(state, crypto=_crypto(OLD))
+
+
+def _new_store(state: MockState) -> Any:
+    return mock_documents(state, crypto=_crypto(NEW, OLD))
+
+
+# ....................... #
+# A1 plan
+
+
+class TestPlan:
+    async def test_plan_reads_no_item_and_classifies_every_surface(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 3)
+        storage = MockStorageAdapter(state=state, bucket="bucket")
+        for n in range(2):
+            await storage.upload(UploadedObject(filename=f"{n}.txt", data=b"x"))
+
+        calls = {"count": 0, "list": 0}
+
+        class _DocSpy:
+            def __getattr__(self, name: str) -> Any:
+                if name in ("get", "find", "find_stream", "project_stream"):
+                    raise AssertionError(f"plan read data through {name}")
+                if name == "count":
+                    return self._count
+                return getattr(people, name)
+
+            async def _count(self, *a: Any, **kw: Any) -> int:
+                calls["count"] += 1
+                return await people.count(*a, **kw)
+
+        class _StorageSpy:
+            def __getattr__(self, name: str) -> Any:
+                if name in ("get", "download", "download_stream", "head"):
+                    raise AssertionError(f"plan read object data through {name}")
+                if name == "list":
+                    return self._list
+                return getattr(storage, name)
+
+            async def _list(self, *a: Any, **kw: Any) -> Any:
+                calls["list"] += 1
+                return await storage.list(*a, **kw)
+
+        last = datetime(2026, 1, 1, tzinfo=UTC)
+        surfaces = [
+            DocumentSurface(name="people", query=_DocSpy()),
+            ObjectSurface(name="files", query=_StorageSpy()),
+            ExpirySurface(
+                name="outbox",
+                owner="platform",
+                retention=timedelta(days=7),
+                last_value_at=last,
+            ),
+            ExpirySurface(name="broker", owner="platform", retention=None),
+            NoPathSurface(name="backups", owner="ops"),
+        ]
+        driver = _driver(surfaces)
+        plan = await driver.plan(_ctx(state), CryptoMigrationPlanRequestDTO())
+
+        by_name = {surface.name: surface for surface in plan.surfaces}
+        assert calls == {"count": 1, "list": 1}
+        assert by_name["people"].surface_class == "rewrite"
+        assert by_name["people"].count == 3
+        assert by_name["files"].surface_class == "rewrite"
+        assert by_name["files"].count == 2
+        assert by_name["outbox"].surface_class == "expiry"
+        assert by_name["outbox"].horizon == last + timedelta(days=7)
+        assert by_name["broker"].surface_class == "no_path"
+        assert by_name["broker"].owner == "platform"
+        assert by_name["broker"].finding_status == "fail"
+        assert by_name["backups"].surface_class == "no_path"
+        assert by_name["backups"].owner == "ops"
+        assert by_name["backups"].finding_status == "fail"
+
+
+# ....................... #
+# A2 execute
+
+
+class _Killed(Exception):
+    pass
+
+
+class TestExecute:
+    async def test_interrupt_then_resume_continues_from_the_migration_record(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        ids = await _seed(people, 25)
+        new_people = _new_store(state)
+        store = _store(_ctx(state))
+        driver = _driver([_doc_surface(new_people)])
+
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="m1",
+                status="running",
+                reason="rotation",
+                target_suite=WHOLE,
+                target_key_id=NEW.key_id,
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+
+        class _DiesAfterTen:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(new_people, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                self.calls += 1
+                if self.calls > 10:
+                    raise _Killed("worker died")
+                return await new_people.update(*a, **kw)
+
+        broken = _doc_surface(new_people)
+        broken = DocumentSurface(
+            name="people",
+            query=new_people,
+            command=_DiesAfterTen(),
+            to_update=to_update,
+            chunk_size=10,
+        )
+        driver_broken = _driver([broken])
+
+        with pytest.raises(_Killed):
+            await driver_broken.execute(_ctx(state), "m1")
+
+        mid = await store.find_migration("m1")
+        assert mid is not None
+        assert mid.status == "failed"
+        assert mid.surfaces[0].checkpoint == str(ids[9])
+        assert mid.surfaces[0].rewritten == 10
+
+        await driver.execute(_ctx(state), "m1")
+        final = await store.find_migration("m1")
+        assert final is not None
+        assert final.status == "completed"
+        assert final.surfaces[0].done is True
+        assert final.surfaces[0].rewritten == 25
+        assert final.surfaces[0].checkpoint == str(ids[-1])
+        report = await driver.verify(
+            _ctx(state), CryptoMigrationVerifyRequestDTO(migration_id="m1")
+        )
+        assert report.passed
+
+    async def test_cas_conflict_is_retried_on_the_record(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        row = await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration", migration_id="cas", status="running", updated_at=datetime.now(UTC)
+            )
+        )
+        real_command = store.command
+
+        class _ConflictOnce:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *args: Any, **kwargs: Any) -> Any:
+                self.calls += 1
+                if self.calls == 1:
+                    raise exc.concurrency("bump", code="revision_mismatch")
+                return await real_command.update(*args, **kwargs)
+
+        conflicting = MigrationRecordStore(query=store.query, command=_ConflictOnce())
+        updated = await conflicting.patch(
+            row, {"status": "completed", "updated_at": datetime.now(UTC)}
+        )
+        assert updated.status == "completed"
+        assert conflicting.command.calls == 2
+
+    async def test_journal_and_record_hold_ids_and_counts_only(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 5)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        surfaces = [_doc_surface(new_people)]
+        registry = _registry(
+            surfaces,
+            durable_registry=durable_registry,
+            guards=(),
+            trust_guards=True,
+        )
+        ctx = _ctx(state, durable=durable_deps)
+
+        result = await run_operation(
+            registry.freeze(),
+            NS.key(CryptoMigrationKernelOp.START),
+            CryptoMigrationStartRequestDTO(migration_id="journal"),
+            ctx,
+        )
+        assert result.status == "completed"
+
+        runs = list(state.durable_runs.values())
+        assert len(runs) == 1
+        assert runs[0]["name"] == "crypto_migration.execute"
+        assert runs[0]["input"] == {"migration_id": "journal"}
+        serialized = json.dumps(list(state.durable_runs.values()), default=str)
+        assert "s0" not in serialized
+        assert "secret" not in serialized
+        store = _store(ctx)
+        row = await store.find_migration("journal")
+        assert row is not None
+        row_text = row.model_dump_json()
+        assert "s0" not in row_text
+        assert "secret" not in row_text
+
+    async def test_read_back_detects_a_write_that_changed_a_field(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 2)
+        new_people = _new_store(state)
+        bad = DocumentSurface(
+            name="people",
+            query=new_people,
+            command=new_people,
+            to_update=lambda doc: PersonUpdate(secret="different"),
+            chunk_size=10,
+        )
+        driver = _driver([bad])
+        store = _store(_ctx(state))
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="readback",
+                status="running",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as caught:
+            await driver.execute(_ctx(state), "readback")
+        assert caught.value.code == READBACK_MISMATCH_CODE
+
+    async def test_unreadable_and_contended_items_are_isolated_and_listed(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        ids = await _seed(people, 4)
+        tampered = ids[0]
+        contended = ids[1]
+        _tamper(state, tampered)
+        new_people = _new_store(state)
+
+        class _Contended:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(new_people, name)
+
+            async def update(self, pk: UUID, rev: int, dto: Any, **kw: Any) -> Any:
+                if pk == contended:
+                    raise exc.concurrency("race", code="revision_mismatch")
+                return await new_people.update(pk, rev, dto, **kw)
+
+        surface = DocumentSurface(
+            name="people",
+            query=new_people,
+            command=_Contended(),
+            to_update=to_update,
+            chunk_size=10,
+        )
+        driver = _driver([surface], max_conflict_retries=1)
+        store = _store(_ctx(state))
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="isolate",
+                status="running",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        await driver.execute(_ctx(state), "isolate")
+        row = await store.find_migration("isolate")
+        assert row is not None
+        state_row = row.surfaces[0]
+        assert state_row.contended == 1
+        assert [(item.id, item.code) for item in state_row.unreadable_items] == [
+            (str(tampered), "core.crypto.aead_auth_failed")
+        ]
+        assert state_row.rewritten == 2
+
+
+# ....................... #
+# A3 verify
+
+
+class TestVerify:
+    async def test_verify_lists_unreadable_and_plaintext_items_and_new_items_separately(
+        self,
+    ) -> None:
+        state = MockState()
+        people = _old_store(state)
+        ids = await _seed(people, 4)
+        _tamper(state, ids[0])
+        _rows(state)[ids[1]]["secret"] = "legacy plaintext"
+        new_people = _new_store(state)
+        driver = _driver([_doc_surface(new_people)])
+
+        report = await driver.verify(_ctx(state), CryptoMigrationVerifyRequestDTO())
+        surface = report.surfaces[0]
+        assert surface.verifier == "verify_documents"
+        assert not report.passed
+        assert "unreadable" in surface.failures
+        assert "plaintext" in surface.failures
+        assert [(item.id, item.code) for item in surface.unreadable_items] == [
+            (str(ids[0]), "core.crypto.aead_auth_failed")
+        ]
+        assert [(item.id, item.code) for item in surface.plaintext_items] == [
+            (str(ids[1]), "core.crypto.plaintext_rejected")
+        ]
+
+    async def test_new_items_during_verify_are_counted_separately(self) -> None:
+        state = MockState()
+        new_people = _new_store(state)
+        await _seed(new_people, 2)
+
+        class _Busy:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(new_people, name)
+
+            async def find_stream(self, *a: Any, **kw: Any) -> AsyncIterator[Any]:
+                await new_people.create(PersonCreate(name="late", secret="late"))
+                async for batch in new_people.find_stream(*a, **kw):
+                    yield batch
+
+        driver = _driver([_doc_surface(_Busy())])
+        report = await driver.verify(_ctx(state), CryptoMigrationVerifyRequestDTO())
+        assert report.passed
+        assert report.surfaces[0].new == 1
+
+    async def test_infrastructure_error_stops_verify_and_records_nothing(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 2)
+        new_people = _new_store(state)
+
+        class _Broken:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(new_people, name)
+
+            async def find_stream(self, *a: Any, **kw: Any) -> AsyncIterator[Any]:
+                raise exc.infrastructure("kms down")
+                yield  # pragma: no cover
+
+        ledger = InMemoryCryptoEvidenceLedger()
+        driver = _driver([_doc_surface(_Broken())])
+        with pytest.raises(CoreException) as caught:
+            await driver.verify(_ctx(state, ledger=ledger), CryptoMigrationVerifyRequestDTO())
+        assert caught.value.kind is ExceptionKind.INFRASTRUCTURE
+        assert ledger.crypto_evidence() == ()
+
+    async def test_verify_before_execute_is_the_survey_and_objects_name_their_verifier(
+        self,
+    ) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 2)
+        old_new = _new_store(state)
+        state.storage_buckets.add("bucket")
+        storage = MockStorageAdapter(state=state, bucket="bucket")
+        driver = _driver([_doc_surface(old_new), ObjectSurface(name="files", query=storage)])
+        before = await driver.verify(_ctx(state), CryptoMigrationVerifyRequestDTO())
+        assert before.surfaces[0].verifier == "verify_documents"
+        assert before.surfaces[1].verifier == "verify_objects"
+        assert not before.passed
+        assert before.surfaces[0].off_target == 2
+
+
+# ....................... #
+# A4 compromise
+
+
+class TestCompromise:
+    async def test_same_key_target_and_missing_redeploy_are_refused(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 2)
+        new_people = _new_store(state)
+
+        same = _driver([_doc_surface(new_people)], key=OLD, compromised_key=OLD)
+        with pytest.raises(CoreException) as caught:
+            await same.start(
+                _ctx(state),
+                CryptoMigrationStartRequestDTO(
+                    migration_id="c-same",
+                    reason="compromise",
+                    redeploy_attested_at=datetime.now(UTC),
+                ),
+            )
+        assert caught.value.code == "crypto_migration.compromised_key_target"
+
+        driver = _driver([_doc_surface(new_people)], compromised_key=OLD)
+        with pytest.raises(CoreException) as caught:
+            await driver.start(
+                _ctx(state),
+                CryptoMigrationStartRequestDTO(migration_id="c-cache", reason="compromise"),
+            )
+        assert caught.value.code == "crypto_migration.cache_not_emptied"
+
+    async def test_compromise_reencrypts_and_reports_earlier_captures_exposed(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 3)
+        before = {pk: row["secret"] for pk, row in _rows(state).items()}
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)], compromised_key=OLD)
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="comp",
+                status="pending",
+                updated_at=datetime.now(UTC),
+            )
+        )
+        # Start through the driver after wiring the durable registry handler.
+        result = await driver.start(
+            ctx,
+            CryptoMigrationStartRequestDTO(
+                migration_id="comp2",
+                reason="compromise",
+                redeploy_attested_at=datetime.now(UTC),
+            ),
+        )
+        assert result.status == "completed"
+        assert result.notice == COMPROMISE_NOTICE
+        assert result.report_text is not None
+        assert "fresh keys" in result.report_text
+        assert "remain exposed" in result.report_text
+        assert "rewrap" not in result.report_text.lower()
+        assert {pk: row["secret"] for pk, row in _rows(state).items()} != before
+        report = await driver.verify(_ctx(state), CryptoMigrationVerifyRequestDTO())
+        assert report.passed
+
+
+# ....................... #
+# A6/A7 KMS throttle + evidence
+
+
+class _ThrottlingKms:
+    def __init__(self, inner: Any, fail_first: int = 1) -> None:
+        self.inner = inner
+        self.fail_left = fail_first
+        self.calls = 0
+
+    def _maybe(self) -> None:
+        self.calls += 1
+        if self.fail_left > 0:
+            self.fail_left -= 1
+            raise exc.throttled("rate limited", code="rate_limited")
+
+    async def generate_data_key(self, key_ref: KeyRef) -> Any:
+        self._maybe()
+        return await self.inner.generate_data_key(key_ref)
+
+    async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        self._maybe()
+        return await self.inner.unwrap_data_key(wrapped=wrapped, key_ref=key_ref)
+
+    def generate_data_key_sync(self, key_ref: KeyRef) -> Any:
+        self._maybe()
+        return self.inner.generate_data_key_sync(key_ref)
+
+    def unwrap_data_key_sync(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+        self._maybe()
+        return self.inner.unwrap_data_key_sync(wrapped=wrapped, key_ref=key_ref)
+
+
+class TestThrottleAndEvidence:
+    async def test_a_throttled_kms_waits_and_retries_never_falls_back(self) -> None:
+        state = MockState()
+        kms = _ThrottlingKms(MockKeyManagement(), fail_first=2)
+        old_people = mock_documents(state, crypto=_crypto(OLD))
+        await _seed(old_people, 2)
+        new_people = mock_documents(state, crypto=_crypto(NEW, OLD, kms=kms))
+        driver = _driver([_doc_surface(new_people)])
+        store = _store(_ctx(state))
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="throttle",
+                status="running",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        await driver.execute(_ctx(state), "throttle")
+        row = await store.find_migration("throttle")
+        assert row is not None and row.status == "completed"
+        assert kms.calls > 2
+        report = await driver.verify(_ctx(state), CryptoMigrationVerifyRequestDTO())
+        assert report.passed
+
+    async def test_verify_emits_evidence_per_surface_without_key_ids(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 2)
+        new_people = _new_store(state)
+        ledger = InMemoryCryptoEvidenceLedger()
+        driver = _driver([_doc_surface(new_people, name="people_surface")])
+        report = await driver.verify(_ctx(state, ledger=ledger), CryptoMigrationVerifyRequestDTO())
+        assert report.synthetic
+        evidence = ledger.crypto_evidence()
+        assert [record.component for record in evidence] == ["people_surface"]
+        assert evidence[0].synthetic is True
+        assert evidence[0].observed_suites
+        rendered = repr(evidence[0]) + str(dict(evidence[0].observed_suites))
+        assert OLD.key_id not in rendered
+        assert NEW.key_id not in rendered
+
+
+# ....................... #
+# A5 retirement record and proof
+
+
+class TestRetirementRecord:
+    async def test_missing_record_records_pending_and_gate_needs_every_conjunct(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        proof = build_retirement_proof(store)
+
+        assert await proof(KeyRef(key_id="k1")) is False
+        pending = await store.find_retirement("k1")
+        assert pending is not None and pending.pending_retirement is True
+
+        all_pass = {
+            "live_verified": True,
+            "restore_verified": True,
+            "retention_approved": True,
+            "retained_backups": ["b1"],
+            "accounted_backups": ["b1"],
+            "open_no_path_exceptions": [],
+            "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "updated_at": datetime.now(UTC),
+        }
+        for missing_key in (
+            "live_verified",
+            "restore_verified",
+            "retention_approved",
+            "accounted_backups",
+            "open_no_path_exceptions",
+            "operator_action_at",
+        ):
+            row = await store.find_retirement("k1")
+            assert row is not None
+            bad = dict(all_pass)
+            if missing_key == "accounted_backups":
+                bad[missing_key] = []
+            elif missing_key == "open_no_path_exceptions":
+                bad[missing_key] = ["backup_copy"]
+            elif missing_key == "operator_action_at":
+                bad[missing_key] = None
+            else:
+                bad[missing_key] = False
+            await store.patch(row, bad)
+            assert await proof(KeyRef(key_id="k1")) is False
+
+        row = await store.find_retirement("k1")
+        assert row is not None
+        await store.patch(row, all_pass)
+        assert await proof(KeyRef(key_id="k1")) is True
+
+    def test_migration_and_retirement_code_calls_no_destroy_api(self) -> None:
+        from pathlib import Path
+
+        root = Path("src/forze_kits/aggregates/crypto_migration")
+        text = "\n".join(path.read_text() for path in root.glob("*.py"))
+        for destructive in (
+            "schedule_key_deletion",
+            "destroy_crypto_key_versions",
+            "transit_delete_key",
+            ".delete_key(",
+        ):
+            assert destructive not in text
+
+
+# ....................... #
+# A8 operations
+
+
+class TestOperations:
+    def test_default_max_concurrency_is_pinned(self) -> None:
+        from forze_kits.aggregates.crypto_migration import DEFAULT_MAX_CONCURRENCY
+
+        assert DEFAULT_MAX_CONCURRENCY == 4
+
+    def test_registry_ops_are_guarded_and_named(self) -> None:
+        state = MockState()
+        _old_store(state)
+        registry = _registry(
+            [_doc_surface(_new_store(state))],
+            guards=_guards(),
+            trust_guards=False,
+        )
+        catalog = registry.freeze().catalog()
+        assert set(catalog) == {
+            NS.key(CryptoMigrationKernelOp.PLAN),
+            NS.key(CryptoMigrationKernelOp.START),
+            NS.key(CryptoMigrationKernelOp.STATUS),
+            NS.key(CryptoMigrationKernelOp.VERIFY),
+        }
+        for op in CryptoMigrationKernelOp:
+            assert catalog[NS.key(op)].required_permissions == ("crypto:migrate",)
+
+    def test_guards_declaring_no_authorization_refuse_the_build(self) -> None:
+        with pytest.raises(CoreException) as caught:
+            _registry([], guards=(), trust_guards=False)
+        assert caught.value.code == "crypto_migration_guards_unauthorized"
+
+    async def test_an_unauthorized_call_is_refused(self) -> None:
+        state = MockState()
+        _old_store(state)
+        registry = _registry(
+            [_doc_surface(_new_store(state))],
+            guards=_guards(),
+            trust_guards=False,
+        ).freeze()
+        ctx = _ctx(state)
+        with pytest.raises(CoreException):
+            await run_operation(
+                registry,
+                NS.key(CryptoMigrationKernelOp.PLAN),
+                CryptoMigrationPlanRequestDTO(),
+                ctx,
+            )
+
+    async def test_plan_and_status_are_queries(self) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 2)
+        registry = _registry([_doc_surface(_new_store(state))]).freeze()
+        ctx = _ctx(state)
+        plan = await run_operation(
+            registry, NS.key(CryptoMigrationKernelOp.PLAN), CryptoMigrationPlanRequestDTO(), ctx
+        )
+        assert plan.surfaces[0].count == 2

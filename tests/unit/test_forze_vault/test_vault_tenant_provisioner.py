@@ -8,11 +8,18 @@ import pytest
 
 pytest.importorskip("hvac")
 
+from datetime import UTC, datetime
+
 import hvac
 from hvac.constants.transit import ALLOWED_KEY_TYPES
 from hvac.exceptions import InvalidPath, VaultError
 
-from forze.application.contracts.crypto import TenantTemplateKeyDirectory
+from forze.application.contracts.crypto import (
+    KeyRef,
+    RetirementRecord,
+    TenantTemplateKeyDirectory,
+    retirement_gate_passes,
+)
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_vault import VaultTransitTenantProvisioner
@@ -28,6 +35,24 @@ def _config() -> VaultConfig:
 
 def _tenant() -> TenantIdentity:
     return TenantIdentity(tenant_id=uuid4())
+
+
+async def _proof_ok(key_ref: KeyRef) -> bool:
+    return True
+
+
+def _record(**overrides: object) -> RetirementRecord:
+    base: dict[str, object] = {
+        "key_id": "k",
+        "live_verified": True,
+        "restore_verified": True,
+        "retention_approved": True,
+        "retained_backups": ("b1",),
+        "accounted_backups": ("b1",),
+        "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+    }
+    base.update(overrides)
+    return RetirementRecord(**base)  # type: ignore[arg-type]
 
 
 # ----------------------- #
@@ -83,9 +108,7 @@ async def test_client_delete_key_enables_deletion_first() -> None:
     mock.secrets.transit.update_key_configuration.assert_called_once_with(
         name="tenant-1", deletion_allowed=True, mount_point="transit"
     )
-    mock.secrets.transit.delete_key.assert_called_once_with(
-        name="tenant-1", mount_point="transit"
-    )
+    mock.secrets.transit.delete_key.assert_called_once_with(name="tenant-1", mount_point="transit")
 
 
 async def test_client_delete_key_absent_is_noop() -> None:
@@ -107,9 +130,7 @@ async def test_client_delete_key_absent_is_noop() -> None:
 def _provisioner(client: object, **kw: object) -> VaultTransitTenantProvisioner:
     return VaultTransitTenantProvisioner(
         client=client,  # type: ignore[arg-type]
-        directory=TenantTemplateKeyDirectory(
-            template="tenant-{tenant_id}", default_key_id="app"
-        ),
+        directory=TenantTemplateKeyDirectory(template="tenant-{tenant_id}", default_key_id="app"),
         **kw,  # type: ignore[arg-type]
     )
 
@@ -159,6 +180,59 @@ async def test_deprovision_deletes_when_allowed() -> None:
     client.transit_delete_key = AsyncMock()
     tenant = _tenant()
 
-    await _provisioner(client, allow_deletion=True).deprovision(tenant)
+    await _provisioner(client, allow_deletion=True, retirement_proof=_proof_ok).deprovision(tenant)
 
     client.transit_delete_key.assert_awaited_once_with(f"tenant-{tenant.tenant_id}")
+
+
+def test_allow_deletion_without_retirement_proof_refuses_at_construction() -> None:
+    with pytest.raises(CoreException) as caught:
+        _provisioner(MagicMock(spec=VaultClientPort), allow_deletion=True)
+
+    assert caught.value.code == "core.crypto.retirement_proof_required"
+
+
+async def test_deprovision_without_passing_proof_leaves_the_key() -> None:
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock()
+
+    async def proof(key_ref: KeyRef) -> bool:
+        return False
+
+    await _provisioner(client, allow_deletion=True, retirement_proof=proof).deprovision(_tenant())
+
+    client.transit_delete_key.assert_not_awaited()
+
+
+async def test_retirement_gate_conjunction_controls_vault_destruction() -> None:
+    async def proof_for(record: RetirementRecord):
+        async def proof(key_ref: KeyRef) -> bool:
+            return retirement_gate_passes(record)
+
+        return proof
+
+    for missing in (
+        {"live_verified": False},
+        {"restore_verified": False},
+        {"retention_approved": False},
+        {"accounted_backups": ()},
+        {"open_no_path_exceptions": ("archive",)},
+        {"operator_action_at": None},
+    ):
+        client = MagicMock(spec=VaultClientPort)
+        client.transit_delete_key = AsyncMock()
+        provisioner = _provisioner(
+            client,
+            allow_deletion=True,
+            retirement_proof=await proof_for(_record(**missing)),
+        )
+        await provisioner.deprovision(_tenant())
+        client.transit_delete_key.assert_not_awaited()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock()
+    provisioner = _provisioner(
+        client, allow_deletion=True, retirement_proof=await proof_for(_record())
+    )
+    await provisioner.deprovision(_tenant())
+    client.transit_delete_key.assert_awaited_once()

@@ -1,0 +1,367 @@
+"""The kit-owned migration and retirement record, its spec, and its CAS store."""
+
+from datetime import datetime
+from typing import Any, Final, Literal, final
+
+import attrs
+from pydantic import Field
+
+from forze.application.contracts.crypto import (
+    KeyRef,
+    RetirementProof,
+    RetirementRecord,
+    retirement_gate_passes,
+)
+from forze.application.contracts.document import DocumentSpec, DocumentWriteTypes
+from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives import utcnow
+from forze.domain.models import BaseDTO, Document, ReadDocument
+
+# ----------------------- #
+
+DEFAULT_MIGRATION_COLLECTION: Final[str] = "crypto_migrations"
+"""Default collection holding migration and retirement records."""
+
+_CAS_ATTEMPTS: Final[int] = 8
+
+
+# ....................... #
+
+
+class UnreadableItemState(BaseDTO):
+    """One unreadable or plaintext item, by id and error code; holds no value."""
+
+    id: str | None = None
+    code: str
+
+
+class SurfaceState(BaseDTO):
+    """One surface's checkpoint and counters inside a migration record."""
+
+    name: str
+    surface_class: Literal["rewrite", "expiry", "no_path"] = "rewrite"
+    done: bool = False
+    checkpoint: str | None = None
+    rewritten: int = 0
+    skipped_missing: int = 0
+    contended: int = 0
+    unchanged: int = 0
+    superseded: int = 0
+    unreadable_items: list[UnreadableItemState] = Field(default_factory=list)
+
+
+class CryptoMigrationRecordDoc(Document):
+    """Domain model of a migration or retirement record row."""
+
+    kind: Literal["migration", "retirement"] = "migration"
+    migration_id: str | None = None
+    key_id: str | None = None
+    status: str = "pending"
+    reason: str | None = None
+    target_suite: str | None = None
+    target_key_id: str | None = None
+    compromised_key_id: str | None = None
+    surfaces: list[SurfaceState] = Field(default_factory=list)
+    report_text: str | None = None
+    error: str | None = None
+    redeploy_attested_at: datetime | None = None
+    durable_run_id: str | None = None
+    live_verified: bool = False
+    restore_verified: bool = False
+    retention_approved: bool = False
+    retained_backups: list[str] = Field(default_factory=list)
+    accounted_backups: list[str] = Field(default_factory=list)
+    open_no_path_exceptions: list[str] = Field(default_factory=list)
+    operator_action_at: datetime | None = None
+    pending_retirement: bool = False
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class CryptoMigrationRecordCreate(BaseDTO):
+    """Create payload for a record row."""
+
+    kind: Literal["migration", "retirement"] = "migration"
+    migration_id: str | None = None
+    key_id: str | None = None
+    status: str = "pending"
+    reason: str | None = None
+    target_suite: str | None = None
+    target_key_id: str | None = None
+    compromised_key_id: str | None = None
+    surfaces: list[SurfaceState] = Field(default_factory=list)
+    report_text: str | None = None
+    error: str | None = None
+    redeploy_attested_at: datetime | None = None
+    durable_run_id: str | None = None
+    live_verified: bool = False
+    restore_verified: bool = False
+    retention_approved: bool = False
+    retained_backups: list[str] = Field(default_factory=list)
+    accounted_backups: list[str] = Field(default_factory=list)
+    open_no_path_exceptions: list[str] = Field(default_factory=list)
+    operator_action_at: datetime | None = None
+    pending_retirement: bool = False
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class CryptoMigrationRecordUpdate(BaseDTO):
+    """Partial update payload for a record row."""
+
+    status: str | None = None
+    reason: str | None = None
+    target_suite: str | None = None
+    target_key_id: str | None = None
+    compromised_key_id: str | None = None
+    surfaces: list[SurfaceState] | None = None
+    report_text: str | None = None
+    error: str | None = None
+    redeploy_attested_at: datetime | None = None
+    durable_run_id: str | None = None
+    live_verified: bool | None = None
+    restore_verified: bool | None = None
+    retention_approved: bool | None = None
+    retained_backups: list[str] | None = None
+    accounted_backups: list[str] | None = None
+    open_no_path_exceptions: list[str] | None = None
+    operator_action_at: datetime | None = None
+    pending_retirement: bool | None = None
+    updated_at: datetime | None = None
+
+
+class CryptoMigrationRecord(ReadDocument):
+    """Read model of a migration or retirement record row."""
+
+    kind: Literal["migration", "retirement"] = "migration"
+    migration_id: str | None = None
+    key_id: str | None = None
+    status: str = "pending"
+    reason: str | None = None
+    target_suite: str | None = None
+    target_key_id: str | None = None
+    compromised_key_id: str | None = None
+    surfaces: list[SurfaceState] = Field(default_factory=list)
+    report_text: str | None = None
+    error: str | None = None
+    redeploy_attested_at: datetime | None = None
+    durable_run_id: str | None = None
+    live_verified: bool = False
+    restore_verified: bool = False
+    retention_approved: bool = False
+    retained_backups: list[str] = Field(default_factory=list)
+    accounted_backups: list[str] = Field(default_factory=list)
+    open_no_path_exceptions: list[str] = Field(default_factory=list)
+    operator_action_at: datetime | None = None
+    pending_retirement: bool = False
+    updated_at: datetime
+
+
+MigrationRecordSpec = DocumentSpec[
+    CryptoMigrationRecord,
+    CryptoMigrationRecordDoc,
+    CryptoMigrationRecordCreate,
+    CryptoMigrationRecordUpdate,
+]
+"""The migration/retirement record collection's spec type."""
+
+
+def crypto_migration_record_spec(
+    name: str = DEFAULT_MIGRATION_COLLECTION,
+) -> MigrationRecordSpec:
+    """The kit-owned collection holding migration checkpoints and retirement records.
+
+    Follows :func:`~forze_kits.integrations.progress.record.job_record_spec`: the
+    framework owns the models and this spec, the application owns and migrates the table.
+    """
+
+    return DocumentSpec(
+        name=name,
+        read=CryptoMigrationRecord,
+        write=DocumentWriteTypes(
+            domain=CryptoMigrationRecordDoc,
+            create_cmd=CryptoMigrationRecordCreate,
+            update_cmd=CryptoMigrationRecordUpdate,
+        ),
+    )
+
+
+# ....................... #
+
+
+def _is_conflict(error: CoreException) -> bool:
+    return error.code == "revision_mismatch" or error.kind in (
+        ExceptionKind.CONCURRENCY,
+        ExceptionKind.CONFLICT,
+    )
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class MigrationRecordStore:
+    """CAS access to the migration/retirement record collection."""
+
+    query: Any
+    command: Any
+
+    # ....................... #
+
+    async def find_migration(self, migration_id: str) -> CryptoMigrationRecord | None:
+        row = await self.query.find(
+            {"$values": {"kind": "migration", "migration_id": migration_id}}
+        )
+        return row
+
+    async def find_retirement(self, key_id: str) -> CryptoMigrationRecord | None:
+        row = await self.query.find({"$values": {"kind": "retirement", "key_id": key_id}})
+        return row
+
+    # ....................... #
+
+    async def create_migration(
+        self,
+        payload: CryptoMigrationRecordCreate,
+    ) -> CryptoMigrationRecord:
+        return await self.command.create(payload)
+
+    async def create_retirement(self, key_id: str, *, pending: bool) -> CryptoMigrationRecord:
+        now = utcnow()
+        payload = CryptoMigrationRecordCreate(
+            kind="retirement",
+            key_id=key_id,
+            status="pending",
+            pending_retirement=pending,
+            updated_at=now,
+        )
+
+        try:
+            return await self.command.create(payload)
+
+        except CoreException as error:
+            if not _is_conflict(error):
+                raise
+
+            existing = await self.find_retirement(key_id)
+
+            if existing is None:
+                raise
+
+            return existing
+
+    # ....................... #
+
+    async def patch(
+        self,
+        row: CryptoMigrationRecord,
+        patch: dict[str, Any],
+        *,
+        attempts: int = _CAS_ATTEMPTS,
+    ) -> CryptoMigrationRecord:
+        """Apply *patch* to *row* by CAS, re-reading and retrying a revision conflict."""
+
+        current = row
+
+        for _ in range(attempts):
+            update = CryptoMigrationRecordUpdate(**patch)
+
+            try:
+                updated = await self.command.update(current.id, current.rev, update, merge=False)
+
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+                fresh = await self.query.get(current.id, skip_cache=True)
+
+                if fresh is None:
+                    raise
+
+                current = fresh
+                continue
+
+            return updated
+
+        raise exc.internal(
+            f"Migration record {current.id} did not converge after {attempts} CAS attempts",
+            code="crypto_migration.record_cas_stalled",
+        )
+
+    # ....................... #
+
+    async def mutate_migration(
+        self,
+        migration_id: str,
+        mutate: Any,
+    ) -> CryptoMigrationRecord:
+        """Read, apply *mutate*, and CAS-write the resulting patch; retries on conflict."""
+
+        for _ in range(_CAS_ATTEMPTS):
+            row = await self.find_migration(migration_id)
+
+            if row is None:
+                raise exc.not_found(
+                    f"Migration {migration_id!r} not found",
+                    code="crypto_migration.not_found",
+                )
+
+            patch = mutate(row)
+
+            if patch is None:
+                return row
+
+            try:
+                return await self.patch(row, patch, attempts=1)
+
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+        raise exc.internal(
+            f"Migration record {migration_id!r} did not converge",
+            code="crypto_migration.record_cas_stalled",
+        )
+
+    # ....................... #
+
+    @staticmethod
+    def retirement_record(row: CryptoMigrationRecord) -> RetirementRecord:
+        return RetirementRecord(
+            key_id=row.key_id or "",
+            live_verified=row.live_verified,
+            restore_verified=row.restore_verified,
+            retention_approved=row.retention_approved,
+            retained_backups=tuple(row.retained_backups),
+            accounted_backups=tuple(row.accounted_backups),
+            open_no_path_exceptions=tuple(row.open_no_path_exceptions),
+            operator_action_at=row.operator_action_at,
+        )
+
+    async def record_pending_retirement(self, key_id: str) -> None:
+        row = await self.find_retirement(key_id)
+
+        if row is None:
+            await self.create_retirement(key_id, pending=True)
+            return
+
+        if not row.pending_retirement:
+            await self.patch(row, {"pending_retirement": True, "updated_at": utcnow()})
+
+    async def proof_for(self, key_id: str) -> bool:
+        row = await self.find_retirement(key_id)
+
+        if row is None:
+            await self.record_pending_retirement(key_id)
+            return False
+
+        if retirement_gate_passes(self.retirement_record(row)):
+            return True
+
+        await self.record_pending_retirement(key_id)
+        return False
+
+
+def build_retirement_proof(store: MigrationRecordStore) -> RetirementProof:
+    """Build the core callable a tenant provisioner consults over this record store."""
+
+    async def retirement_proof(key_ref: KeyRef) -> bool:
+        return await store.proof_for(key_ref.key_id)
+
+    return retirement_proof  # type: ignore[return-value]

@@ -242,3 +242,23 @@ A row's `findings` are recorded classifications, not vulnerabilities:
 | `no-provider-context` | A KMS adapter that sends the provider no encryption context. |
 | `unused-seam` | A cryptographic API with no caller in forze's source. |
 | `test-double` | Provides no protection, by design; for tests only. |
+
+
+## Migration class
+
+The migration kit (`crypto_migration.plan`) classifies each surface as one of exactly three
+classes:
+
+| Surface | Migration class | Notes |
+| --- | --- | --- |
+| Document specs with encrypted fields | rewrite | `reencrypt_documents`; `to_update` supplied per spec (row 14) |
+| Storage specs with encryption | rewrite | `reencrypt_objects` per prefix |
+| Sealed series | rewrite | `SeriesAdminPort.reencrypt`; quarantined rows count as unreadable |
+| Sealed SQLite documents | rewrite | `reencrypt_documents`; sealed rows report `unchanged` until RFC 0092 P2 |
+| Sealed SQLite token key and counters | no path | keep the old key; failing finding with an owner |
+| Outbox, broker messages, idempotency results, caches, snapshots, durable payloads | expiry | horizon from configured retention; unbounded retention becomes `no path` |
+| Temporal histories | expiry or no path | no path unless the deployment declares retention |
+| Portability archives and backups | no path | operator-held legacy copies needing the old key until retired |
+
+A `no path` surface is a failing finding with a named owner, never a silent gap. A rewrap
+changes no key and is not a migration or compromise remedy.

@@ -1,0 +1,32 @@
+# telltale: the log of phase 2 of spec 0105: each departure, choice and close-out, in order.
+# Written only by the telltale command (telltale log plan|add|note, from the Claude Code plugin
+# github.com/morzecrew/telltale); never edit this file by hand.
+spec: 105
+phase: 2
+entries:
+- n: 1
+  at: "2026-12-24T05:08:12Z"
+  plan: |-
+    Files: src/forze/application/contracts/crypto/retirement.py + __init__.py (core RetirementProof callable type, row 23/4); src/forze/application/integrations/crypto/evidence.py (verify-evidence helper into 0099 ledger, row 12); src/forze/application/integrations/crypto/maintenance.py only if a throttled-item retry seam is needed (rows 13/24/25/32); src/forze_kms/{aws,gcp,yc}/adapters/tenant_provisioner.py and src/forze_vault/adapters/tenant_provisioner.py (row-23 gate, LOCKED D2); src/forze_kits/aggregates/crypto_migration/ (new: records/models + crypto_migration_record_spec, surfaces/plan, durable driver, verify evidence, DTOs, handlers, operations, build_crypto_migration_registry factory, retirement_proof builder; rows 1,2,4,5,7,8,12,13,16,23,24,25,30,32); docs pages/docs/running-in-prod/crypto-migration.md (new), operations-cli.md, identity-tenancy-enc/encryption.md, reference/encryption-matrix.md (row 7-§7); tests/unit/test_forze_kits/aggregates/crypto_migration/**, tests/unit/test_forze_kms/test_tenant_provisioners.py, tests/unit/test_forze_vault/test_vault_tenant_provisioner.py, tests/unit/test_forze/application/integrations/crypto/**, tests/perf/test_crypto_migration_perf.py ((rows 12/16/18/23)); telltale p2/p0 notes. Non-trivial choices and rows: plan classification rewrite/expiry/no-path with no-item-read counts (rows 5/8); durable driver uses durable run substrate lease/fencing/resume + kit-owned record CAS checkpoints, on_batch, read_back, isolate always (rows 16/24/25/32); verify conjunctions and 0099 evidence without key ids (row 12/30); compromise start attestation/cache-empty/refuses same key and states captures stay exposed, no rewrap (LOCKED row 1); retirement gate conjunction and core callable (LOCKED rows 4/23); KMS patient retry around items with RateLimitStrategy on the KMS port, never fallback (row 13); ops behind required authorization, no CLI, core never imports kits (row 7). Decisions left free by spec/§10/task: surface descriptor input shape (explicit surfaces passed to build_crypto_migration_registry because row 14 to_update is app-supplied; not a registry scan); migration and retirement records share crypto_migration_record_spec collection keyed by record id (rows 16/23); kit retirement_proof callable records pending retirement when refusing (rows 23/4); verify evidence built from VerifyReport suite histogram only, recorded in CryptoEvidenceDepKey when wired (row 12); operation names plan/start/status/verify under the caller namespace with durable_admin-style authorization guards (row 7); max_concurrency default is left unpinned until the §6 perf run against a rate-limited mock KMS measures it and the value + evidence are logged (row 18); unreadable items list is uncapped as P1 row 28 states, not capped (row 28). Plan readiness: no LOCKED contradiction found at plan time; all choices are §10-free or task-decided and will be logged when made.
+- n: 2
+  decision: 18
+  grade: OPEN
+  class: discovery
+  at: "2026-12-24T05:23:17Z"
+  attempt: 1
+  claim: |-
+    The §6 perf run against a rate-limited mock KMS (8 document surfaces, 100 docs each, 1000 permits/s, per-write latency 3ms) shows throughput rising 237 -> 389 -> 459 -> 494 docs/s at max_concurrency 1, 2, 4, 8; 4 reaches 93% of the 8-way plateau at half the throttling, so 4 is the settled default across surfaces; within a surface the keyset walk stays sequential.
+  evidence: |-
+    `TMPDIR=/dev/shm COVERAGE_FILE=/dev/shm/.coverage PYTHONPATH=$PWD/src:$PWD/tests /home/misery7100/GitLibrary/Morze/forze/.venv/bin/python -m pytest tests/perf/test_crypto_migration_perf.py -q -s` max_concurrency=1 elapsed=3.374s throughput=237.1 docs/s kms_calls=1727 throttles=127; max_concurrency=2 elapsed=2.056s throughput=389.1 docs/s kms_calls=1789 throttles=189; max_concurrency=4 elapsed=1.742s throughput=459.3 docs/s kms_calls=2145 throttles=545; max_concurrency=8 elapsed=1.620s throughput=493.9 docs/s kms_calls=2960 throttles=1360
+  action: decided
+  proposal: |-
+    ASSUMED: default max_concurrency is 4 across surfaces; within a surface work stays sequential along the keyset
+  options:
+  - |-
+    max_concurrency 8: 494 docs/s, 93% of plateau but 1360 throttles and 2960 KMS calls
+  - "max_concurrency 1: 237 docs/s, half the throughput of 4"
+  lean: max_concurrency 4
+- n: 3
+  at: "2026-12-24T05:26:22Z"
+  note: |-
+    Implementation notes for free §10 choices: surfaces are explicit descriptors passed to build_crypto_migration_registry (row 14 to_update app-supplied); migration and retirement records share crypto_migration_record_spec keyed by kind; kit retirement_proof records pending_retirement on refusal; verify evidence is built from suite histogram only and recorded through CryptoEvidenceDepKey when wired; plan/status are QUERY-classified and all four ops require declared authorization; max_concurrency default pinned to 4 after p2#2 perf run.

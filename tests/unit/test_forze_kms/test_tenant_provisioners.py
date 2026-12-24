@@ -14,10 +14,14 @@ pytest.importorskip("aioboto3")
 pytest.importorskip("google.cloud.kms")
 pytest.importorskip("yandexcloud")
 
+from datetime import UTC, datetime
+
 from forze.application.contracts.crypto import (
     KeyRef,
+    RetirementRecord,
     StaticKeyDirectory,
     TenantTemplateKeyDirectory,
+    retirement_gate_passes,
 )
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import CoreException, ExceptionKind
@@ -29,6 +33,35 @@ from forze_kms.yc import YcKmsClientPort, YcKmsKeyDirectory, YcKmsTenantProvisio
 
 _TENANT = TenantIdentity(tenant_id=uuid4())
 _GCP_RING = "projects/p/locations/global/keyRings/app"
+
+
+async def _proof_ok(key_ref: KeyRef) -> bool:
+    return True
+
+
+async def _proof_no(key_ref: KeyRef) -> bool:
+    return False
+
+
+def _record(**overrides: object) -> RetirementRecord:
+    base: dict[str, object] = {
+        "key_id": "k",
+        "live_verified": True,
+        "restore_verified": True,
+        "retention_approved": True,
+        "retained_backups": ("b1",),
+        "accounted_backups": ("b1",),
+        "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+    }
+    base.update(overrides)
+    return RetirementRecord(**base)  # type: ignore[arg-type]
+
+
+def _proof_for(record: RetirementRecord):
+    async def proof(key_ref: KeyRef) -> bool:
+        return retirement_gate_passes(record)
+
+    return proof
 
 
 # ----------------------- #
@@ -83,21 +116,21 @@ async def test_aws_deprovision_is_off_by_default() -> None:
 
 
 async def test_aws_deprovision_drops_alias_then_schedules_deletion() -> None:
-    client, provisioner = _aws(allow_deletion=True, pending_window_days=7)
+    client, provisioner = _aws(
+        allow_deletion=True, pending_window_days=7, retirement_proof=_proof_ok
+    )
     client.find_key_id_by_alias = AsyncMock(return_value="cmk-123")
 
     await provisioner.deprovision(_TENANT)
 
     client.delete_alias.assert_awaited_once()
-    client.schedule_key_deletion.assert_awaited_once_with(
-        "cmk-123", pending_window_days=7
-    )
+    client.schedule_key_deletion.assert_awaited_once_with("cmk-123", pending_window_days=7)
 
 
 async def test_aws_deprovision_of_an_already_gone_tenant_is_a_no_op() -> None:
     """Teardown is retried after a partial offboarding, so it must tolerate absence."""
 
-    client, provisioner = _aws(allow_deletion=True)
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=_proof_ok)
     client.find_key_id_by_alias = AsyncMock(return_value=None)
 
     await provisioner.deprovision(_TENANT)
@@ -107,7 +140,7 @@ async def test_aws_deprovision_of_an_already_gone_tenant_is_a_no_op() -> None:
 
 
 async def test_yc_deprovision_of_an_already_gone_tenant_is_a_no_op() -> None:
-    client, _, provisioner = _yc(allow_deletion=True)
+    client, _, provisioner = _yc(allow_deletion=True, retirement_proof=_proof_ok)
     client.find_key_id_by_name = AsyncMock(return_value=None)
 
     await provisioner.deprovision(_TENANT)
@@ -164,9 +197,7 @@ async def test_gcp_provision_splits_the_resource_name_and_creates_the_key() -> N
 
     await provisioner.provision(_TENANT)
 
-    client.ensure_crypto_key.assert_awaited_once_with(
-        _GCP_RING, f"tenant-{_TENANT.tenant_id}"
-    )
+    client.ensure_crypto_key.assert_awaited_once_with(_GCP_RING, f"tenant-{_TENANT.tenant_id}")
 
 
 async def test_gcp_deprovision_is_off_by_default() -> None:
@@ -180,7 +211,7 @@ async def test_gcp_deprovision_is_off_by_default() -> None:
 async def test_gcp_deprovision_destroys_the_versions() -> None:
     """GCP cannot delete a CryptoKey — destroying its versions is the strongest teardown."""
 
-    client, provisioner = _gcp(allow_deletion=True)
+    client, provisioner = _gcp(allow_deletion=True, retirement_proof=_proof_ok)
 
     await provisioner.deprovision(_TENANT)
 
@@ -254,7 +285,7 @@ async def test_yc_deprovision_is_off_by_default() -> None:
 
 
 async def test_yc_deprovision_deletes_the_looked_up_key() -> None:
-    client, _, provisioner = _yc(allow_deletion=True)
+    client, _, provisioner = _yc(allow_deletion=True, retirement_proof=_proof_ok)
     client.find_key_id_by_name = AsyncMock(return_value="abj-existing")
 
     await provisioner.deprovision(_TENANT)
@@ -269,9 +300,7 @@ async def test_yc_directory_resolves_a_tenant_to_the_minted_key_id() -> None:
     key_ref = await directory.resolve(_TENANT)
 
     assert key_ref.key_id == "abj-existing"
-    client.find_key_id_by_name.assert_awaited_once_with(
-        "fldr-1", f"tenant-{_TENANT.tenant_id}"
-    )
+    client.find_key_id_by_name.assert_awaited_once_with("fldr-1", f"tenant-{_TENANT.tenant_id}")
 
 
 async def test_yc_directory_rejects_an_unprovisioned_tenant() -> None:
@@ -293,6 +322,83 @@ async def test_yc_directory_rejects_an_unbound_tenant_without_a_default() -> Non
 
 
 # ----------------------- #
+
+
+@pytest.mark.parametrize("kind", ["aws", "gcp", "yc"])
+def test_allow_deletion_without_retirement_proof_refuses_at_construction(kind: str) -> None:
+    with pytest.raises(CoreException) as caught:
+        if kind == "aws":
+            _aws(allow_deletion=True)
+        elif kind == "gcp":
+            _gcp(allow_deletion=True)
+        else:
+            _yc(allow_deletion=True)
+
+    assert caught.value.code == "core.crypto.retirement_proof_required"
+
+
+async def test_deprovision_without_passing_retirement_record_leaves_the_key() -> None:
+    aws_client, aws = _aws(allow_deletion=True, retirement_proof=_proof_no)
+    aws_client.find_key_id_by_alias = AsyncMock(return_value="cmk-123")
+    await aws.deprovision(_TENANT)
+    aws_client.delete_alias.assert_not_awaited()
+    aws_client.schedule_key_deletion.assert_not_awaited()
+
+    gcp_client, gcp = _gcp(allow_deletion=True, retirement_proof=_proof_no)
+    await gcp.deprovision(_TENANT)
+    gcp_client.destroy_crypto_key_versions.assert_not_awaited()
+
+    yc_client, _, yc = _yc(allow_deletion=True, retirement_proof=_proof_no)
+    yc_client.find_key_id_by_name = AsyncMock(return_value="abj-existing")
+    await yc.deprovision(_TENANT)
+    yc_client.delete_key.assert_not_awaited()
+
+
+async def test_retirement_gate_conjunction_controls_destruction() -> None:
+    for missing in (
+        {"live_verified": False},
+        {"restore_verified": False},
+        {"retention_approved": False},
+        {"accounted_backups": ()},
+        {"open_no_path_exceptions": ("archive",)},
+        {"operator_action_at": None},
+    ):
+        record = _record(**missing)
+        client, provisioner = _aws(allow_deletion=True, retirement_proof=_proof_for(record))
+        client.find_key_id_by_alias = AsyncMock(return_value="cmk-123")
+        await provisioner.deprovision(_TENANT)
+        client.schedule_key_deletion.assert_not_awaited()
+
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=_proof_for(_record()))
+    client.find_key_id_by_alias = AsyncMock(return_value="cmk-123")
+    await provisioner.deprovision(_TENANT)
+    client.schedule_key_deletion.assert_awaited_once()
+
+
+async def test_composite_teardown_continues_when_the_key_is_kept_pending() -> None:
+    from forze.application.contracts.tenancy import CompositeTenantProvisioner
+
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=_proof_no)
+    client.find_key_id_by_alias = AsyncMock(return_value="cmk-123")
+    other_called: list[TenantIdentity] = []
+
+    async def other(tenant: TenantIdentity) -> None:
+        other_called.append(tenant)
+
+    from forze.application.contracts.tenancy import FunctionTenantProvisioner
+
+    composite = CompositeTenantProvisioner(
+        provisioners=(
+            FunctionTenantProvisioner(
+                on_provision=lambda t: other(t), on_deprovision=lambda t: other(t)
+            ),
+            provisioner,
+        )
+    )
+    await composite.deprovision(_TENANT)
+
+    assert other_called == [_TENANT]
+    client.schedule_key_deletion.assert_not_awaited()
 
 
 def test_all_three_satisfy_the_provisioner_port() -> None:

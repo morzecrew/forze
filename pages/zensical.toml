@@ -94,6 +94,7 @@ nav = [
             "running-in-prod/credential-rotation.md",
             "running-in-prod/portability.md",
             "running-in-prod/operation-progress.md",
+            "running-in-prod/crypto-migration.md",
             "running-in-prod/operations-cli.md",
             "running-in-prod/upgrading-forze-tables.md",
             "running-in-prod/observability.md",

@@ -46,6 +46,18 @@ _PRESENCE_BATCH: Final = 30
 """Ids per membership filter of verify's presence check: Firestore's ``in`` takes no more,
 the smallest cap of any backend."""
 
+type ThrottleRetry = Callable[[Callable[[], Awaitable[Any]]], Awaitable[Any]]
+"""Patient retry around one call that may be throttled by the KMS port's rate limit."""
+
+
+async def _call(retry: ThrottleRetry | None, thunk: Callable[[], Awaitable[Any]]) -> Any:
+    """Await *thunk* through *retry* when one is given."""
+
+    if retry is None:
+        return await thunk()
+
+    return await retry(thunk)
+
 
 # ....................... #
 
@@ -408,6 +420,7 @@ async def _walk_documents(
     chunk_size: int,
     isolate: bool,
     census: EnvelopeCensus | None,
+    retry: ThrottleRetry | None,
     visit: Callable[[Sequence[Any]], Awaitable[None]],
     checkpoint: Callable[[], Awaitable[None]],
 ) -> None:
@@ -429,10 +442,32 @@ async def _walk_documents(
                     batch = await _counted(census, anext(stream, None))
 
                 except CoreException as error:
-                    if not (isolate and _is_data_error(error)):
+                    if error.kind is ExceptionKind.THROTTLED and retry is not None:
+                        await stream.aclose()
+
+                        async def fetch() -> tuple[Any, Any]:
+                            fresh = query.find_stream(
+                                _past(filters, walk.cursor),
+                                sorts=_BY_ID,
+                                chunk_size=chunk_size,
+                            )
+
+                            try:
+                                rows = await _counted(census, anext(fresh, None))
+
+                            except BaseException:
+                                await fresh.aclose()
+                                raise
+
+                            return rows, fresh
+
+                        batch, stream = await retry(fetch)
+
+                    elif not (isolate and _is_data_error(error)):
                         raise
 
-                    break
+                    else:
+                        break
 
                 if not batch:
                     return
@@ -455,8 +490,12 @@ async def _walk_documents(
             return
 
         for pk in ids:
+
+            async def _reread_one(pk: Any = pk) -> Any:
+                return await _counted(census, _reread(query, filters, pk))
+
             try:
-                doc = await _counted(census, _reread(query, filters, pk))
+                doc = await _call(retry, _reread_one)
 
             except CoreException as error:
                 if not _is_data_error(error):
@@ -490,6 +529,7 @@ async def _rewrite_document(
     max_conflict_retries: int,
     isolate: bool,
     read_back: bool,
+    retry: ThrottleRetry | None,
 ) -> str:
     """Rewrite one document and say what happened: rewritten, unchanged, skipped, contended,
     unreadable or superseded."""
@@ -503,10 +543,17 @@ async def _rewrite_document(
             if read_back:
                 # The read-back compares against the revision read, so the write may not
                 # merge onto a newer one: a stale revision conflicts and is re-read instead.
-                written = await command.update(doc.id, doc.rev, dto, merge=False)
+                async def _write(doc: Any = doc, dto: Any = dto) -> Any:
+                    return await command.update(doc.id, doc.rev, dto, merge=False)
+
+                written = await _call(retry, _write)
 
             else:
-                written = await command.update(doc.id, doc.rev, dto)
+
+                async def _write(doc: Any = doc, dto: Any = dto) -> Any:
+                    return await command.update(doc.id, doc.rev, dto)
+
+                written = await _call(retry, _write)
 
             break
 
@@ -525,8 +572,11 @@ async def _rewrite_document(
 
         attempts += 1
 
+        async def _fresh(doc: Any = doc) -> Any:
+            return await _reread(query, filters, doc.id)
+
         try:
-            fresh = await _reread(query, filters, doc.id)
+            fresh = await _call(retry, _fresh)
 
         except CoreException as error:
             if not (isolate and _is_data_error(error)):
@@ -547,8 +597,11 @@ async def _rewrite_document(
     if not read_back:
         return "rewritten"
 
+    async def _stored(doc: Any = doc) -> Any:
+        return await query.get(doc.id, skip_cache=True)
+
     try:
-        stored = await query.get(doc.id, skip_cache=True)
+        stored = await _call(retry, _stored)
 
     except CoreException as error:
         if _is_missing(error):
@@ -769,6 +822,7 @@ async def reencrypt_documents(
     max_conflict_retries: int = 0,
     read_back: bool = False,
     on_batch: Callable[[ReencryptReport], Awaitable[None]] | None = None,
+    retry_throttled: ThrottleRetry | None = None,
 ) -> ReencryptReport:
     """Re-write matching documents so their encrypted fields are re-encrypted.
 
@@ -844,6 +898,7 @@ async def reencrypt_documents(
                     max_conflict_retries=max_conflict_retries,
                     isolate=isolate,
                     read_back=read_back,
+                    retry=retry_throttled,
                 )
             ] += 1
 
@@ -858,6 +913,7 @@ async def reencrypt_documents(
         chunk_size=chunk_size,
         isolate=isolate,
         census=None,
+        retry=retry_throttled,
         visit=visit,
         checkpoint=checkpoint,
     )
@@ -879,6 +935,7 @@ async def reencrypt_objects(
     max_conflict_retries: int = 1,
     read_back: bool = False,
     on_batch: Callable[[ReencryptReport], Awaitable[None]] | None = None,
+    retry_throttled: ThrottleRetry | None = None,
 ) -> ReencryptReport:
     """Re-write every stored object so its payload is re-encrypted, in place.
 
@@ -955,8 +1012,9 @@ async def reencrypt_objects(
 
     for batch in batched(keys, page_size, strict=False):
         for key in batch:
-            outcomes[
-                await _rewrite_object(
+
+            async def _rewrite_one(key: str = key) -> str:
+                return await _rewrite_object(
                     query,
                     command,
                     key,
@@ -966,7 +1024,8 @@ async def reencrypt_objects(
                     isolate=isolate,
                     read_back=read_back,
                 )
-            ] += 1
+
+            outcomes[await _call(retry_throttled, _rewrite_one)] += 1
 
         last = batch[-1]
 
@@ -986,6 +1045,7 @@ async def verify_documents(
     key: KeyRef,
     filters: QueryFilterExpression | None = None,  # type: ignore[valid-type]
     chunk_size: int = 500,
+    retry_throttled: ThrottleRetry | None = None,
 ) -> VerifyReport:
     """Read every matching document under the envelope census and judge what it found.
 
@@ -1052,6 +1112,7 @@ async def verify_documents(
         chunk_size=chunk_size,
         isolate=True,
         census=census,
+        retry=retry_throttled,
         visit=visit,
         checkpoint=checkpoint,
     )
@@ -1110,6 +1171,7 @@ async def verify_objects(
     key: KeyRef,
     prefix: str | None = None,
     page_size: int = 100,
+    retry_throttled: ThrottleRetry | None = None,
 ) -> VerifyReport:
     """Download every object under *prefix* under the envelope census and judge what it found.
 
@@ -1133,16 +1195,20 @@ async def verify_objects(
     read = gone = unobserved = 0
 
     for name in await _list_keys(query, prefix, page_size):
+
+        async def _streamed(name: str = name) -> EnvelopeCensus:
+            return await _streamed_census(query, name)
+
         try:
             try:
-                seen = await _streamed_census(query, name)
+                seen = await _call(retry_throttled, _streamed)
 
             except CoreException as error:
                 if not _is_replaced(error):
                     raise
 
                 # Replaced while it was read: read the version that replaced it, once.
-                seen = await _streamed_census(query, name)
+                seen = await _call(retry_throttled, _streamed)
 
         except CoreException as error:
             if _is_missing(error):

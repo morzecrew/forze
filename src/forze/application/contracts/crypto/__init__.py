@@ -112,6 +112,12 @@ from .ports import (
     StreamingBytesCipherPort,
     SyncKeyManagementPort,
 )
+from .retirement import (
+    RetirementProof,
+    RetirementProofCallable,
+    RetirementRecord,
+    retirement_gate_passes,
+)
 from .value_objects import CryptoKeyringStats, DataKey, DataKeyBudget, KeyIdentity, KeyRef
 from .wiring import (
     EncryptionTier,
@@ -203,6 +209,11 @@ __all__ = [
     "assess",
     "ensure_evidence",
     "CryptoEvidenceLedgerPort",
+    # key retirement
+    "RetirementProof",
+    "RetirementProofCallable",
+    "RetirementRecord",
+    "retirement_gate_passes",
     # plaintext acceptance
     "LegacyPlaintext",
     "PlaintextAcceptance",

@@ -14,13 +14,18 @@ from typing import final
 
 import attrs
 
+from forze.application.contracts.crypto import KeyRef, RetirementProof
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
+from forze.base.exceptions import exc
+from forze.base.logging import get_logger
 from forze.base.validators import require_bool_flags
 
 from ..kernel.client import YcKmsClientPort
 from .key_directory import YcKmsKeyDirectory
 
 # ----------------------- #
+
+logger = get_logger("forze_kms.yc.adapters")
 
 
 @final
@@ -49,10 +54,26 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
     allow_deletion: bool = False
     """When ``True``, ``deprovision`` deletes the tenant's key (destructive). Default off."""
 
+    retirement_proof: RetirementProof | None = None
+    """Proof that the tenant's key may be destroyed (row 23). Required with
+    ``allow_deletion=True``; without it construction refuses."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "allow_deletion")
+
+        if self.allow_deletion and self.retirement_proof is None:
+            raise exc.configuration(
+                "YC KMS tenant deprovision with allow_deletion=True requires a retirement_proof",
+                code="core.crypto.retirement_proof_required",
+            )
+
+        if self.retirement_proof is not None and not callable(self.retirement_proof):
+            raise exc.configuration(
+                "YC KMS tenant retirement_proof must be callable",
+                code="core.crypto.retirement_proof_invalid",
+            )
 
     # ....................... #
 
@@ -82,5 +103,15 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
 
         if key_id is None:
             return None  # already gone
+
+        assert self.retirement_proof is not None
+
+        if not await self.retirement_proof(KeyRef(key_id=key_id)):
+            logger.warning(
+                "Leaving YC KMS tenant key in place: no passing retirement record",
+                tenant_id=str(tenant.tenant_id),
+                key_id=key_id,
+            )
+            return None
 
         await self.client.delete_key(key_id)

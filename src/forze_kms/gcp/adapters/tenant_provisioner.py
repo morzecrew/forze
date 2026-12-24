@@ -18,9 +18,14 @@ from typing import final
 
 import attrs
 
-from forze.application.contracts.crypto import KeyDirectoryPort
+from forze.application.contracts.crypto import (
+    KeyDirectoryPort,
+    KeyRef,
+    RetirementProof,
+)
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
+from forze.base.logging import get_logger
 from forze.base.validators import require_bool_flags
 
 from ..kernel.client import GcpKmsClientPort
@@ -28,6 +33,8 @@ from ..kernel.client import GcpKmsClientPort
 # ----------------------- #
 
 _CRYPTO_KEYS = "/cryptoKeys/"
+
+logger = get_logger("forze_kms.gcp.adapters")
 
 
 @final
@@ -52,10 +59,26 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
     """When ``True``, ``deprovision`` schedules every version of the tenant's key for
     destruction (destructive). Default off."""
 
+    retirement_proof: RetirementProof | None = None
+    """Proof that the tenant's key may be destroyed (row 23). Required with
+    ``allow_deletion=True``; without it construction refuses."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "allow_deletion")
+
+        if self.allow_deletion and self.retirement_proof is None:
+            raise exc.configuration(
+                "GCP KMS tenant deprovision with allow_deletion=True requires a retirement_proof",
+                code="core.crypto.retirement_proof_required",
+            )
+
+        if self.retirement_proof is not None and not callable(self.retirement_proof):
+            raise exc.configuration(
+                "GCP KMS tenant retirement_proof must be callable",
+                code="core.crypto.retirement_proof_invalid",
+            )
 
     # ....................... #
 
@@ -89,5 +112,15 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
             return None
 
         key_name = await self._key_name_for(tenant)
+
+        assert self.retirement_proof is not None
+
+        if not await self.retirement_proof(KeyRef(key_id=key_name)):
+            logger.warning(
+                "Leaving GCP KMS tenant key in place: no passing retirement record",
+                tenant_id=str(tenant.tenant_id),
+                key_id=key_name,
+            )
+            return None
 
         await self.client.destroy_crypto_key_versions(key_name)

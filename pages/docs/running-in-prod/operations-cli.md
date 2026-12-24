@@ -211,3 +211,30 @@ cli.add_typer(build_ops_cli(ops))
 
 The output contract, every option, and the error codes the CLI adds are in the
 [Operations CLI reference](../reference/ops-cli.md).
+
+
+## Crypto migration operations
+
+`build_crypto_migration_registry` adds four operations under your namespace, behind the
+guards you bind (required authorization, as the durable run admin registry):
+
+| Operation | Kind | Input | Result |
+| --- | --- | --- | --- |
+| `crypto_migration.plan` | query | `reason`, optional `surfaces` | surface classes, counts, expiry horizons, no-path findings with owners, preconditions |
+| `crypto_migration.start` | command | `migration_id`, `reason`, optional `surfaces`, compromise `redeploy_attested_at` | durable run record state |
+| `crypto_migration.status` | query | `migration_id` | record status, checkpoints, counters, unreadable item ids and codes |
+| `crypto_migration.verify` | command | optional `surfaces`, `reason`, `no_path_exceptions` | per-surface verdict, failures and item ids; `synthetic` on a mock KMS |
+
+For example:
+
+```console
+$ forze ops call crypto_migration.plan --input '{"reason": "rotation"}'
+$ forze ops call crypto_migration.start --input '{"migration_id": "2027-01", "reason": "rotation"}'
+$ forze ops call crypto_migration.status --input '{"migration_id": "2027-01"}'
+$ forze ops call crypto_migration.verify --input '{}'
+```
+
+`workspace` is not a CLI command of its own: the kit cannot be imported by `forze_cli`; expose
+the registry in your `OpsApp` so the same governed invocation path serves the CLI, HTTP and
+MCP. See the [crypto migration runbook](crypto-migration.md) for the cutover, compromise mode
+and retirement procedure.
