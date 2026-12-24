@@ -308,7 +308,11 @@ class CryptoMigrationDriver:
                     )
 
             else:
-                assert isinstance(surface, NoPathSurface)
+                if not isinstance(surface, NoPathSurface):
+                    raise exc.internal(
+                        f"Unknown migration surface type {type(surface).__name__}",
+                        code="crypto_migration.surface_invalid",
+                    )
                 finding = self._no_path_finding(surface, surface.old_suite_used)
                 planned.append(
                     CryptoMigrationSurfacePlanDTO(
@@ -582,7 +586,11 @@ class CryptoMigrationDriver:
                 )
 
             else:
-                assert isinstance(surface, NoPathSurface)
+                if not isinstance(surface, NoPathSurface):
+                    raise exc.internal(
+                        f"Unknown migration surface type {type(surface).__name__}",
+                        code="crypto_migration.surface_invalid",
+                    )
                 if not surface.old_suite_used:
                     passed = True
                 else:
@@ -1028,7 +1036,11 @@ class CryptoMigrationDriver:
             return
 
         if is_series := isinstance(surface, SeriesSurface):
-            assert series_report is not None
+            if series_report is None:
+                raise exc.internal(
+                    f"Series surface {name!r} returned no report",
+                    code="crypto_migration.series_report_missing",
+                )
             checkpoint = state.checkpoint
             rewritten = base.rewritten + series_report.rewritten
             skipped = base.skipped_missing + series_report.skipped_missing
@@ -1043,7 +1055,11 @@ class CryptoMigrationDriver:
                 ),
             ]
         else:
-            assert report is not None
+            if report is None:
+                raise exc.internal(
+                    f"Surface {name!r} returned no report",
+                    code="crypto_migration.surface_report_missing",
+                )
             checkpoint = report.last
             rewritten = base.rewritten + report.rewritten
             skipped = base.skipped_missing + report.skipped_missing

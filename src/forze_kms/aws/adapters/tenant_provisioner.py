@@ -136,9 +136,15 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
         if key_id is None:
             return None  # already gone
 
-        assert self.retirement_proof is not None
+        proof = self.retirement_proof
 
-        if not await self.retirement_proof(KeyRef(key_id=alias)):
+        if proof is None:
+            raise exc.configuration(
+                "AWS KMS tenant deprovision requires a retirement_proof",
+                code="core.crypto.retirement_proof_required",
+            )
+
+        if not await proof(KeyRef(key_id=alias)):
             logger.warning(
                 "Leaving AWS KMS tenant key in place: no passing retirement record",
                 tenant_id=str(tenant.tenant_id),

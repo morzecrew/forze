@@ -115,9 +115,15 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
 
         key_ref = await self.directory.resolve(tenant)
 
-        assert self.retirement_proof is not None
+        proof = self.retirement_proof
 
-        if not await self.retirement_proof(KeyRef(key_id=key_ref.key_id)):
+        if proof is None:
+            raise exc.configuration(
+                "Vault tenant deprovision requires a retirement_proof",
+                code="core.crypto.retirement_proof_required",
+            )
+
+        if not await proof(KeyRef(key_id=key_ref.key_id)):
             logger.warning(
                 "Leaving Vault tenant key in place: no passing retirement record",
                 tenant_id=str(tenant.tenant_id),

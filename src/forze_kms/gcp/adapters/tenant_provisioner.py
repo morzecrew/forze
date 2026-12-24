@@ -113,9 +113,15 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
 
         key_name = await self._key_name_for(tenant)
 
-        assert self.retirement_proof is not None
+        proof = self.retirement_proof
 
-        if not await self.retirement_proof(KeyRef(key_id=key_name)):
+        if proof is None:
+            raise exc.configuration(
+                "GCP KMS tenant deprovision requires a retirement_proof",
+                code="core.crypto.retirement_proof_required",
+            )
+
+        if not await proof(KeyRef(key_id=key_name)):
             logger.warning(
                 "Leaving GCP KMS tenant key in place: no passing retirement record",
                 tenant_id=str(tenant.tenant_id),
