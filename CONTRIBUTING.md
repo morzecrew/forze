@@ -97,7 +97,7 @@ A test that stands in for a managed cloud service is admissible in exactly three
 
 | Form | Why it's honest | Used here |
 |---|---|---|
-| **Independent-reimplementation emulator** | The emulator implements the wire protocol itself, so behavior differences are findings | floci (SQS, KMS, S3 — see `tests/support/floci.py`), fake-gcs-server, the Firestore/BigQuery emulators, fake-cloud-kms |
+| **Independent-reimplementation emulator** | The emulator implements the wire protocol itself, so behavior differences are findings | floci (SQS, KMS, S3 — see `tests/support/floci.py`), fake-gcs-server, fake-cloud-kms |
 | **Engine matrix** | One suite over two independent implementations of one protocol flushes out accidental engine-specific behavior | Kafka suite over Apache Kafka + Redpanda; S3 suite over MinIO + floci-S3 |
 | **Env-gated real cloud** | When no emulator exists, run the real service, skipped without credentials | Yandex KMS (`yc_kms` marker), VK ID live (`FORZE_LIVE_IDP_TESTS`) |
 
