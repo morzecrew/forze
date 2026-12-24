@@ -3,7 +3,11 @@
 from .census import CensusEntry, EnvelopeCensus, current_census, observe_envelopes
 from .codec import DEFAULT_FIELD_LABEL, EncryptingModelCodec, encrypting_document_codecs
 from .deterministic import DeterministicFieldCipher
-from .evidence import InMemoryCryptoEvidenceLedger
+from .evidence import (
+    InMemoryCryptoEvidenceLedger,
+    record_verify_evidence,
+    verify_evidence,
+)
 from .keyring import Keyring
 from .maintenance import (
     READBACK_MISMATCH_CODE,
@@ -39,6 +43,8 @@ __all__ = [
     "encrypting_document_codecs",
     "DeterministicFieldCipher",
     "InMemoryCryptoEvidenceLedger",
+    "record_verify_evidence",
+    "verify_evidence",
     "ReencryptReport",
     "UnreadableItem",
     "VerifyReport",

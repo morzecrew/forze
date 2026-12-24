@@ -32,6 +32,10 @@ def kms(kms_client: AwsKmsClient) -> AwsKmsKeyManagement:
     return AwsKmsKeyManagement(client=kms_client)
 
 
+async def _retirement_proof(key_ref: KeyRef) -> bool:
+    return True
+
+
 # ----------------------- #
 
 
@@ -216,6 +220,7 @@ async def test_deprovision_is_opt_in_and_retires_the_alias(
         directory=directory,
         allow_deletion=True,
         pending_window_days=7,
+        retirement_proof=_retirement_proof,
     )
     await destructive.deprovision(tenant)
 

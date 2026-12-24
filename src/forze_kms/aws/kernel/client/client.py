@@ -378,6 +378,26 @@ class AwsKmsClient(AwsKmsClientPort):
 
     # ....................... #
 
+    @exc_interceptor.coroutine("awskms.describe_key_state")
+    async def describe_key_state(self, key_id: str) -> str | None:
+        """Return the CMK's ``KeyState``, or ``None`` when the key is absent."""
+
+        async with self.client() as c:
+            try:
+                resp = await c.describe_key(KeyId=key_id)
+
+            except c.exceptions.ClientError as e:  # type: ignore[attr-defined]
+                code = (e.response or {}).get("Error", {}).get("Code")
+
+                if code in {"NotFoundException", "NotFound"}:
+                    return None
+
+                raise
+
+        return resp.get("KeyMetadata", {}).get("KeyState")
+
+    # ....................... #
+
     @exc_interceptor.coroutine("awskms.delete_alias")
     async def delete_alias(self, alias: str) -> None:
         """Delete *alias*, tolerating an already-absent one (idempotent teardown)."""

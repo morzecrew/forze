@@ -357,6 +357,42 @@ run the verify again.
 Nothing else needs a sweep. Outbox rows drain as they relay, and idempotency results and
 search snapshots expire on their TTL.
 
+### The migration kit: plan, execute, verify
+
+The kit in `forze_kits.aggregates.crypto_migration` puts three governed verbs around those
+primitives. `build_crypto_migration_registry` serves `crypto_migration.plan`,
+`.start`, `.status` and `.verify` through `forze ops`, HTTP and MCP behind required
+authorization:
+
+- **Plan** reads no stored value. It classifies every surface as `rewrite`, `expiry` or
+  `no path`, counts rows or objects, reports expiry horizons from configured retention, and
+  turns every `no path` surface into a failing finding with an owner. Unbounded retention is
+  reclassified `no path`.
+- **Execute** runs the sweeps resumably through a durable run: checkpoints and counters are
+  updated by CAS in the kit-owned migration record (`crypto_migration_record_spec`), the
+  durable run supplies lease, fencing and resume, `on_batch` checkpoints each batch,
+  `read_back` is on, and unopenable or contended items are isolated. Surfaces run
+  concurrently up to the settled `max_concurrency` (4), while each surface walks its keyset
+  sequentially. KMS throttling is retried with patient backoff under the KMS port's
+  `RateLimitStrategy`; it never falls back.
+- **Verify** is `verify_documents` / `verify_objects` under the envelope census, passing only
+  as the conjunction documented below. Each run emits `CryptoEvidence` per rewrite surface
+  into RFC 0099's inventory without key ids. Verify before execute is the survey.
+
+Compromise mode refuses a target equal to the compromised key and refuses until a redeploy
+has emptied every replica's key cache; it re-encrypts payloads with fresh data keys and
+states that earlier captures stay exposed. A rewrap changes no key and is never a compromise
+remedy.
+
+A tenant provisioner with `allow_deletion=True` destroys a KEK only on a passing retirement
+record read through the core `retirement_proof` callable. The core `RetirementRecord` and
+`retirement_gate_passes` require a passing live verify, a passing independent restore verify
+with the old key absent, retention approval accounting every retained backup, no open
+`no path` exception and an explicit operator action. Without a passing record, `deprovision`
+leaves the key, records a pending retirement and lets teardown continue; `allow_deletion=True`
+without a `retirement_proof` refuses at construction. The [crypto migration
+runbook](../running-in-prod/crypto-migration.md) covers the procedure.
+
 ### Stopping and resuming a sweep
 
 A sweep walks its surface in one fixed order, documents by id and objects by key, so a

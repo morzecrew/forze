@@ -19,9 +19,15 @@ from typing import final
 
 import attrs
 
-from forze.application.contracts.crypto import KeyDirectoryPort
+from forze.application.contracts.crypto import (
+    KeyDirectoryPort,
+    KeyRef,
+    RetirementProof,
+    run_retirement_operation,
+)
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
+from forze.base.logging import get_logger
 from forze.base.validators import require_bool_flags
 
 from ..kernel.client import AwsKmsClientPort
@@ -32,6 +38,8 @@ _ALIAS_PREFIX = "alias/"
 
 _MIN_PENDING_WINDOW_DAYS = 7
 _MAX_PENDING_WINDOW_DAYS = 30
+
+logger = get_logger("forze_kms.aws.adapters")
 
 
 @final
@@ -63,10 +71,27 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
     """Waiting period before a scheduled CMK deletion takes effect (KMS allows 7-30 days).
     KMS never deletes a key immediately; the window is the last chance to cancel."""
 
+    retirement_proof: RetirementProof | None = None
+    """Proof that the tenant's key may be destroyed (row 23). Required with
+    ``allow_deletion=True``; without it construction refuses. A proof returning ``False``
+    leaves the key in place and records a pending retirement in the kit's record."""
+
     # ....................... #
 
     def __attrs_post_init__(self) -> None:
         require_bool_flags(self, "allow_deletion")
+
+        if self.allow_deletion and self.retirement_proof is None:
+            raise exc.configuration(
+                "AWS KMS tenant deprovision with allow_deletion=True requires a retirement_proof",
+                code="core.crypto.retirement_proof_required",
+            )
+
+        if self.retirement_proof is not None and not callable(self.retirement_proof):
+            raise exc.configuration(
+                "AWS KMS tenant retirement_proof must be callable",
+                code="core.crypto.retirement_proof_invalid",
+            )
 
         if not (_MIN_PENDING_WINDOW_DAYS <= self.pending_window_days <= _MAX_PENDING_WINDOW_DAYS):
             raise exc.configuration(
@@ -112,9 +137,31 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
         if key_id is None:
             return None  # already gone
 
-        # Drop the alias first so the tenant can be re-provisioned while the CMK
-        # serves out its deletion window.
-        await self.client.delete_alias(alias)
-        await self.client.schedule_key_deletion(
-            key_id, pending_window_days=self.pending_window_days
-        )
+        proof = self.retirement_proof
+
+        if proof is None:
+            raise exc.configuration(
+                "AWS KMS tenant deprovision requires a retirement_proof",
+                code="core.crypto.retirement_proof_required",
+            )
+
+        if not await proof(KeyRef(key_id=key_id)):
+            logger.warning(
+                "Leaving AWS KMS tenant key in place: no passing retirement record",
+                tenant_id=str(tenant.tenant_id),
+                key_id=key_id,
+            )
+            return None
+
+        key_ref = KeyRef(key_id=key_id)
+
+        async def _destroy() -> None:
+            state = await self.client.describe_key_state(key_id)
+
+            if state not in (None, "PendingDeletion"):
+                await self.client.schedule_key_deletion(
+                    key_id, pending_window_days=self.pending_window_days
+                )
+            await self.client.delete_alias(alias)
+
+        await run_retirement_operation(proof, key_ref, _destroy)

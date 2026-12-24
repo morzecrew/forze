@@ -11,7 +11,11 @@ import pytest
 
 pytest.importorskip("hvac")
 
-from forze.application.contracts.crypto import AesGcmAead, TenantTemplateKeyDirectory
+from forze.application.contracts.crypto import (
+    AesGcmAead,
+    KeyRef,
+    TenantTemplateKeyDirectory,
+)
 from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import Keyring
 from forze.base.exceptions import CoreException
@@ -48,6 +52,10 @@ def _directory() -> TenantTemplateKeyDirectory:
     return TenantTemplateKeyDirectory(
         template="tenant-{tenant_id}-cmk", default_key_id="app-cmk"
     )
+
+
+async def _retirement_proof(key_ref: KeyRef) -> bool:
+    return True
 
 
 # ....................... #
@@ -96,7 +104,10 @@ async def test_deprovision_deletes_key_when_allowed(vault_client) -> None:
     tenant = TenantIdentity(tenant_id=uuid4())
 
     provisioner = VaultTransitTenantProvisioner(
-        client=vault_client, directory=directory, allow_deletion=True
+        client=vault_client,
+        directory=directory,
+        allow_deletion=True,
+        retirement_proof=_retirement_proof,
     )
     await provisioner.provision(tenant)
 

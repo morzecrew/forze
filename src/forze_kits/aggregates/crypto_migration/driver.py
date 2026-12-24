@@ -1,0 +1,1304 @@
+"""Plan, execute and verify for the crypto migration kit over the P1 core primitives."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime, timedelta
+from typing import Any, Final, final
+
+import attrs
+
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    CryptoEvidenceDepKey,
+    CryptoFinding,
+    CryptoPurpose,
+    EvidenceLevel,
+    KeyRef,
+    SuiteId,
+)
+from forze.application.contracts.durable.function import (
+    DurableRunStatus,
+    current_durable_run,
+)
+from forze.application.contracts.resilience import (
+    BackoffStrategy,
+    RetryStrategy,
+)
+from forze.application.execution import ExecutionContext
+from forze.application.execution.resilience.backoff import compute_delay, retry_after
+from forze.application.integrations.crypto import (
+    reencrypt_documents,
+    reencrypt_objects,
+    verify_documents,
+    verify_evidence,
+    verify_objects,
+)
+from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze.base.primitives import current_entropy_source, utcnow
+from forze_kits.integrations._logger import logger
+from forze_kits.integrations.durable import (
+    DurableFunctionRegistry,
+    resolve_durable_run_admin,
+    resolve_durable_runner,
+)
+from forze_kits.integrations.progress import (
+    build_job_progress_projector,
+    build_progress_reporter,
+)
+
+from .dto import (
+    CryptoMigrationEnvelopeCountDTO,
+    CryptoMigrationNoPathExceptionDTO,
+    CryptoMigrationPlanDTO,
+    CryptoMigrationPlanRequestDTO,
+    CryptoMigrationPreconditionDTO,
+    CryptoMigrationStartRequestDTO,
+    CryptoMigrationStatusDTO,
+    CryptoMigrationStatusRequestDTO,
+    CryptoMigrationSurfacePlanDTO,
+    CryptoMigrationSurfaceStatusDTO,
+    CryptoMigrationUnreadableDTO,
+    CryptoMigrationVerifyDTO,
+    CryptoMigrationVerifyRequestDTO,
+    CryptoMigrationVerifySurfaceDTO,
+)
+from .records import (
+    CryptoMigrationRecord,
+    CryptoMigrationRecordCreate,
+    MigrationRecordSpec,
+    MigrationRecordStore,
+    SurfaceState,
+    UnreadableItemState,
+)
+from .surfaces import (
+    CryptoMigrationSurface,
+    DocumentSurface,
+    ExpirySurface,
+    NoPathSurface,
+    ObjectSurface,
+    SeriesSurface,
+    SurfaceClass,
+)
+
+# ----------------------- #
+
+DEFAULT_MIGRATION_FUNCTION: Final[str] = "crypto_migration.execute"
+"""Durable-function name whose handler drives a migration."""
+
+COMPROMISE_NOTICE: Final[str] = (
+    "stored ciphertext now uses fresh keys; ciphertext and keys captured before the "
+    "migration remain exposed."
+)
+"""The honest sentence every compromise result carries (row 1 / §5.8)."""
+
+DEFAULT_THROTTLE_RETRY: Final[RetryStrategy] = RetryStrategy(
+    max_attempts=8,
+    backoff=BackoffStrategy(
+        base=timedelta(milliseconds=50),
+        max=timedelta(seconds=2),
+        jitter="none",
+    ),
+    retry_on=frozenset({ExceptionKind.THROTTLED}),
+)
+
+
+# ....................... #
+
+
+def _patient_retry(strategy: RetryStrategy) -> Any:
+    """Wrap one call in patient backoff on ``THROTTLED``; never fall back."""
+
+    async def retry(thunk: Callable[[], Awaitable[Any]]) -> Any:
+        attempt = 0
+
+        while True:
+            try:
+                return await thunk()
+
+            except CoreException as error:
+                if (
+                    error.kind is not ExceptionKind.THROTTLED
+                    or attempt + 1 >= strategy.max_attempts
+                ):
+                    raise
+
+                attempt += 1
+                delay = compute_delay(
+                    strategy.backoff, attempt, 0.0, current_entropy_source().as_random()
+                )
+                hint = retry_after(error)
+
+                if hint is not None:
+                    delay = max(delay, hint)
+
+                await asyncio.sleep(delay)
+
+    return retry
+
+
+def _select(
+    surfaces: Sequence[CryptoMigrationSurface], names: Sequence[str] | None
+) -> tuple[CryptoMigrationSurface, ...]:
+    if names is None:
+        return tuple(surfaces)
+
+    wanted = set(names)
+    known = {surface.name for surface in surfaces}
+    unknown = sorted(wanted - known)
+
+    if unknown:
+        raise exc.validation(
+            f"Unknown migration surface(s): {', '.join(unknown)}",
+            code="crypto_migration.surface_unknown",
+        )
+
+    return tuple(surface for surface in surfaces if surface.name in wanted)
+
+
+def _initial_surfaces(
+    selected: Sequence[CryptoMigrationSurface],
+) -> list[SurfaceState]:
+    return [
+        SurfaceState(
+            name=surface.name,
+            surface_class=surface.surface_class.value,
+            done=surface.surface_class is not SurfaceClass.REWRITE,
+        )
+        for surface in selected
+    ]
+
+
+def _status_dto(record: CryptoMigrationRecord) -> CryptoMigrationStatusDTO:
+    notice = COMPROMISE_NOTICE if record.reason == "compromise" else None
+
+    return CryptoMigrationStatusDTO(
+        migration_id=record.migration_id or "",
+        status=record.status,
+        reason=record.reason or "rotation",
+        target_suite=record.target_suite,
+        target_key_id=record.target_key_id,
+        compromised_key_id=record.compromised_key_id,
+        surfaces=[
+            CryptoMigrationSurfaceStatusDTO(
+                name=state.name,
+                surface_class=state.surface_class,
+                done=state.done,
+                checkpoint=state.checkpoint,
+                rewritten=state.rewritten,
+                skipped_missing=state.skipped_missing,
+                contended=state.contended,
+                unchanged=state.unchanged,
+                superseded=state.superseded,
+                unreadable_items=[
+                    CryptoMigrationUnreadableDTO(id=item.id, code=item.code)
+                    for item in state.unreadable_items
+                ],
+            )
+            for state in record.surfaces
+        ],
+        report_text=record.report_text,
+        error=record.error,
+        durable_run_id=record.durable_run_id,
+        redeploy_attested_at=record.redeploy_attested_at,
+        notice=notice,
+    )
+
+
+def _summary_text(record: CryptoMigrationRecord) -> str:
+    parts = [
+        f"{state.name}: rewritten={state.rewritten} contended={state.contended} "
+        f"unreadable={len(state.unreadable_items)} unchanged={state.unchanged} "
+        f"superseded={state.superseded}"
+        for state in record.surfaces
+    ]
+    summary = "Migration completed. " + "; ".join(parts)
+    return f"{summary} {COMPROMISE_NOTICE}" if record.reason == "compromise" else summary
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class CryptoMigrationDriver:
+    """The plan / durable execute / verify engine behind the kit operations."""
+
+    surfaces: tuple[CryptoMigrationSurface, ...]
+    suites: frozenset[SuiteId]
+    key: KeyRef
+    record_spec: MigrationRecordSpec
+    function_name: str = DEFAULT_MIGRATION_FUNCTION
+    max_concurrency: int = 1
+    max_conflict_retries: int = 1
+    retry: RetryStrategy = attrs.field(factory=lambda: DEFAULT_THROTTLE_RETRY)
+    compromised_key: KeyRef | None = None
+    compromised_at: datetime | None = None
+    evidence_ttl: timedelta = timedelta(hours=1)
+
+    # ....................... #
+
+    def register(self, registry: DurableFunctionRegistry) -> None:
+        """Register the durable body that drives ``execute``."""
+
+        registry.register(self.function_name, self.handler)
+
+    def _store(self, ctx: ExecutionContext) -> MigrationRecordStore:
+        return MigrationRecordStore(
+            query=ctx.document.query(self.record_spec),
+            command=ctx.document.command(self.record_spec),
+        )
+
+    # ....................... #
+
+    async def plan(
+        self, ctx: ExecutionContext, request: CryptoMigrationPlanRequestDTO
+    ) -> CryptoMigrationPlanDTO:
+        del ctx
+        selected = _select(self.surfaces, request.surfaces)
+        now = utcnow()
+        planned: list[CryptoMigrationSurfacePlanDTO] = []
+
+        for surface in selected:
+            if isinstance(surface, DocumentSurface):
+                count = await surface.query.count(surface.filters)
+                planned.append(
+                    CryptoMigrationSurfacePlanDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        owner=surface.owner,
+                        count=count,
+                    )
+                )
+
+            elif isinstance(surface, ObjectSurface):
+                planned.append(
+                    CryptoMigrationSurfacePlanDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        owner=surface.owner,
+                        count=await self._object_count(surface),
+                    )
+                )
+
+            elif isinstance(surface, SeriesSurface):
+                planned.append(
+                    CryptoMigrationSurfacePlanDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        owner=surface.owner,
+                    )
+                )
+
+            elif isinstance(surface, ExpirySurface):
+                horizon = surface.horizon(now)
+
+                if surface.retention is None:
+                    finding = self._no_path_finding(surface, surface.old_suite_used)
+                    planned.append(
+                        CryptoMigrationSurfacePlanDTO(
+                            name=surface.name,
+                            surface_class=SurfaceClass.NO_PATH.value,
+                            owner=surface.owner,
+                            finding_status=finding.status,
+                        )
+                    )
+                else:
+                    planned.append(
+                        CryptoMigrationSurfacePlanDTO(
+                            name=surface.name,
+                            surface_class=SurfaceClass.EXPIRY.value,
+                            owner=surface.owner,
+                            horizon=horizon,
+                        )
+                    )
+
+            else:
+                if not isinstance(surface, NoPathSurface):
+                    raise exc.internal(
+                        f"Unknown migration surface type {type(surface).__name__}",
+                        code="crypto_migration.surface_invalid",
+                    )
+                finding = self._no_path_finding(surface, surface.old_suite_used)
+                planned.append(
+                    CryptoMigrationSurfacePlanDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.NO_PATH.value,
+                        owner=surface.owner,
+                        finding_status=finding.status,
+                    )
+                )
+
+        plan = CryptoMigrationPlanDTO(
+            target_suites=sorted(str(suite) for suite in self.suites),
+            target_key_id=self.key.key_id,
+            surfaces=planned,
+            preconditions=self._preconditions(request.reason),
+            notice=COMPROMISE_NOTICE if request.reason == "compromise" else None,
+        )
+
+        if not plan.target_suites:
+            raise exc.configuration(
+                "A crypto migration plan needs at least one target suite",
+                code="crypto_migration.target_suite_missing",
+            )
+
+        for item in plan.surfaces:
+            if item.finding_status == "fail" and not item.owner:
+                raise exc.internal(
+                    f"No-path surface {item.name!r} has a failing finding without an owner",
+                    code="crypto_migration.no_path_owner_missing",
+                )
+
+        for precondition in plan.preconditions:
+            if precondition.status == "fail":
+                logger.warning(
+                    "Crypto migration plan precondition failed",
+                    name=precondition.name,
+                    message=precondition.message,
+                )
+
+        return plan
+
+    # ....................... #
+
+    @staticmethod
+    def _no_path_finding(
+        surface: ExpirySurface | NoPathSurface, old_suite_used: bool
+    ) -> CryptoFinding:
+        return CryptoFinding(
+            requirement="crypto_migration.surface",
+            status="fail" if old_suite_used else "not_applicable",
+            reason="no_component",
+            component=surface.name,
+        )
+
+    async def _object_count(self, surface: ObjectSurface) -> int:
+        total = 0
+        offset = 0
+
+        while True:
+            page = await surface.query.list(surface.page_size, offset, prefix=surface.prefix)
+
+            if not page.objects:
+                break
+
+            total += len(page.objects)
+
+            if len(page.objects) < surface.page_size:
+                break
+
+            offset += len(page.objects)
+
+        return total
+
+    def _preconditions(self, reason: str) -> list[CryptoMigrationPreconditionDTO]:
+        checks = [
+            CryptoMigrationPreconditionDTO(
+                name="target_configured",
+                status="pass" if self.key.key_id and self.suites else "fail",
+                message=None if self.key.key_id and self.suites else "target key/suite missing",
+            )
+        ]
+
+        if reason == "compromise":
+            configured = self.compromised_key is not None
+            differs = configured and self.compromised_key != self.key  # type: ignore[comparison-overlap]
+            checks.extend(
+                [
+                    CryptoMigrationPreconditionDTO(
+                        name="compromised_key_configured",
+                        status="pass" if configured else "fail",
+                    ),
+                    CryptoMigrationPreconditionDTO(
+                        name="target_differs_from_compromised",
+                        status="pass" if differs else "fail",
+                        message=None if differs else "target key equals the compromised key",
+                    ),
+                ]
+            )
+
+        return checks
+
+    # ....................... #
+
+    async def verify(
+        self, ctx: ExecutionContext, request: CryptoMigrationVerifyRequestDTO
+    ) -> CryptoMigrationVerifyDTO:
+        selected = _select(self.surfaces, request.surfaces)
+        now = utcnow()
+        retry = _patient_retry(self.retry)
+        target_suite = next(iter(self.suites)) if len(self.suites) == 1 else None
+        ledger = (
+            ctx.deps.provide(CryptoEvidenceDepKey)
+            if ctx.deps.exists(CryptoEvidenceDepKey)
+            else None
+        )
+        pending_evidence: list[CryptoEvidence] = []
+        results: list[CryptoMigrationVerifySurfaceDTO] = []
+        exceptions = {entry.surface: entry for entry in request.no_path_exceptions}
+        record = (
+            await self._store(ctx).find_migration(request.migration_id)
+            if request.migration_id is not None
+            else None
+        )
+        if request.migration_id is not None and record is None:
+            raise exc.not_found(
+                f"Migration {request.migration_id!r} not found",
+                code="crypto_migration.not_found",
+            )
+        if not selected:
+            raise exc.precondition(
+                "Verify needs at least one selected surface",
+                code="crypto_migration.no_surfaces",
+            )
+        expires_at = now + self.evidence_ttl
+
+        for surface in selected:
+            if isinstance(surface, DocumentSurface):
+                report = await verify_documents(
+                    surface.query,
+                    suites=self.suites,
+                    key=self.key,
+                    filters=surface.filters,
+                    chunk_size=surface.chunk_size,
+                    retry_throttled=retry,
+                )
+                pending_evidence.append(
+                    verify_evidence(
+                        surface.name,
+                        report,
+                        target_suite=target_suite,
+                        observed_at=now,
+                        expires_at=expires_at,
+                    )
+                )
+                results.append(
+                    CryptoMigrationVerifySurfaceDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        verifier="verify_documents",
+                        passed=report.passed,
+                        failures=list(report.failures),
+                        envelopes=[
+                            CryptoMigrationEnvelopeCountDTO(
+                                suite=entry.suite,
+                                key_id=entry.key_id,
+                                key_version=entry.key_version,
+                                count=count,
+                            )
+                            for entry, count in report.envelopes.items()
+                        ],
+                        read=report.read,
+                        new=report.new,
+                        gone=report.gone,
+                        unread=list(report.unread),
+                        unreadable_items=[
+                            CryptoMigrationUnreadableDTO(id=item.id, code=item.code)
+                            for item in report.unreadable_items
+                        ],
+                        plaintext=report.plaintext,
+                        plaintext_items=[
+                            CryptoMigrationUnreadableDTO(id=item.id, code=item.code)
+                            for item in report.plaintext_items
+                        ],
+                        off_target=report.off_target,
+                        unobserved=report.unobserved,
+                        synthetic=report.synthetic,
+                    )
+                )
+
+            elif isinstance(surface, ObjectSurface):
+                report = await verify_objects(
+                    surface.query,
+                    suites=self.suites,
+                    key=self.key,
+                    prefix=surface.prefix,
+                    page_size=surface.page_size,
+                    retry_throttled=retry,
+                )
+                pending_evidence.append(
+                    verify_evidence(
+                        surface.name,
+                        report,
+                        target_suite=target_suite,
+                        observed_at=now,
+                        expires_at=expires_at,
+                    )
+                )
+                results.append(
+                    CryptoMigrationVerifySurfaceDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        verifier="verify_objects",
+                        passed=report.passed,
+                        failures=list(report.failures),
+                        envelopes=[
+                            CryptoMigrationEnvelopeCountDTO(
+                                suite=entry.suite,
+                                key_id=entry.key_id,
+                                key_version=entry.key_version,
+                                count=count,
+                            )
+                            for entry, count in report.envelopes.items()
+                        ],
+                        read=report.read,
+                        new=report.new,
+                        gone=report.gone,
+                        unread=list(report.unread),
+                        unreadable_items=[
+                            CryptoMigrationUnreadableDTO(id=item.id, code=item.code)
+                            for item in report.unreadable_items
+                        ],
+                        plaintext=report.plaintext,
+                        plaintext_items=[
+                            CryptoMigrationUnreadableDTO(id=item.id, code=item.code)
+                            for item in report.plaintext_items
+                        ],
+                        off_target=report.off_target,
+                        unobserved=report.unobserved,
+                        synthetic=report.synthetic,
+                    )
+                )
+
+            elif isinstance(surface, SeriesSurface):
+                results.append(
+                    CryptoMigrationVerifySurfaceDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        verifier="none",
+                        passed=False,
+                        failures=["series_verify_unavailable"],
+                    )
+                )
+                pending_evidence.append(
+                    self._surface_evidence(
+                        surface.name,
+                        target_suite=target_suite,
+                        verification="not_run",
+                        observed_at=now,
+                        expires_at=expires_at,
+                        limitation=True,
+                    )
+                )
+
+            elif isinstance(surface, ExpirySurface):
+                horizon = surface.horizon(now)
+
+                if surface.retention is None:
+                    waiver = None
+                    if not surface.old_suite_used:
+                        passed = True
+                    else:
+                        waiver = self._no_path_exception(surface.name, exceptions, now)
+                        passed = waiver is not None
+                    results.append(
+                        CryptoMigrationVerifySurfaceDTO(
+                            name=surface.name,
+                            surface_class=SurfaceClass.NO_PATH.value,
+                            passed=passed,
+                            failures=[] if passed else ["no_path"],
+                        )
+                    )
+                    pending_evidence.append(
+                        self._surface_evidence(
+                            surface.name,
+                            target_suite=target_suite,
+                            verification="not_run",
+                            observed_at=now,
+                            expires_at=(
+                                min(expires_at, waiver.allowed_until)
+                                if surface.old_suite_used and passed and waiver is not None
+                                else expires_at
+                            ),
+                            limitation=True,
+                        )
+                    )
+                else:
+                    passed = (not surface.old_suite_used) or (
+                        horizon is not None and horizon <= now
+                    )
+                    results.append(
+                        CryptoMigrationVerifySurfaceDTO(
+                            name=surface.name,
+                            surface_class=SurfaceClass.EXPIRY.value,
+                            passed=passed,
+                            failures=[] if passed else ["horizon_not_reached"],
+                        )
+                    )
+                    pending_evidence.append(
+                        self._surface_evidence(
+                            surface.name,
+                            target_suite=target_suite,
+                            verification=(
+                                "passed"
+                                if surface.old_suite_used and horizon is not None and horizon <= now
+                                else "not_run"
+                            ),
+                            observed_at=now,
+                            expires_at=expires_at,
+                            limitation=not (
+                                surface.old_suite_used and horizon is not None and horizon <= now
+                            ),
+                        )
+                    )
+
+            else:
+                if not isinstance(surface, NoPathSurface):
+                    raise exc.internal(
+                        f"Unknown migration surface type {type(surface).__name__}",
+                        code="crypto_migration.surface_invalid",
+                    )
+                waiver = None
+                if not surface.old_suite_used:
+                    passed = True
+                else:
+                    waiver = self._no_path_exception(surface.name, exceptions, now)
+                    passed = waiver is not None
+                results.append(
+                    CryptoMigrationVerifySurfaceDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.NO_PATH.value,
+                        passed=passed,
+                        failures=[] if passed else ["no_path"],
+                    )
+                )
+                pending_evidence.append(
+                    self._surface_evidence(
+                        surface.name,
+                        target_suite=target_suite,
+                        verification="not_run",
+                        observed_at=now,
+                        expires_at=(
+                            min(expires_at, waiver.allowed_until)
+                            if surface.old_suite_used and passed and waiver is not None
+                            else expires_at
+                        ),
+                        limitation=True,
+                    )
+                )
+        # Only a complete pass records evidence: an infrastructure failure above raised
+        # before this point and counted as nothing.
+        if ledger is not None:
+            for evidence in pending_evidence:
+                ledger.record(evidence)
+
+        compromise = request.reason == "compromise" or (
+            record is not None and record.reason == "compromise"
+        )
+
+        return CryptoMigrationVerifyDTO(
+            passed=all(result.passed for result in results),
+            synthetic=any(result.synthetic for result in results),
+            surfaces=results,
+            notice=COMPROMISE_NOTICE if compromise else None,
+        )
+
+    @staticmethod
+    def _surface_evidence(
+        name: str,
+        *,
+        target_suite: SuiteId | None,
+        verification: Any,
+        observed_at: datetime,
+        expires_at: datetime,
+        limitation: bool,
+    ) -> CryptoEvidence:
+        return CryptoEvidence(
+            component=name,
+            purpose=CryptoPurpose.AEAD_STORAGE,
+            implementation="forze.crypto_migration",
+            level=EvidenceLevel.CONFIGURED,
+            configured_suite=target_suite,
+            observed_suites={},
+            verification=verification,
+            observed_at=observed_at,
+            expires_at=expires_at,
+            limitations=frozenset({"not_verified"}) if limitation else frozenset(),
+            synthetic=False,
+        )
+
+    @staticmethod
+    def _no_path_exception(
+        surface: str,
+        exceptions: dict[str, CryptoMigrationNoPathExceptionDTO],
+        now: datetime,
+    ) -> CryptoMigrationNoPathExceptionDTO | None:
+        entry = exceptions.get(surface)
+        if entry is not None and bool(entry.owner) and entry.allowed_until > now:
+            return entry
+        return None
+
+    # ....................... #
+
+    def _current_target_suite(self) -> str | None:
+        return next(iter(sorted(str(suite) for suite in self.suites)), None)
+
+    def _check_resume_target(self, row: CryptoMigrationRecord) -> None:
+        if (row.target_suite is not None and row.target_suite != self._current_target_suite()) or (
+            row.target_key_id is not None and row.target_key_id != self.key.key_id
+        ):
+            raise exc.precondition(
+                f"Migration record target does not match the configured target: "
+                f"recorded suite={row.target_suite!r} key={row.target_key_id!r}, "
+                f"current suite={self._current_target_suite()!r} key={self.key.key_id!r}",
+                code="crypto_migration.resume_target_mismatch",
+            )
+
+    async def start(
+        self, ctx: ExecutionContext, request: CryptoMigrationStartRequestDTO
+    ) -> CryptoMigrationStatusDTO:
+        store = self._store(ctx)
+        existing = await store.find_migration(request.migration_id)
+
+        if existing is not None and existing.status == "running" and not existing.error:
+            raise exc.conflict(
+                f"Migration {request.migration_id!r} is already running",
+                code="crypto_migration.already_running",
+            )
+
+        if existing is not None and existing.status == "completed":
+            return _status_dto(existing)
+
+        if (
+            existing is not None
+            and existing.reason is not None
+            and existing.reason != request.reason
+        ):
+            raise exc.precondition(
+                f"Migration {request.migration_id!r} started as {existing.reason!r}; "
+                f"refusing to restart it as {request.reason!r}",
+                code="crypto_migration.reason_mismatch",
+            )
+
+        if request.reason == "compromise":
+            self._check_compromise(request)
+
+        if existing is not None:
+            self._check_resume_target(existing)
+
+        selected = _select(self.surfaces, request.surfaces)
+
+        runner = resolve_durable_runner(ctx)
+        run_input = {"migration_id": request.migration_id}
+        idempotency_key = f"crypto_migration:{request.migration_id}"
+        await runner.enqueue(
+            ctx,
+            self.function_name,
+            run_input,
+            idempotency_key=idempotency_key,
+        )
+
+        if existing is None:
+            try:
+                record = await store.create_migration(
+                    CryptoMigrationRecordCreate(
+                        kind="migration",
+                        migration_id=request.migration_id,
+                        status="running",
+                        reason=request.reason,
+                        target_suite=self._current_target_suite(),
+                        target_key_id=self.key.key_id,
+                        compromised_key_id=(
+                            self.compromised_key.key_id
+                            if request.reason == "compromise" and self.compromised_key is not None
+                            else None
+                        ),
+                        surfaces=_initial_surfaces(selected),
+                        redeploy_attested_at=request.redeploy_attested_at,
+                        updated_at=utcnow(),
+                    )
+                )
+            except CoreException as error:
+                if error.kind not in (ExceptionKind.CONFLICT, ExceptionKind.CONCURRENCY):
+                    raise
+                raise exc.conflict(
+                    f"Migration {request.migration_id!r} was started concurrently",
+                    code="crypto_migration.already_running",
+                ) from error
+        else:
+            record = await store.patch(
+                existing,
+                {
+                    "status": "running",
+                    "error": None,
+                    "reason": request.reason,
+                    "target_suite": (
+                        existing.target_suite
+                        if existing.target_suite is not None
+                        else self._current_target_suite()
+                    ),
+                    "target_key_id": (
+                        existing.target_key_id
+                        if existing.target_key_id is not None
+                        else self.key.key_id
+                    ),
+                    "compromised_key_id": (
+                        self.compromised_key.key_id
+                        if request.reason == "compromise" and self.compromised_key is not None
+                        else existing.compromised_key_id
+                    ),
+                    "redeploy_attested_at": request.redeploy_attested_at,
+                    "updated_at": utcnow(),
+                },
+            )
+
+        del record
+        run_error: str | None = None
+        try:
+            run = await runner.run_now(
+                ctx,
+                self.function_name,
+                run_input,
+                idempotency_key=idempotency_key,
+            )
+            if run.status is DurableRunStatus.FAILED:
+                admin = resolve_durable_run_admin(ctx)
+                await admin.requeue_failed(run_ids=[run.run_id])
+                run = await runner.run_now(
+                    ctx,
+                    self.function_name,
+                    run_input,
+                    idempotency_key=idempotency_key,
+                )
+            if run.status not in (
+                DurableRunStatus.COMPLETED,
+                DurableRunStatus.PENDING,
+                DurableRunStatus.RUNNING,
+            ):
+                run_error = run.error or f"Durable migration run {run.status.value}"
+        except CoreException as error:
+            run_error = str(error)
+
+        final = await store.find_migration(request.migration_id)
+
+        if final is None:
+            if run_error is not None:
+                raise exc.internal(
+                    f"Migration record {request.migration_id!r} vanished after durable run "
+                    f"failure: {run_error}",
+                    code="crypto_migration.record_missing",
+                )
+            raise exc.internal(
+                f"Migration record {request.migration_id!r} vanished after execution",
+                code="crypto_migration.record_missing",
+            )
+
+        if final.status == "running" and run_error is not None:
+            final = await store.mutate_migration(
+                request.migration_id,
+                lambda current: (
+                    {
+                        "status": "failed",
+                        "error": run_error,
+                        "updated_at": utcnow(),
+                    }
+                    if current.status == "running"
+                    else None
+                ),
+            )
+
+        return _status_dto(final)
+
+    def _check_compromise(self, request: CryptoMigrationStartRequestDTO) -> None:
+        if self.compromised_key is None:
+            raise exc.precondition(
+                "Compromise mode requires the compromised key reference to compare the target",
+                code="crypto_migration.compromised_key_missing",
+            )
+
+        if self.compromised_key == self.key:
+            raise exc.precondition(
+                "Compromise mode refuses a target key equal to the compromised key",
+                code="crypto_migration.compromised_key_target",
+            )
+
+        if request.redeploy_attested_at is None:
+            raise exc.precondition(
+                "Compromise mode requires a redeploy attestation after every replica's key "
+                "cache was emptied",
+                code="crypto_migration.cache_not_emptied",
+            )
+
+        if self.compromised_at is not None and request.redeploy_attested_at <= self.compromised_at:
+            raise exc.precondition(
+                "Compromise redeploy attestation must be later than the compromise declaration",
+                code="crypto_migration.cache_not_emptied",
+            )
+
+    # ....................... #
+
+    async def status(
+        self, ctx: ExecutionContext, request: CryptoMigrationStatusRequestDTO
+    ) -> CryptoMigrationStatusDTO:
+        record = await self._store(ctx).find_migration(request.migration_id)
+
+        if record is None:
+            raise exc.not_found(
+                f"Migration {request.migration_id!r} not found",
+                code="crypto_migration.not_found",
+            )
+
+        return _status_dto(record)
+
+    # ....................... #
+
+    async def handler(self, ctx: ExecutionContext, input_json: Any) -> Any:
+        payload = input_json or {}
+        migration_id = payload.get("migration_id")
+
+        if not isinstance(migration_id, str) or not migration_id:
+            raise exc.validation(
+                "Migration durable run input needs a migration_id",
+                code="crypto_migration.migration_id_missing",
+            )
+
+        await self.execute(ctx, migration_id)
+
+        return {"migration_id": migration_id}
+
+    # ....................... #
+
+    async def execute(self, ctx: ExecutionContext, migration_id: str) -> None:
+        store = self._store(ctx)
+        row = await store.find_migration(migration_id)
+
+        if row is None:
+            raise exc.not_found(
+                f"Migration {migration_id!r} not found",
+                code="crypto_migration.not_found",
+            )
+
+        if row.status == "completed":
+            return
+
+        self._check_resume_target(row)
+
+        current = current_durable_run()
+        run_id = current.run_id if current is not None else row.durable_run_id
+
+        if run_id is not None and row.durable_run_id != run_id:
+            row = await store.patch(row, {"durable_run_id": run_id, "updated_at": utcnow()})
+
+        by_name = {surface.name: surface for surface in self.surfaces}
+        missing = sorted(
+            state.name
+            for state in row.surfaces
+            if state.surface_class == SurfaceClass.REWRITE.value
+            and not state.done
+            and state.name not in by_name
+        )
+        if missing:
+            raise exc.precondition(
+                f"Migration has pending surface(s) with no current descriptor: {missing}",
+                code="crypto_migration.descriptor_missing",
+                details={"surfaces": missing},
+            )
+        to_run = [
+            (state.name, by_name[state.name])
+            for state in row.surfaces
+            if state.surface_class == SurfaceClass.REWRITE.value and not state.done
+        ]
+
+        retry = _patient_retry(self.retry)
+        semaphore = asyncio.Semaphore(max(1, self.max_concurrency))
+        reporter = await self._start_progress(ctx, row)
+        finished = 0
+        total = max(1, len(to_run))
+
+        async def run_one(name: str, surface: CryptoMigrationSurface) -> None:
+            nonlocal finished
+            async with semaphore:
+                await self._execute_surface(store, migration_id, name, surface, retry)
+            finished += 1
+            await self._safe_report(reporter, finished / total, name)
+
+        tasks = [asyncio.create_task(run_one(name, surface)) for name, surface in to_run]
+
+        try:
+            await asyncio.gather(*tasks)
+            latest = await store.find_migration(migration_id)
+            if latest is None:
+                raise exc.internal(
+                    f"Migration {migration_id!r} disappeared during execution",
+                    code="crypto_migration.record_missing",
+                )
+            unfinished = sorted(state.name for state in latest.surfaces if not state.done)
+            if unfinished:
+                raise exc.internal(
+                    f"Migration surfaces did not finish: {unfinished}",
+                    code="crypto_migration.surfaces_unfinished",
+                )
+            final = await store.mutate_migration(
+                migration_id,
+                lambda current_row: {
+                    "status": "completed",
+                    "error": None,
+                    "report_text": _summary_text(current_row),
+                    "updated_at": utcnow(),
+                },
+            )
+            del final
+            await self._safe_finish(reporter)
+
+        except BaseException as error:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+
+            if tasks:
+                # Await sibling cancellation before failed is final: no sibling may land a
+                # checkpoint or counter afterwards and race a restart.
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+            if isinstance(error, Exception):
+                error_text = str(error)
+                latest = await store.find_migration(migration_id)
+
+                if latest is not None and latest.status != "completed":
+                    await store.mutate_migration(
+                        migration_id,
+                        lambda current: (
+                            {
+                                "status": "failed",
+                                "error": error_text,
+                                "updated_at": utcnow(),
+                            }
+                            if current.status != "completed"
+                            else None
+                        ),
+                    )
+                await self._safe_fail(reporter, error_text)
+
+            raise
+
+    async def _start_progress(self, ctx: ExecutionContext, row: CryptoMigrationRecord) -> Any:
+        try:
+            projector = build_job_progress_projector(ctx)
+            reporter = build_progress_reporter(
+                ctx,
+                job_id=row.id,
+                kind="crypto_migration",
+                subject=row.migration_id,
+                projector=projector,
+                min_interval=0.0,
+            )
+            await reporter.start("crypto migration started")
+            return reporter
+
+        except CoreException as error:
+            logger.warning(
+                "Crypto migration job record is not wired; progress reporting skipped",
+                migration_id=row.migration_id,
+                error=str(error),
+            )
+            return None
+
+    @staticmethod
+    async def _safe_report(reporter: Any, progress: float, name: str) -> None:
+        if reporter is not None:
+            try:
+                await reporter.report(progress, f"surface {name} done")
+            except CoreException as error:
+                logger.warning("Crypto migration progress report failed", error=str(error))
+
+    @staticmethod
+    async def _safe_finish(reporter: Any) -> None:
+        if reporter is not None:
+            try:
+                await reporter.finish("crypto migration completed")
+            except CoreException as error:
+                logger.warning("Crypto migration progress finish failed", error=str(error))
+
+    @staticmethod
+    async def _safe_fail(reporter: Any, error: str) -> None:
+        if reporter is not None:
+            try:
+                await reporter.fail(error)
+            except CoreException as progress_error:
+                logger.warning(
+                    "Crypto migration progress failure report failed",
+                    error=str(progress_error),
+                )
+
+    # ....................... #
+
+    async def _execute_surface(
+        self,
+        store: MigrationRecordStore,
+        migration_id: str,
+        name: str,
+        surface: CryptoMigrationSurface,
+        retry: Any,
+    ) -> None:
+        row = await store.find_migration(migration_id)
+
+        if row is None:
+            raise exc.not_found(
+                f"Migration {migration_id!r} not found",
+                code="crypto_migration.not_found",
+            )
+
+        state = next((item for item in row.surfaces if item.name == name), None)
+
+        if state is None:
+            raise exc.internal(
+                f"Surface {name!r} missing from migration record",
+                code="crypto_migration.surface_missing",
+            )
+
+        base = state.model_copy(deep=True)
+
+        async def on_batch(report: Any) -> None:
+            def apply(latest: CryptoMigrationRecord) -> dict[str, Any]:
+                surfaces = []
+
+                for item in latest.surfaces:
+                    if item.name != name:
+                        surfaces.append(item)
+                        continue
+
+                    updated = item.model_copy(
+                        update={
+                            "checkpoint": report.last,
+                            "rewritten": base.rewritten + report.rewritten,
+                            "skipped_missing": base.skipped_missing + report.skipped_missing,
+                            "contended": base.contended + report.contended,
+                            "unchanged": base.unchanged + report.unchanged,
+                            "superseded": base.superseded + report.superseded,
+                            "unreadable_items": [
+                                *base.unreadable_items,
+                                *(
+                                    UnreadableItemState(id=entry.id, code=entry.code)
+                                    for entry in report.unreadable_items
+                                ),
+                            ],
+                        }
+                    )
+                    surfaces.append(updated)
+
+                return {"surfaces": surfaces, "updated_at": utcnow()}
+
+            await store.mutate_migration(migration_id, apply)
+
+        report = None
+        series_report = None
+
+        if isinstance(surface, DocumentSurface):
+            if surface.command is None or surface.to_update is None:
+                raise exc.configuration(
+                    f"Document surface {name!r} needs a command and to_update to execute",
+                    code="crypto_migration.surface_incomplete",
+                )
+
+            report = await reencrypt_documents(
+                surface.query,
+                surface.command,
+                to_update=surface.to_update,
+                filters=surface.filters,
+                chunk_size=surface.chunk_size,
+                after=state.checkpoint,
+                isolate=True,
+                max_conflict_retries=self.max_conflict_retries,
+                read_back=True,
+                on_batch=on_batch,
+                retry_throttled=retry,
+            )
+
+        elif isinstance(surface, ObjectSurface):
+            if surface.command is None:
+                raise exc.configuration(
+                    f"Object surface {name!r} needs a command to execute",
+                    code="crypto_migration.surface_incomplete",
+                )
+
+            report = await reencrypt_objects(
+                surface.query,
+                surface.command,
+                prefix=surface.prefix,
+                page_size=surface.page_size,
+                after_key=state.checkpoint,
+                isolate=True,
+                max_conflict_retries=self.max_conflict_retries,
+                read_back=True,
+                on_batch=on_batch,
+                retry_throttled=retry,
+            )
+
+        elif isinstance(surface, SeriesSurface):
+
+            async def _series() -> Any:
+                return await surface.admin.reencrypt(chunk_size=surface.chunk_size)
+
+            series_report = await retry(_series)
+
+        else:
+            return
+
+        if is_series := isinstance(surface, SeriesSurface):
+            if series_report is None:
+                raise exc.internal(
+                    f"Series surface {name!r} returned no report",
+                    code="crypto_migration.series_report_missing",
+                )
+            checkpoint = state.checkpoint
+            rewritten = base.rewritten + series_report.rewritten
+            skipped = base.skipped_missing + series_report.skipped_missing
+            contended = base.contended
+            unchanged = base.unchanged
+            superseded = base.superseded
+            unreadable = [
+                *base.unreadable_items,
+                *(
+                    UnreadableItemState(id=None, code="series_row_quarantined")
+                    for _ in range(series_report.quarantined)
+                ),
+            ]
+        else:
+            if report is None:
+                raise exc.internal(
+                    f"Surface {name!r} returned no report",
+                    code="crypto_migration.surface_report_missing",
+                )
+            checkpoint = report.last
+            rewritten = base.rewritten + report.rewritten
+            skipped = base.skipped_missing + report.skipped_missing
+            contended = base.contended + report.contended
+            unchanged = base.unchanged + report.unchanged
+            superseded = base.superseded + report.superseded
+            unreadable = [
+                *base.unreadable_items,
+                *(
+                    UnreadableItemState(id=entry.id, code=entry.code)
+                    for entry in report.unreadable_items
+                ),
+            ]
+        del is_series
+
+        def finish(latest: CryptoMigrationRecord) -> dict[str, Any]:
+            surfaces = []
+
+            for item in latest.surfaces:
+                if item.name != name:
+                    surfaces.append(item)
+                    continue
+
+                surfaces.append(
+                    item.model_copy(
+                        update={
+                            "done": True,
+                            "checkpoint": checkpoint,
+                            "rewritten": rewritten,
+                            "skipped_missing": skipped,
+                            "contended": contended,
+                            "unchanged": unchanged,
+                            "superseded": superseded,
+                            "unreadable_items": unreadable,
+                        }
+                    )
+                )
+
+            return {"surfaces": surfaces, "updated_at": utcnow()}
+
+        await store.mutate_migration(migration_id, finish)

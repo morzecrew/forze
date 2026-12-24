@@ -5,8 +5,17 @@ from typing import final
 
 import attrs
 
-from forze.application.contracts.crypto import CryptoEvidence, CryptoPurpose
+from forze.application.contracts.crypto import (
+    CryptoEvidence,
+    CryptoEvidenceLedgerPort,
+    CryptoPurpose,
+    EvidenceLevel,
+    Limitation,
+    SuiteId,
+)
 from forze.base.primitives import utcnow
+
+from .maintenance import VerifyReport
 
 # ----------------------- #
 
@@ -101,3 +110,57 @@ class InMemoryCryptoEvidenceLedger:
 
         for key in [key for key in self._records if key[0] == component]:
             del self._records[key]
+
+
+def verify_evidence(
+    surface: str,
+    report: VerifyReport,
+    *,
+    target_suite: SuiteId | None = None,
+    observed_at: datetime | None = None,
+    expires_at: datetime | None = None,
+    limitations: frozenset[Limitation] = frozenset(),
+) -> CryptoEvidence:
+    """Build one inventory-safe evidence record for a verify pass over *surface*.
+
+    Only the suite histogram and counts leave the census; the key ids in
+    :attr:`VerifyReport.envelopes` never do (row 12 / RFC 0099).
+    """
+
+    observed: dict[SuiteId, int] = {}
+
+    for entry, count in report.envelopes.items():
+        if entry.suite is not None:
+            observed[entry.suite] = observed.get(entry.suite, 0) + count
+
+    return CryptoEvidence(
+        component=surface,
+        purpose=CryptoPurpose.AEAD_STORAGE,
+        implementation="forze.crypto_migration",
+        level=EvidenceLevel.VERIFIED,
+        configured_suite=target_suite,
+        observed_suites=observed,
+        verification="passed" if report.passed else "failed",
+        observed_at=observed_at or utcnow(),
+        expires_at=expires_at,
+        limitations=frozenset(limitations),
+        synthetic=report.synthetic,
+    )
+
+
+def record_verify_evidence(
+    ledger: CryptoEvidenceLedgerPort | None,
+    surface: str,
+    report: VerifyReport,
+    *,
+    target_suite: SuiteId | None = None,
+    observed_at: datetime | None = None,
+) -> CryptoEvidence:
+    """Build and, when *ledger* is wired, record a surface's verify evidence."""
+
+    evidence = verify_evidence(surface, report, target_suite=target_suite, observed_at=observed_at)
+
+    if ledger is not None:
+        ledger.record(evidence)
+
+    return evidence
