@@ -20,10 +20,7 @@ import attrs
 from forze.application.contracts.crypto import (
     KeyDirectoryPort,
     KeyRef,
-    RetirementOperationPending,
     RetirementProof,
-    commit_retirement_proof,
-    release_retirement_proof,
     run_retirement_operation,
 )
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
@@ -138,12 +135,4 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
         async def _destroy() -> None:
             await self.client.transit_delete_key(key_ref.key_id)
 
-        try:
-            await run_retirement_operation(proof, key_ref, _destroy)
-        except RetirementOperationPending:
-            raise
-        except BaseException:
-            await release_retirement_proof(proof, key_ref)
-            raise
-        else:
-            await commit_retirement_proof(proof, key_ref)
+        await run_retirement_operation(proof, key_ref, _destroy)

@@ -130,3 +130,28 @@ record read through the core `retirement_proof` callable (`RetirementProof`, ove
 `RetirementRecord` and `retirement_gate_passes`). Without a passing record, `deprovision`
 leaves the key, records a pending retirement and lets the rest of the teardown run.
 `allow_deletion=True` with no `retirement_proof` refuses at construction.
+
+### Recover an interrupted retirement
+
+A retirement proof claims the key's record before the provider delete starts and marks the
+operation started. After a crash, a cancelled call whose provider operation cannot be
+confirmed finished, or a store outage during the delete, the record keeps the started claim
+and `pending_retirement=True`; later `deprovision` calls leave the key and do not start a
+second delete. That fail-closed state is deliberate: a Vault Transit key name can be reused
+for a re-created tenant key, so a stale approval must not authorize a delete against the
+replacement. `pending_retirement=True` always means a key was left behind with a recorded
+recovery path; a fully consumed proof (`consumed=True`) does not record a pending
+retirement.
+
+To recover, first verify the worker process that held the claim has stopped, then inspect
+the provider key state for the record's `key_id`:
+
+- **Key is gone.** Record the success by consuming the claim with the row's `claim_token`:
+  `MigrationRecordStore.commit_retirement(key_id, claim_token=...)`.
+- **Key is still present.** Release the claim with the same token:
+  `MigrationRecordStore.release_retirement(key_id, claim_token=...)`, then re-run the
+  retirement once the proof gate still passes; the next `deprovision` can claim and delete
+  the key.
+
+Automatic recovery needs provider key-instance identity for reusable names and is tracked
+in issue #1244.

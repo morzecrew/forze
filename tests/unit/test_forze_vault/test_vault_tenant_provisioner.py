@@ -372,7 +372,12 @@ async def test_vault_cancellation_does_not_release_claim_while_delete_is_in_flig
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is True
+    row = await store.find_retirement(key_id)
+    assert row is not None
+    assert row.consumed is True
+    assert row.claimed is False
+    assert row.pending_retirement is False
+    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
 
 
 async def test_vault_in_flight_delete_renews_claim_across_lease(
@@ -659,3 +664,206 @@ async def test_cancel_timeout_leaves_the_started_op_fenced_after_heartbeat_stops
         assert row.pending_retirement is True
     finally:
         gate.set()
+
+
+# ....................... #
+# Round 14: completion commit and heartbeat shutdown
+
+
+class _HangingRenewProof:
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.release = __import__("asyncio").Event()
+        self.renew_calls = 0
+
+    async def __call__(self, key_ref: KeyRef) -> bool:
+        return await self.inner(key_ref)
+
+    @property
+    def renew_interval(self):
+        return self.inner.renew_interval
+
+    async def begin(self, key_ref: KeyRef) -> bool:
+        return await self.inner.begin(key_ref)
+
+    async def defer(self, key_ref: KeyRef) -> None:
+        await self.inner.defer(key_ref)
+
+    async def renew(self, key_ref: KeyRef) -> bool:
+        self.renew_calls += 1
+        await self.release.wait()
+        return await self.inner.renew(key_ref)
+
+    async def commit(self, key_ref: KeyRef) -> None:
+        await self.inner.commit(key_ref)
+
+    async def release(self, key_ref: KeyRef) -> None:
+        await self.inner.release(key_ref)
+
+
+async def test_cancel_within_grace_after_successful_delete_commits_the_proof() -> None:
+    import asyncio
+
+    store, proof, tenant, key_id = await _approved_vault_store()
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def delete_key(name: str) -> None:
+        started.set()
+        await gate.wait()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    task.cancel()
+    await asyncio.sleep(0.05)
+    gate.set()
+    done, _pending = await asyncio.wait({task}, timeout=1.5)
+    assert task in done
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    row = await store.find_retirement(key_id)
+    assert row is not None
+    assert row.consumed is True
+    assert row.claimed is False
+    assert row.pending_retirement is False
+
+
+async def test_detached_background_success_commits_the_proof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from contextlib import suppress
+
+    monkeypatch.setattr(
+        __import__("forze.application.contracts.crypto.retirement", fromlist=["x"]),
+        "_OPERATION_CANCEL_GRACE",
+        0.1,
+    )
+    store, proof, tenant, key_id = await _approved_vault_store()
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def delete_key(name: str) -> None:
+        started.set()
+        await gate.wait()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    task.cancel()
+    done, _pending = await asyncio.wait({task}, timeout=1.0)
+    assert task in done
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    row = await store.find_retirement(key_id)
+    assert row is not None and row.claimed is True and row.consumed is False
+    gate.set()
+    for _ in range(100):
+        row = await store.find_retirement(key_id)
+        if row is not None and row.consumed:
+            break
+        await asyncio.sleep(0.01)
+    assert row is not None
+    assert row.consumed is True
+    assert row.claimed is False
+    assert row.pending_retirement is False
+    del suppress
+
+
+async def test_heartbeat_cancel_shutdown_is_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from contextlib import suppress
+    from datetime import timedelta
+
+    import forze_kits.aggregates.crypto_migration.records as records_mod
+
+    monkeypatch.setattr(records_mod, "_RETIREMENT_CLAIM_LEASE", timedelta(seconds=0.2))
+    monkeypatch.setattr(
+        __import__("forze.application.contracts.crypto.retirement", fromlist=["x"]),
+        "_OPERATION_CANCEL_GRACE",
+        0.1,
+    )
+    store, proof, tenant, key_id = await _approved_vault_store()
+    hanging = _HangingRenewProof(proof)
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def delete_key(name: str) -> None:
+        started.set()
+        await gate.wait()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=hanging)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    await asyncio.sleep(0.1)
+    task.cancel()
+    try:
+        done, _pending = await asyncio.wait({task}, timeout=1.5)
+        assert task in done
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        assert row.claimed is True
+        assert row.pending_retirement is True
+    finally:
+        gate.set()
+        hanging.release.set()
+        with suppress(BaseException):
+            await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
+
+
+async def test_detached_background_failure_releases_the_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    monkeypatch.setattr(
+        __import__("forze.application.contracts.crypto.retirement", fromlist=["x"]),
+        "_OPERATION_CANCEL_GRACE",
+        0.1,
+    )
+    store, proof, tenant, key_id = await _approved_vault_store()
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def failing_delete(name: str) -> None:
+        started.set()
+        await gate.wait()
+        raise RuntimeError("provider delete failed")
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=failing_delete)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    task.cancel()
+    done, _pending = await asyncio.wait({task}, timeout=1.0)
+    assert task in done
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    gate.set()
+    for _ in range(100):
+        row = await store.find_retirement(key_id)
+        if row is not None and row.claimed is False:
+            break
+        await asyncio.sleep(0.01)
+    assert row is not None
+    assert row.claimed is False
+    assert row.consumed is False
+    assert row.operation_started is False
+    assert row.pending_retirement is True
+    from forze_kits.aggregates.crypto_migration import build_retirement_proof
+
+    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is True

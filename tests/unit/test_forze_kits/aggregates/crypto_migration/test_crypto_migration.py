@@ -2554,3 +2554,37 @@ class TestRound13StartedFence:
         assert consumed is not None
         assert consumed.consumed is True
         assert consumed.operation_started is False
+
+
+# ....................... #
+# Round 14: retirement operation begin failures
+
+
+class TestRound14OperationBegin:
+    @pytest.mark.parametrize("mode", ["raises", "inactive"])
+    async def test_begin_failure_does_not_run_the_provider_operation(self, mode: str) -> None:
+        from forze.application.contracts.crypto import run_retirement_operation
+
+        class _Proof:
+            def __init__(self) -> None:
+                self.released = 0
+
+            async def begin(self, key_ref: KeyRef) -> bool:
+                if mode == "raises":
+                    raise RuntimeError("store down")
+                return False
+
+            async def release(self, key_ref: KeyRef) -> None:
+                self.released += 1
+
+        proof = _Proof()
+        ran = False
+
+        async def operation() -> None:
+            nonlocal ran
+            ran = True
+
+        with pytest.raises(RuntimeError):
+            await run_retirement_operation(proof, KeyRef(key_id="k"), operation)
+        assert ran is False
+        assert proof.released == 1

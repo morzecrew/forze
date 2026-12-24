@@ -92,6 +92,10 @@ def retirement_gate_passes(record: RetirementRecord) -> bool:
     return record.approved
 
 
+_HEARTBEAT_SHUTDOWN_GRACE: float = 0.5
+_DETACHED_FINALIZERS: set[asyncio.Task[None]] = set()
+"""Seconds to wait for a cancelled heartbeat to stop before detaching it."""
+
 _OPERATION_CANCEL_GRACE: float = 5.0
 """Seconds a cancelled call waits for an in-flight provider operation before returning.
 
@@ -139,6 +143,24 @@ def _consume_exception(task: asyncio.Task[None]) -> None:
         task.exception()
 
 
+def _finalize_detached(proof: RetirementProof, key_ref: KeyRef, task: asyncio.Task[None]) -> None:
+    async def _run() -> None:
+        try:
+            succeeded = not task.cancelled() and task.exception() is None
+        except BaseException:
+            succeeded = False
+
+        with suppress(BaseException):
+            if succeeded:
+                await commit_retirement_proof(proof, key_ref)
+            else:
+                await release_retirement_proof(proof, key_ref)
+
+    finalizer = asyncio.create_task(_run())
+    _DETACHED_FINALIZERS.add(finalizer)
+    finalizer.add_done_callback(_DETACHED_FINALIZERS.discard)
+
+
 async def run_retirement_operation(
     proof: RetirementProof,
     key_ref: KeyRef,
@@ -149,14 +171,26 @@ async def run_retirement_operation(
     Provider clients offload work to threads, so a cancelled await can leave the
     destructive call running. Keep the claim renewed (when the proof supports renewal),
     retrying transient renewal errors with backoff, and wait up to the cancellation grace
-    for the operation to settle before letting cancellation propagate. On timeout the
-    claim is kept and pending retirement is recorded, so the caller must not release it.
+    for the operation to settle. A successful deletion is committed exactly once on every
+    completion path, including cancellation and detached background completion; a failed
+    deletion releases the claim. On timeout the claim is kept and pending retirement is
+    recorded, and the detached operation's completion commits or releases the proof.
     """
 
     begin = getattr(proof, "begin", None)
 
-    if begin is not None and not await begin(key_ref):
-        raise RuntimeError("Retirement claim is not active for the provider operation")
+    if begin is not None:
+        try:
+            begun = await begin(key_ref)
+        except BaseException:
+            with suppress(BaseException):
+                await release_retirement_proof(proof, key_ref)
+            raise
+
+        if not begun:
+            with suppress(BaseException):
+                await release_retirement_proof(proof, key_ref)
+            raise RuntimeError("Retirement claim is not active for the provider operation")
 
     task = asyncio.ensure_future(operation())
     renew = getattr(proof, "renew", None)
@@ -177,6 +211,8 @@ async def run_retirement_operation(
 
                 try:
                     renewed = await renew(key_ref)
+                except asyncio.CancelledError:
+                    raise
                 except BaseException:
                     failures += 1
                     backoff = max(0.001, 0.05 * (2 ** min(failures, 10)))
@@ -213,10 +249,18 @@ async def run_retirement_operation(
 
                 if not task.done():
                     await _record_pending(proof, key_ref)
-                    task.add_done_callback(_consume_exception)
+                    task.add_done_callback(lambda done: _finalize_detached(proof, key_ref, done))
                     raise RetirementOperationPending from None
+            except BaseException:
+                break
 
-        task.result()
+        try:
+            task.result()
+        except BaseException:
+            await release_retirement_proof(proof, key_ref)
+            raise
+
+        await commit_retirement_proof(proof, key_ref)
 
         if cancelled:
             raise asyncio.CancelledError
@@ -225,4 +269,9 @@ async def run_retirement_operation(
         if heartbeat is not None:
             heartbeat.cancel()
             with suppress(BaseException):
-                await heartbeat
+                await asyncio.wait({heartbeat}, timeout=_HEARTBEAT_SHUTDOWN_GRACE)
+
+            if heartbeat.done():
+                _consume_exception(heartbeat)
+            else:
+                heartbeat.add_done_callback(_consume_exception)
