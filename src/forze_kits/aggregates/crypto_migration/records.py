@@ -369,18 +369,32 @@ class MigrationRecordStore:
         )
 
     async def record_pending_retirement(self, key_id: str) -> None:
-        row = await self.find_retirement(key_id)
+        for _ in range(_CAS_ATTEMPTS):
+            row = await self.find_retirement(key_id)
 
-        if row is None:
-            await self.create_retirement(key_id, pending=True)
-            return
+            if row is None:
+                await self.create_retirement(key_id, pending=True)
+                return
 
-        if not row.pending_retirement:
+            if row.consumed or row.pending_retirement:
+                return
+
             patch: dict[str, Any] = {"pending_retirement": True}
             # While a claim is live, updated_at is the claim timestamp; do not refresh it.
             if not row.claimed:
                 patch["updated_at"] = utcnow()
-            await self.patch(row, patch)
+
+            try:
+                await self.patch(row, patch, attempts=1)
+                return
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+        raise exc.internal(
+            f"Pending retirement for {key_id!r} did not converge",
+            code="crypto_migration.pending_retirement_stalled",
+        )
 
     async def proof_for(
         self,
@@ -452,6 +466,38 @@ class MigrationRecordStore:
         raise exc.internal(
             f"Retirement claim for {key_id!r} did not converge",
             code="crypto_migration.proof_claim_stalled",
+        )
+
+    async def renew_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
+        """Refresh the caller's own claim lease while its provider action runs."""
+
+        if not claim_token:
+            return False
+
+        for _ in range(_CAS_ATTEMPTS):
+            row = await self.find_retirement(key_id)
+
+            if row is None or row.consumed or not row.claimed:
+                return False
+
+            if row.claim_token != claim_token:
+                return False
+
+            try:
+                await self.command.update(
+                    row.id,
+                    row.rev,
+                    CryptoMigrationRecordUpdate(updated_at=utcnow()),
+                    merge=False,
+                )
+                return True
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+        raise exc.internal(
+            f"Retirement renewal for {key_id!r} did not converge",
+            code="crypto_migration.retirement_renew_stalled",
         )
 
     async def commit_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
@@ -543,13 +589,28 @@ class _RecordRetirementProof:
     async def __call__(self, key_ref: KeyRef) -> bool:
         return await self.store.proof_for(key_ref.key_id, claim_tokens=self._tokens)
 
+    @property
+    def renew_interval(self) -> timedelta:
+        return _RETIREMENT_CLAIM_LEASE / 3
+
+    async def renew(self, key_ref: KeyRef) -> bool:
+        token = (self._tokens.get() or {}).get(key_ref.key_id)
+        return await self.store.renew_retirement(key_ref.key_id, claim_token=token)
+
     async def commit(self, key_ref: KeyRef) -> None:
         token = (self._tokens.get() or {}).get(key_ref.key_id)
         await self.store.commit_retirement(key_ref.key_id, claim_token=token)
+        self._forget(key_ref.key_id)
 
     async def release(self, key_ref: KeyRef) -> None:
         token = (self._tokens.get() or {}).get(key_ref.key_id)
         await self.store.release_retirement(key_ref.key_id, claim_token=token)
+        self._forget(key_ref.key_id)
+
+    def _forget(self, key_id: str) -> None:
+        tokens = dict(self._tokens.get() or {})
+        if tokens.pop(key_id, None) is not None:
+            self._tokens.set(tokens)
 
 
 def build_retirement_proof(store: MigrationRecordStore) -> RetirementProof:

@@ -25,6 +25,7 @@ from forze.application.contracts.crypto import (
     RetirementProof,
     commit_retirement_proof,
     release_retirement_proof,
+    run_retirement_operation,
 )
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
@@ -155,13 +156,17 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
             return None
 
         key_ref = KeyRef(key_id=key_id)
-        try:
-            # Schedule deletion before dropping the alias: if scheduling fails, a retry
-            # can still resolve the alias to the physical key and finish the teardown.
-            await self.client.schedule_key_deletion(
-                key_id, pending_window_days=self.pending_window_days
-            )
+        state = await self.client.describe_key_state(key_id)
+
+        async def _destroy() -> None:
+            if state not in (None, "PendingDeletion"):
+                await self.client.schedule_key_deletion(
+                    key_id, pending_window_days=self.pending_window_days
+                )
             await self.client.delete_alias(alias)
+
+        try:
+            await run_retirement_operation(proof, key_ref, _destroy)
         except BaseException:
             await release_retirement_proof(proof, key_ref)
             raise

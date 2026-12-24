@@ -72,6 +72,7 @@ def _aws(**kwargs: object) -> tuple[MagicMock, AwsKmsTenantProvisioner]:
     client = MagicMock(spec=AwsKmsClientPort)
     client.find_key_id_by_alias = AsyncMock(return_value=None)
     client.create_key_with_alias = AsyncMock(return_value="cmk-123")
+    client.describe_key_state = AsyncMock(return_value="Enabled")
     client.delete_alias = AsyncMock()
     client.schedule_key_deletion = AsyncMock()
 
@@ -550,3 +551,16 @@ def test_all_three_satisfy_the_provisioner_port() -> None:
 
     for provisioner in (aws, gcp, yc):
         assert isinstance(provisioner, TenantProvisionerPort)
+
+
+async def test_aws_retry_skips_schedule_when_key_is_already_pending_deletion() -> None:
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=_proof_ok)
+    client.find_key_id_by_alias = AsyncMock(return_value="cmk-123")
+    client.describe_key_state = AsyncMock(return_value="PendingDeletion")
+    client.schedule_key_deletion = AsyncMock(side_effect=RuntimeError("KMSInvalidStateException"))
+
+    await provisioner.deprovision(_TENANT)
+
+    client.describe_key_state.assert_awaited_once_with("cmk-123")
+    client.schedule_key_deletion.assert_not_awaited()
+    client.delete_alias.assert_awaited_once()

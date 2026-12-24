@@ -2285,3 +2285,216 @@ class TestRound10ClaimFencing:
         assert row is not None
         assert row.consumed is True
         assert row.pending_retirement is False
+
+
+# ....................... #
+# Round 11: record claim/commit/release error paths
+
+
+class TestRound11RecordErrors:
+    async def test_pending_retirement_non_conflict_and_cas_exhaustion(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        await store.create_retirement("pending-err", pending=False)
+        real_command = store.command
+
+        class _InfraUpdate:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.infrastructure("down")
+
+        failing = MigrationRecordStore(query=store.query, command=_InfraUpdate())
+        with pytest.raises(CoreException) as infra:
+            await failing.record_pending_retirement("pending-err")
+        assert infra.value.kind is ExceptionKind.INFRASTRUCTURE
+
+        class _ConflictUpdate:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.concurrency("race", code="revision_mismatch")
+
+        racing = MigrationRecordStore(query=store.query, command=_ConflictUpdate())
+        with pytest.raises(CoreException) as stalled:
+            await racing.record_pending_retirement("pending-err")
+        assert stalled.value.code == "crypto_migration.pending_retirement_stalled"
+
+    async def test_claim_conflict_retry_non_conflict_lost_and_exhaustion(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        await store.create_retirement("claim-err", pending=False)
+        row = await store.find_retirement("claim-err")
+        assert row is not None
+        await store.patch(
+            row,
+            {
+                "live_verified": True,
+                "restore_verified": True,
+                "retention_approved": True,
+                "retained_backups": ["b1"],
+                "accounted_backups": ["b1"],
+                "open_no_path_exceptions": [],
+                "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        real_command = store.command
+
+        class _ConflictOnce:
+            def __init__(self) -> None:
+                self.failed = False
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                if not self.failed:
+                    self.failed = True
+                    raise exc.concurrency("race", code="revision_mismatch")
+                return await real_command.update(*a, **kw)
+
+        retried = MigrationRecordStore(query=store.query, command=_ConflictOnce())
+        assert await build_retirement_proof(retried)(KeyRef(key_id="claim-err")) is True
+
+        # Reset claim state to a fresh approved row for the remaining cases.
+        state2 = MockState()
+        ctx2 = _ctx(state2)
+        store2 = _store(ctx2)
+        await store2.create_retirement("claim-err2", pending=False)
+        row2 = await store2.find_retirement("claim-err2")
+        assert row2 is not None
+        await store2.patch(
+            row2,
+            {
+                "live_verified": True,
+                "restore_verified": True,
+                "retention_approved": True,
+                "retained_backups": ["b1"],
+                "accounted_backups": ["b1"],
+                "open_no_path_exceptions": [],
+                "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        real2 = store2.command
+
+        class _InfraUpdate:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real2, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.infrastructure("down")
+
+        failing = MigrationRecordStore(query=store2.query, command=_InfraUpdate())
+        with pytest.raises(CoreException) as non_conflict:
+            await build_retirement_proof(failing)(KeyRef(key_id="claim-err2"))
+        assert non_conflict.value.kind is ExceptionKind.INFRASTRUCTURE
+
+        class _LostClaim:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real2, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                return SimpleNamespace(claim_token="other-token")
+
+        lost = MigrationRecordStore(query=store2.query, command=_LostClaim())
+        assert await build_retirement_proof(lost)(KeyRef(key_id="claim-err2")) is False
+
+        class _AlwaysConflict:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real2, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.concurrency("race", code="revision_mismatch")
+
+        stalled = MigrationRecordStore(query=store2.query, command=_AlwaysConflict())
+        with pytest.raises(CoreException) as exhausted:
+            await build_retirement_proof(stalled)(KeyRef(key_id="claim-err2"))
+        assert exhausted.value.code == "crypto_migration.proof_claim_stalled"
+
+    async def test_renew_commit_release_error_paths(self) -> None:
+        state = MockState()
+        ctx = _ctx(state)
+        store = _store(ctx)
+        key_id = "lifecycle-err"
+        await store.create_retirement(key_id, pending=False)
+        row = await store.find_retirement(key_id)
+        assert row is not None
+        await store.patch(
+            row,
+            {
+                "live_verified": True,
+                "restore_verified": True,
+                "retention_approved": True,
+                "retained_backups": ["b1"],
+                "accounted_backups": ["b1"],
+                "open_no_path_exceptions": [],
+                "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+                "updated_at": datetime.now(UTC),
+            },
+        )
+        proof = build_retirement_proof(store)
+        assert await proof(KeyRef(key_id=key_id)) is True
+        claimed = await store.find_retirement(key_id)
+        assert claimed is not None and claimed.claim_token is not None
+        token = claimed.claim_token
+
+        assert await store.renew_retirement(key_id) is False
+        assert await store.renew_retirement("missing", claim_token=token) is False
+        assert await store.renew_retirement(key_id, claim_token="wrong") is False
+        assert await store.commit_retirement(key_id) is False
+        assert await store.commit_retirement("missing", claim_token=token) is False
+        assert await store.release_retirement(key_id) is False
+        assert await store.release_retirement("missing", claim_token=token) is False
+
+        real_command = store.command
+
+        class _ConflictOnce:
+            def __init__(self) -> None:
+                self.failed = False
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                if not self.failed:
+                    self.failed = True
+                    raise exc.concurrency("race", code="revision_mismatch")
+                return await real_command.update(*a, **kw)
+
+        retried = MigrationRecordStore(query=store.query, command=_ConflictOnce())
+        assert await retried.renew_retirement(key_id, claim_token=token) is True
+
+        class _InfraUpdate:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.infrastructure("down")
+
+        failing = MigrationRecordStore(query=store.query, command=_InfraUpdate())
+        with pytest.raises(CoreException):
+            await failing.renew_retirement(key_id, claim_token=token)
+
+        class _AlwaysConflict:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.concurrency("race", code="revision_mismatch")
+
+        stalled = MigrationRecordStore(query=store.query, command=_AlwaysConflict())
+        with pytest.raises(CoreException) as renew_stalled:
+            await stalled.renew_retirement(key_id, claim_token=token)
+        assert renew_stalled.value.code == "crypto_migration.retirement_renew_stalled"
+        with pytest.raises(CoreException) as commit_stalled:
+            await stalled.commit_retirement(key_id, claim_token=token)
+        assert commit_stalled.value.code == "crypto_migration.retirement_commit_stalled"
+        with pytest.raises(CoreException) as release_stalled:
+            await stalled.release_retirement(key_id, claim_token=token)
+        assert release_stalled.value.code == "crypto_migration.retirement_release_stalled"

@@ -1,6 +1,8 @@
 """Retirement gate contracts: the proof a key may be destroyed and the record it rests on."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import datetime
 from typing import Protocol, final, runtime_checkable
 
@@ -108,3 +110,55 @@ async def release_retirement_proof(proof: RetirementProof, key_ref: KeyRef) -> N
     release = getattr(proof, "release", None)
     if release is not None:
         await release(key_ref)
+
+
+async def run_retirement_operation(
+    proof: RetirementProof,
+    key_ref: KeyRef,
+    operation: Callable[[], Awaitable[None]],
+) -> None:
+    """Run one provider deletion under the proof claim, fencing cancellation.
+
+    Provider clients offload work to threads, so a cancelled await can leave the
+    destructive call running. Keep the claim renewed (when the proof supports renewal)
+    and wait for the operation to settle before letting cancellation propagate, so the
+    caller releases or commits only after the provider action has ended.
+    """
+
+    task = asyncio.ensure_future(operation())
+    renew = getattr(proof, "renew", None)
+    interval = getattr(proof, "renew_interval", None)
+    heartbeat: asyncio.Task[None] | None = None
+
+    if renew is not None and interval is not None:
+
+        async def _renew_until_done() -> None:
+            while not task.done():
+                await asyncio.sleep(interval.total_seconds())
+                if task.done():
+                    return
+                try:
+                    await renew(key_ref)
+                except BaseException:
+                    return
+
+        heartbeat = asyncio.create_task(_renew_until_done())
+
+    cancelled = False
+    try:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                cancelled = True
+
+        task.result()
+
+        if cancelled:
+            raise asyncio.CancelledError
+
+    finally:
+        if heartbeat is not None:
+            heartbeat.cancel()
+            with suppress(BaseException):
+                await heartbeat

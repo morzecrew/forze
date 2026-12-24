@@ -304,3 +304,106 @@ async def test_vault_provider_failure_releases_and_retries_deletion() -> None:
     client.transit_delete_key = AsyncMock()
     await provisioner.deprovision(tenant)
     client.transit_delete_key.assert_awaited_once_with(f"tenant-{tenant.tenant_id}")
+
+
+# ....................... #
+# Round 11: cancellation/lease fencing and AWS retry semantics
+
+
+async def _approved_vault_store():
+    from forze.testing import context_from_deps
+    from forze_kits.aggregates.crypto_migration import (
+        MigrationRecordStore,
+        build_retirement_proof,
+        crypto_migration_record_spec,
+    )
+    from forze_mock import MockDepsModule, MockState
+
+    state = MockState()
+    ctx = context_from_deps(MockDepsModule(state=state)())
+    spec = crypto_migration_record_spec()
+    store = MigrationRecordStore(query=ctx.document.query(spec), command=ctx.document.command(spec))
+    tenant = _tenant()
+    key_id = f"tenant-{tenant.tenant_id}"
+    await store.create_retirement(key_id, pending=False)
+    row = await store.find_retirement(key_id)
+    assert row is not None
+    await store.patch(
+        row,
+        {
+            "live_verified": True,
+            "restore_verified": True,
+            "retention_approved": True,
+            "retained_backups": ["b1"],
+            "accounted_backups": ["b1"],
+            "open_no_path_exceptions": [],
+            "operator_action_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "updated_at": datetime.now(UTC),
+        },
+    )
+    return store, build_retirement_proof(store), tenant, key_id
+
+
+async def test_vault_cancellation_does_not_release_claim_while_delete_is_in_flight() -> None:
+    import asyncio
+
+    store, proof, tenant, key_id = await _approved_vault_store()
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def delete_key(name: str) -> None:
+        started.set()
+        await gate.wait()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    task.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    from forze_kits.aggregates.crypto_migration import build_retirement_proof
+
+    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is True
+
+
+async def test_vault_in_flight_delete_renews_claim_across_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from datetime import timedelta
+
+    import forze_kits.aggregates.crypto_migration.records as records_mod
+
+    monkeypatch.setattr(records_mod, "_RETIREMENT_CLAIM_LEASE", timedelta(seconds=0.15))
+    store, proof, tenant, key_id = await _approved_vault_store()
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def delete_key(name: str) -> None:
+        started.set()
+        await gate.wait()
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    await asyncio.sleep(0.35)
+
+    from forze_kits.aggregates.crypto_migration import build_retirement_proof
+
+    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+
+    gate.set()
+    await task
+    row = await store.find_retirement(key_id)
+    assert row is not None and row.consumed is True

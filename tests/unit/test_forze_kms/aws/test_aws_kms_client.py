@@ -32,9 +32,7 @@ def _boto() -> MagicMock:
 
     c = MagicMock()
     c.exceptions.ClientError = boto_errors.ClientError
-    c.generate_data_key = AsyncMock(
-        return_value={"Plaintext": _DEK, "CiphertextBlob": _BLOB}
-    )
+    c.generate_data_key = AsyncMock(return_value={"Plaintext": _DEK, "CiphertextBlob": _BLOB})
     c.decrypt = AsyncMock(return_value={"Plaintext": _DEK})
     c.create_key = AsyncMock(return_value={"KeyMetadata": {"KeyId": "cmk-1"}})
     c.create_alias = AsyncMock()
@@ -172,9 +170,7 @@ class TestEnvelopeOperations:
     async def test_generate_data_key_passes_the_key_spec(self) -> None:
         boto = _boto()
 
-        plaintext, blob = await _client_with(boto).generate_data_key(
-            "cmk", key_spec="AES_128"
-        )
+        plaintext, blob = await _client_with(boto).generate_data_key("cmk", key_spec="AES_128")
 
         assert (plaintext, blob) == (_DEK, _BLOB)
         boto.generate_data_key.assert_awaited_once_with(KeyId="cmk", KeySpec="AES_128")
@@ -236,14 +232,10 @@ class TestKeyAdministration:
     async def test_create_key_with_alias_points_the_alias_at_the_new_cmk(self) -> None:
         boto = _boto()
 
-        key_id = await _client_with(boto).create_key_with_alias(
-            "alias/a", description="d"
-        )
+        key_id = await _client_with(boto).create_key_with_alias("alias/a", description="d")
 
         assert key_id == "cmk-1"
-        boto.create_alias.assert_awaited_once_with(
-            AliasName="alias/a", TargetKeyId="cmk-1"
-        )
+        boto.create_alias.assert_awaited_once_with(AliasName="alias/a", TargetKeyId="cmk-1")
 
     async def test_a_failed_alias_retires_the_orphaned_cmk(self) -> None:
         """The CMK is only reachable through its alias, so an un-aliased key is an orphan
@@ -277,6 +269,29 @@ class TestKeyAdministration:
         with pytest.raises(CoreException):
             await _client_with(boto).create_key_with_alias("alias/a")
 
+    async def test_describe_key_state_returns_the_key_state(self) -> None:
+        boto = _boto()
+        boto.describe_key = AsyncMock(return_value={"KeyMetadata": {"KeyState": "PendingDeletion"}})
+
+        assert await _client_with(boto).describe_key_state("cmk-1") == "PendingDeletion"
+
+    async def test_describe_key_state_absent_is_none(self) -> None:
+        boto = _boto()
+        boto.describe_key = AsyncMock(side_effect=_not_found())
+
+        assert await _client_with(boto).describe_key_state("cmk-gone") is None
+
+    async def test_unexpected_describe_key_state_failure_raises(self) -> None:
+        boto = _boto()
+        boto.describe_key = AsyncMock(
+            side_effect=boto_errors.ClientError(
+                {"Error": {"Code": "AccessDeniedException"}}, "DescribeKey"
+            )
+        )
+
+        with pytest.raises(CoreException):
+            await _client_with(boto).describe_key_state("cmk-1")
+
     async def test_delete_alias_tolerates_an_absent_one(self) -> None:
         boto = _boto()
         boto.delete_alias = AsyncMock(side_effect=_not_found())
@@ -299,9 +314,7 @@ class TestKeyAdministration:
 
         await _client_with(boto).schedule_key_deletion("cmk-1", pending_window_days=7)
 
-        boto.schedule_key_deletion.assert_awaited_once_with(
-            KeyId="cmk-1", PendingWindowInDays=7
-        )
+        boto.schedule_key_deletion.assert_awaited_once_with(KeyId="cmk-1", PendingWindowInDays=7)
 
 
 # ....................... #

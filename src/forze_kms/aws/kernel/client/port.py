@@ -77,6 +77,14 @@ class AwsKmsClientPort(Protocol):
 
         ...  # pragma: no cover
 
+    def describe_key_state(self, key_id: str) -> Awaitable[str | None]:
+        """Return the CMK's ``KeyState`` (e.g. ``Enabled``, ``PendingDeletion``), or ``None``.
+
+        Used before retrying deletion so an already-scheduled CMK is not scheduled again.
+        """
+
+        ...  # pragma: no cover
+
     def delete_alias(self, alias: str) -> Awaitable[None]:
         """Delete *alias* (a no-op when it does not exist). The CMK itself survives."""
 
