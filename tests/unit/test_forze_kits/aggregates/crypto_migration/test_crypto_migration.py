@@ -2588,3 +2588,209 @@ class TestRound14OperationBegin:
             await run_retirement_operation(proof, KeyRef(key_id="k"), operation)
         assert ran is False
         assert proof.released == 1
+
+
+# ....................... #
+# Round 15: begin_retirement branches, heartbeat branches, driver guards
+
+
+class TestRound15Branches:
+    async def test_begin_retirement_token_and_state_branches(self) -> None:
+        store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        assert await store.begin_retirement(key_id) is False
+        assert await store.begin_retirement("missing-begin", claim_token="tok") is False
+        assert await store.begin_retirement(key_id, claim_token="tok") is False
+        assert await proof(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None and row.claim_token is not None
+        token = row.claim_token
+        assert await store.begin_retirement(key_id, claim_token="wrong") is False
+        assert await store.begin_retirement(key_id, claim_token=token) is True
+        assert await store.begin_retirement(key_id, claim_token=token) is True
+
+    async def test_begin_retirement_error_paths(self) -> None:
+        store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        assert await proof(KeyRef(key_id=key_id)) is True
+        row = await store.find_retirement(key_id)
+        assert row is not None and row.claim_token is not None
+        token = row.claim_token
+        real_command = store.command
+
+        class _Infra:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.infrastructure("down")
+
+        failing = MigrationRecordStore(query=store.query, command=_Infra())
+        with pytest.raises(CoreException) as infra:
+            await failing.begin_retirement(key_id, claim_token=token)
+        assert infra.value.kind is ExceptionKind.INFRASTRUCTURE
+
+        class _Conflict:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, *a: Any, **kw: Any) -> Any:
+                raise exc.concurrency("race", code="revision_mismatch")
+
+        racing = MigrationRecordStore(query=store.query, command=_Conflict())
+        with pytest.raises(CoreException) as stalled:
+            await racing.begin_retirement(key_id, claim_token=token)
+        assert stalled.value.code == "crypto_migration.retirement_begin_stalled"
+
+    async def test_forget_without_a_token_hits_the_empty_branch(self) -> None:
+        _store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
+        await commit_retirement_proof(proof, KeyRef(key_id=key_id))
+
+    async def test_cancelled_task_with_a_bare_proof_records_nothing(self) -> None:
+        from forze.application.contracts.crypto import run_retirement_operation
+
+        class _BareProof:
+            pass
+
+        async def operation() -> None:
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await run_retirement_operation(
+                _BareProof(),  # type: ignore[arg-type]
+                KeyRef(key_id="k"),
+                operation,
+            )
+
+    async def test_heartbeat_stops_when_renew_reports_the_claim_is_gone(self) -> None:
+        from forze.application.contracts.crypto import run_retirement_operation
+
+        class _Proof:
+            def __init__(self) -> None:
+                self.renew_calls = 0
+                self.defer_calls = 0
+                self.commit_calls = 0
+                self.release_calls = 0
+
+            async def begin(self, key_ref: KeyRef) -> bool:
+                return True
+
+            @property
+            def renew_interval(self) -> timedelta:
+                return timedelta(seconds=0.005)
+
+            async def renew(self, key_ref: KeyRef) -> bool:
+                self.renew_calls += 1
+                return False
+
+            async def defer(self, key_ref: KeyRef) -> None:
+                self.defer_calls += 1
+
+            async def commit(self, key_ref: KeyRef) -> None:
+                self.commit_calls += 1
+
+            async def release(self, key_ref: KeyRef) -> None:
+                self.release_calls += 1
+
+        proof = _Proof()
+        gate = asyncio.Event()
+
+        async def operation() -> None:
+            await gate.wait()
+
+        task = asyncio.create_task(
+            run_retirement_operation(proof, KeyRef(key_id="k"), operation)  # type: ignore[arg-type]
+        )
+        await asyncio.sleep(0.03)
+        gate.set()
+        await task
+        assert proof.renew_calls >= 1
+        assert proof.commit_calls == 1
+
+    async def test_stubborn_heartbeat_is_detached_after_bounded_shutdown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from contextlib import suppress
+
+        import forze.application.contracts.crypto.retirement as retirement_mod
+        from forze.application.contracts.crypto import run_retirement_operation
+
+        monkeypatch.setattr(retirement_mod, "_OPERATION_CANCEL_GRACE", 0.05)
+        monkeypatch.setattr(retirement_mod, "_HEARTBEAT_SHUTDOWN_GRACE", 0.05)
+
+        class _Proof:
+            def __init__(self) -> None:
+                self.defer_calls = 0
+                self.first = True
+
+            async def begin(self, key_ref: KeyRef) -> bool:
+                return True
+
+            @property
+            def renew_interval(self) -> timedelta:
+                return timedelta(seconds=0.005)
+
+            async def renew(self, key_ref: KeyRef) -> bool:
+                if self.first:
+                    self.first = False
+                    try:
+                        await asyncio.sleep(10)
+                    except asyncio.CancelledError:
+                        await asyncio.sleep(0.15)
+                return True
+
+            async def defer(self, key_ref: KeyRef) -> None:
+                self.defer_calls += 1
+
+            async def commit(self, key_ref: KeyRef) -> None:
+                pass
+
+            async def release(self, key_ref: KeyRef) -> None:
+                pass
+
+        proof = _Proof()
+        started = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def operation() -> None:
+            started.set()
+            await gate.wait()
+
+        task = asyncio.create_task(
+            run_retirement_operation(proof, KeyRef(key_id="k"), operation)  # type: ignore[arg-type]
+        )
+        await started.wait()
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1.0)
+        gate.set()
+        await asyncio.sleep(0.25)
+        assert proof.defer_calls >= 1
+
+    async def test_start_reports_a_cancelled_durable_run_without_an_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = MockState()
+        old_people = _old_store(state)
+        await _seed(old_people, 1)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)])
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+
+        async def cancelled_run(self: Any, *a: Any, **kw: Any) -> Any:
+            from forze.application.contracts.durable.function import DurableRunStatus
+
+            return SimpleNamespace(
+                status=DurableRunStatus.CANCELLED, run_id="cancelled-run", error=None
+            )
+
+        monkeypatch.setattr(DurableFunctionRunner, "run_now", cancelled_run)
+        result = await driver.start(
+            ctx, CryptoMigrationStartRequestDTO(migration_id="cancelled-start")
+        )
+        assert result.status == "failed"
+        assert result.error == "Durable migration run cancelled"
+
+    async def test_safe_fail_accepts_no_reporter(self) -> None:
+        await CryptoMigrationDriver._safe_fail(None, "boom")

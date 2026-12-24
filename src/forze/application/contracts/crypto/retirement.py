@@ -145,13 +145,21 @@ def _consume_exception(task: asyncio.Task[None]) -> None:
 
 def _finalize_detached(proof: RetirementProof, key_ref: KeyRef, task: asyncio.Task[None]) -> None:
     async def _run() -> None:
+        if task.cancelled():
+            await _record_pending(proof, key_ref)
+            return
+
         try:
-            succeeded = not task.cancelled() and task.exception() is None
+            exception = task.exception()
+        except asyncio.CancelledError:
+            await _record_pending(proof, key_ref)
+            return
         except BaseException:
-            succeeded = False
+            await _record_pending(proof, key_ref)
+            return
 
         with suppress(BaseException):
-            if succeeded:
+            if exception is None:
                 await commit_retirement_proof(proof, key_ref)
             else:
                 await release_retirement_proof(proof, key_ref)
@@ -256,6 +264,9 @@ async def run_retirement_operation(
 
         try:
             task.result()
+        except asyncio.CancelledError:
+            await _record_pending(proof, key_ref)
+            raise
         except BaseException:
             await release_retirement_proof(proof, key_ref)
             raise

@@ -867,3 +867,70 @@ async def test_detached_background_failure_releases_the_claim(
     from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
     assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is True
+
+
+# ....................... #
+# Round 15: unknown-outcome cancellation stays fenced
+
+
+async def test_cancelled_provider_task_keeps_the_claim_and_records_pending() -> None:
+    import asyncio
+
+    store, proof, tenant, key_id = await _approved_vault_store()
+
+    async def cancelled_delete(name: str) -> None:
+        raise asyncio.CancelledError
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=cancelled_delete)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+
+    with pytest.raises(asyncio.CancelledError):
+        await provisioner.deprovision(tenant)
+
+    row = await store.find_retirement(key_id)
+    assert row is not None
+    assert row.claimed is True
+    assert row.operation_started is True
+    assert row.consumed is False
+    assert row.pending_retirement is True
+
+
+async def test_detached_cancelled_provider_task_keeps_the_claim_and_records_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    monkeypatch.setattr(
+        __import__("forze.application.contracts.crypto.retirement", fromlist=["x"]),
+        "_OPERATION_CANCEL_GRACE",
+        0.1,
+    )
+    store, proof, tenant, key_id = await _approved_vault_store()
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def cancelled_delete(name: str) -> None:
+        started.set()
+        await gate.wait()
+        raise asyncio.CancelledError
+
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock(side_effect=cancelled_delete)
+    provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
+    task = asyncio.create_task(provisioner.deprovision(tenant))
+    await started.wait()
+    task.cancel()
+    done, _pending = await asyncio.wait({task}, timeout=1.0)
+    assert task in done
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    gate.set()
+    await asyncio.sleep(0.15)
+    row = await store.find_retirement(key_id)
+    assert row is not None
+    assert row.claimed is True
+    assert row.operation_started is True
+    assert row.consumed is False
+    assert row.pending_retirement is True
