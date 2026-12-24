@@ -3359,35 +3359,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../../integrations/firestore/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-flame" viewBox="0 0 24 24"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Cloud Firestore
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../../integrations/neo4j/" class="md-nav__link">
         
   
@@ -3514,35 +3485,6 @@
     
   
   Meilisearch
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../../integrations/bigquery/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-bar-chart-3" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  BigQuery
 
     
   </span>
@@ -3895,35 +3837,6 @@
     
   
   Temporal
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../../integrations/inngest/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Inngest
 
     
   </span>
@@ -7611,9 +7524,9 @@ side only:</p>
 <li>it is <strong>removed from the filter / sort / aggregate allow-sets</strong> — a column that
   is not there cannot be queried;</li>
 <li>the Postgres startup schema check <strong>tolerates the missing column</strong> instead of
-  failing (Mongo and Firestore are schemaless, so they tolerate it naturally).</li>
+  failing (Mongo is schemaless, so it tolerates it naturally).</li>
 </ul>
-<p>Honored on Postgres, Mongo, and Firestore. Each name must be a non-computed
+<p>Honored on Postgres and Mongo. Each name must be a non-computed
 read-model field that carries a default (is non-required) and is not an
 identity/audit field (<code>id</code>, <code>rev</code>, <code>created_at</code>, <code>last_update_at</code>) or a
 <code>materialized</code> field. It is read-side only: if the same field is also stored on the
@@ -7629,7 +7542,7 @@ accept a fresh value per row). Explicit <code>lenient_read_fields</code> are alw
 <code>resolved_lenient_read_fields</code> is the effective set every backend reads.</p>
 <p><code>write_omit_fields</code> is the <strong>write-side</strong> counterpart: a domain field with no column is
 silently stripped from every insert/update and hydrates from the domain default on
-read-back (Postgres, Mongo, and Firestore). Because the value is dropped (not persisted),
+read-back (Postgres and Mongo). Because the value is dropped (not persisted),
 it is <strong>explicit-only</strong> — never auto-derived — requires a <code>write</code> spec, and each name must
 be a defaulted, non-identity domain field. Use it for a domain field that is computed or
 stored elsewhere, not on this table.</p>
@@ -7770,7 +7683,7 @@ handler's writes take the lock again without waiting.</p>
   form they produce.</li>
 </ul>
 <p>A call outside a transaction is refused (<code>document_hold_outside_transaction</code>), since its lock
-would end with its statement. Mongo and Firestore keep no write lock and refuse the call.</p>
+would end with its statement. Mongo keeps no write lock and refuses the call.</p>
 <p>One call takes its owners in sorted order. Two calls, or a hold and then a write for another
 owner, can take owners in another order than a concurrent transaction does. Postgres refuses
 that deadlock on one side as a retryable <code>concurrency</code>, and the in-memory store refuses the same
@@ -7861,7 +7774,7 @@ key would also reach another tenant's rows naming the parent, which happens only
 reference across tenants. It finds a spec's rows once that spec's adapter has been built
 against the state, which a seed, a write or a resolved port does. Neither store evicts the rows a
 cascade removes from a document cache. A spec catalogue refuses a reference to a spec it does not
-hold. Mongo and Firestore cannot apply one and refuse it at wiring.</p>
+hold. Mongo cannot apply one and refuses it at wiring.</p>
 <p>Three things happen to a declared guarantee, and a failure at any of them is loud:</p>
 <ol>
 <li>
@@ -7971,8 +7884,7 @@ tenant on a tenant-aware route).</p>
   route and the document route the same tenancy. A per-tenant counter feeding a relation that
   tenants share hands two tenants the same number, and the guarantee refuses the second.</li>
 <li>An implied guarantee needs a backend that keeps it, as a declared one does. The wiring
-  refusal marks it <code>(implied by the domain model)</code> and names the opt-out. Firestore keeps no
-  uniqueness, so wiring refuses a numbered spec there. To opt out, override the attribute on
+  refusal marks it <code>(implied by the domain model)</code> and names the opt-out. To opt out, override the attribute on
   your domain model:
   <code>implied_guarantees: ClassVar[StorageGuarantees] = ()</code>. Nothing then refuses a duplicate
   number.</li>
@@ -8148,16 +8060,12 @@ back in the effective sort (<code>sorts</code>, else <code>default_sort</code>, 
 breaking ties when the read model has one, and each batch starts after the last row
 of the one before. Some reads are paged by offset instead, still with the <code>id</code>
 tie-breaker: a projection or returned model that leaves out a sort key, and on
-MongoDB any sort other than <code>id</code> alone. Firestore refuses offsets, so there such a
-read is one query with no limit, streamed whole. A read model without <code>id</code> has no
+MongoDB any sort other than <code>id</code> alone. A read model without <code>id</code> has no
 tie-breaker, so rows tied on its whole sort can still repeat or go missing across
 offset batches.</p>
 <p>The <code>id</code> tie-breaker shapes the index such a read wants. On MongoDB, a <code>{key: 1}</code>
 index cannot serve the <code>{key: 1, _id: 1}</code> sort, which then runs in memory; add a
-compound <code>{key: 1, _id: 1}</code> index for a large collection read this way. Firestore
-breaks ties on the document name, which forze sets to the id and every index already
-ends in, so a single-field index still serves a read sorted by one key; a sort led by
-<code>id</code> keeps ordering by the stored <code>id</code> field.</p>
+compound <code>{key: 1, _id: 1}</code> index for a large collection read this way.</p>
 <h2 id="command-port">Command port<a class="headerlink" href="#command-port" title="Permanent link">&para;</a></h2>
 <p>Every mutating method takes <code>return_new: bool = True</code> — return the resulting read
 model(s), or <code>None</code> when you don't need them back.</p>
@@ -8230,7 +8138,7 @@ encryption; a domain with update validators, invariants, domain events, or pydan
 constraints or serializers of its own (model-level, or on any field; a JSON-only serializer does not count); or an update field the domain lacks, freezes, merges
 (a model or mapping not marked <code>ReplaceOnUpdate</code>) or derives from the other fields. A table
 keyed by more than the id (and tenant), or a column an update can write that Postgres cannot
-compare, takes the usual path instead. Mongo, Firestore and the mock apply the same refusals
+compare, takes the usual path instead. Mongo and the mock apply the same refusals
 and then write through their usual path.</p>
 <p>Each item says what its update writes, on every backend and with or without <code>set_based</code>:</p>
 <ul>
@@ -8268,7 +8176,7 @@ value, a mirror's too. On the domain path, a mirror whose create sets a frozen f
 <tr>
 <td><code>update_matching</code></td>
 <td><code>update_matching(filters, dto, *, return_new=True)</code></td>
-<td>fast bulk patch by filter — <strong>no per-row <abbr title="Optimistic Concurrency Control">OCC</abbr>, no domain side effects</strong>; refuses a field set to a mapping or model, which only an update merges, unless the domain marks it <a href="../../../core-concepts/domain-layer/#rules-live-with-the-data"><code>ReplaceOnUpdate</code></a> and the value is a whole one of its type; not on Firestore; <code>return_new=False</code> → rows-updated count</td>
+<td>fast bulk patch by filter — <strong>no per-row <abbr title="Optimistic Concurrency Control">OCC</abbr>, no domain side effects</strong>; refuses a field set to a mapping or model, which only an update merges, unless the domain marks it <a href="../../../core-concepts/domain-layer/#rules-live-with-the-data"><code>ReplaceOnUpdate</code></a> and the value is a whole one of its type; <code>return_new=False</code> → rows-updated count</td>
 </tr>
 <tr>
 <td><code>update_matching_strict</code></td>
@@ -8316,11 +8224,6 @@ policy principal to raise a principal's epoch on deactivation (see
 <td>Mongo</td>
 <td><code>dedicated</code></td>
 <td><a href="../../../integrations/mongo/">Mongo</a></td>
-</tr>
-<tr>
-<td>Firestore</td>
-<td><code>dedicated</code></td>
-<td><a href="../../../integrations/firestore/">Firestore</a></td>
 </tr>
 <tr>
 <td>SQLite</td>

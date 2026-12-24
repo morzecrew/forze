@@ -148,9 +148,6 @@
         <loc>https://morzecrew.github.io/forze/dev/integrations/authn/</loc>
       </url>
       <url>
-        <loc>https://morzecrew.github.io/forze/dev/integrations/bigquery/</loc>
-      </url>
-      <url>
         <loc>https://morzecrew.github.io/forze/dev/integrations/clickhouse/</loc>
       </url>
       <url>
@@ -160,9 +157,6 @@
         <loc>https://morzecrew.github.io/forze/dev/integrations/fastapi/</loc>
       </url>
       <url>
-        <loc>https://morzecrew.github.io/forze/dev/integrations/firestore/</loc>
-      </url>
-      <url>
         <loc>https://morzecrew.github.io/forze/dev/integrations/gcs/</loc>
       </url>
       <url>
@@ -170,9 +164,6 @@
       </url>
       <url>
         <loc>https://morzecrew.github.io/forze/dev/integrations/inference/</loc>
-      </url>
-      <url>
-        <loc>https://morzecrew.github.io/forze/dev/integrations/inngest/</loc>
       </url>
       <url>
         <loc>https://morzecrew.github.io/forze/dev/integrations/kafka/</loc>

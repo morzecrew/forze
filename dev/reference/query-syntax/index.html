@@ -3359,35 +3359,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../integrations/firestore/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-flame" viewBox="0 0 24 24"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Cloud Firestore
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../integrations/neo4j/" class="md-nav__link">
         
   
@@ -3514,35 +3485,6 @@
     
   
   Meilisearch
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../integrations/bigquery/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-bar-chart-3" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  BigQuery
 
     
   </span>
@@ -3895,35 +3837,6 @@
     
   
   Temporal
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../integrations/inngest/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Inngest
 
     
   </span>
@@ -7654,7 +7567,7 @@ map order is sort priority:</p>
 </code></pre></div>
 <p>A key may instead be an object to control null placement —
 <code>{"dir": "asc", "nulls": "first"}</code> (<code>"first"</code> / <code>"last"</code>). Omitted, nulls sort as
-the smallest value (<code>asc</code> → first, <code>desc</code> → last); some backends (Mongo, Firestore,
+the smallest value (<code>asc</code> → first, <code>desc</code> → last); some backends (Mongo,
 Meilisearch, and search cursors on Postgres) support only that default and reject an
 explicit override. For
 <a href="../../data-events/reading-data/">cursor pagination</a> directions may be mixed — each
@@ -7771,7 +7684,7 @@ to a hub filter.</p>
 </code></pre></div>
 <p>The raised limit holds for the current task, never for a concurrent request. It only
 raises: a spec's higher limit still applies. Generated routes never bind it. A backend's
-own cap still refuses inside the block (Firestore's, below). On Postgres an <code>$in</code> is
+own cap still refuses inside the block. On Postgres an <code>$in</code> is
 bound as one array parameter, so a long list never nears the server's parameter cap.</p>
 <p>The limit is what bounds a caller's filter, so keep the block to your own reads:</p>
 <ul>
@@ -7799,11 +7712,6 @@ The analytics, dynamic-read and inference ports refuse a key their run options
 (<code>AnalyticsRunOptions</code>, <code>DynamicReadOptions</code>, <code>InferenceRunOptions</code>) do not define. Each
 refusal is a <code>precondition</code> naming the key, so a misspelt <code>timeout</code> or <code>row_cap</code> cannot
 run a call without the bound it meant to set.</p>
-<p>A backend can cap a filter lower than any spec's limits. On Firestore an <code>$in</code> takes
-at most 30 values, and a filter at most 30 disjunctions once expanded: an <code>$in</code>
-counts one per value, AND multiplies its parts' counts and OR adds them, so two
-6-value <code>$in</code>s under AND make 36. Either is refused with <code>query_feature_unsupported</code>
-before the query is sent.</p>
 <h2 id="backend-notes">Backend notes<a class="headerlink" href="#backend-notes" title="Permanent link">&para;</a></h2>
 <p>Semantics are shared; rendering is backend-specific. Text-pattern support varies:</p>
 <table>
@@ -7812,7 +7720,6 @@ before the query is sent.</p>
 <th>Operator</th>
 <th>Postgres</th>
 <th>MongoDB</th>
-<th>Firestore</th>
 </tr>
 </thead>
 <tbody>
@@ -7820,19 +7727,16 @@ before the query is sent.</p>
 <td><code>$like</code></td>
 <td><code>LIKE</code></td>
 <td><code>$regex</code></td>
-<td>not supported</td>
 </tr>
 <tr>
 <td><code>$ilike</code></td>
 <td><code>ILIKE</code></td>
 <td><code>$regex</code> + <code>i</code></td>
-<td>not supported</td>
 </tr>
 <tr>
 <td><code>$regex</code></td>
 <td><code>~</code></td>
 <td><code>$regex</code></td>
-<td>not supported</td>
 </tr>
 </tbody>
 </table>

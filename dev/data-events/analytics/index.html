@@ -3464,35 +3464,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../integrations/firestore/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-flame" viewBox="0 0 24 24"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Cloud Firestore
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../integrations/neo4j/" class="md-nav__link">
         
   
@@ -3619,35 +3590,6 @@
     
   
   Meilisearch
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../integrations/bigquery/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-bar-chart-3" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  BigQuery
 
     
   </span>
@@ -4000,35 +3942,6 @@
     
   
   Temporal
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../integrations/inngest/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Inngest
 
     
   </span>
@@ -7163,7 +7076,7 @@ port — <code>run</code> / <code>run_page</code> / <code>run_cursor</code>, plu
     <span class="k">return</span> <span class="nb">list</span><span class="p">(</span><span class="n">page</span><span class="o">.</span><span class="n">hits</span><span class="p">)</span>
 </code></pre></div>
 <p>The physical mapping — the SQL, the warehouse table, the lake source — lives in the wiring,
-below the line. Swap DuckDB-over-Parquet for ClickHouse or BigQuery and the handler doesn't
+below the line. Swap DuckDB-over-Parquet for ClickHouse or Postgres and the handler doesn't
 change.</p>
 <h2 id="ingest">Ingest<a class="headerlink" href="#ingest" title="Permanent link">&para;</a></h2>
 <p>A surface can also be <strong>append-only writable</strong>: declare an <code>ingest</code> model and

@@ -3359,35 +3359,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../../integrations/firestore/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-flame" viewBox="0 0 24 24"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Cloud Firestore
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../../integrations/neo4j/" class="md-nav__link">
         
   
@@ -3514,35 +3485,6 @@
     
   
   Meilisearch
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../../integrations/bigquery/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-bar-chart-3" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  BigQuery
 
     
   </span>
@@ -3895,35 +3837,6 @@
     
   
   Temporal
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../../integrations/inngest/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Inngest
 
     
   </span>
@@ -7258,7 +7171,7 @@ either direction, so the author declares it:</p>
 </tr>
 <tr>
 <td><code>SYSTEM_OF_RECORD</code></td>
-<td>the warehouse holds the only copy — the usual shape when events are ingested straight into ClickHouse or BigQuery. A portable export <strong>refuses</strong>: the query port exposes only your named queries, so there is no full-scan read to carry it with and nothing to rebuild it from. Use your warehouse's own tooling.</td>
+<td>the warehouse holds the only copy — the usual shape when events are ingested straight into ClickHouse or Postgres. A portable export <strong>refuses</strong>: the query port exposes only your named queries, so there is no full-scan read to carry it with and nothing to rebuild it from. Use your warehouse's own tooling.</td>
 </tr>
 <tr>
 <td><code>UNDECLARED</code> <em>(default)</em></td>
@@ -7334,11 +7247,6 @@ enforces it:</p>
 <td>whole seconds, up to <code>ClickHouseConfig.timeout</code></td>
 </tr>
 <tr>
-<td>BigQuery</td>
-<td>how long the client waits for the job: one deadline over the query call, the polling and the results. BigQuery does not stop the job when the wait ends, so cap its cost with <code>maximum_bytes_billed</code></td>
-<td>whole seconds</td>
-</tr>
-<tr>
 <td>DuckDB</td>
 <td>interrupting the query's cursor in process. A wait for a free executor slot counts against it</td>
 <td>any positive value</td>
@@ -7383,11 +7291,6 @@ reach for the <a href="../procedure/">procedures</a> port rather than per-row wr
 <td>ClickHouse</td>
 <td>columnar warehouse</td>
 <td><a href="../../../integrations/clickhouse/">ClickHouse</a></td>
-</tr>
-<tr>
-<td>BigQuery</td>
-<td>serverless warehouse</td>
-<td><a href="../../../integrations/bigquery/">BigQuery</a></td>
 </tr>
 <tr>
 <td>DuckDB</td>

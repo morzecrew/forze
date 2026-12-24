@@ -3592,35 +3592,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../integrations/firestore/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-flame" viewBox="0 0 24 24"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Cloud Firestore
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../integrations/neo4j/" class="md-nav__link">
         
   
@@ -3747,35 +3718,6 @@
     
   
   Meilisearch
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../integrations/bigquery/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-bar-chart-3" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  BigQuery
 
     
   </span>
@@ -4128,35 +4070,6 @@
     
   
   Temporal
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../integrations/inngest/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Inngest
 
     
   </span>
@@ -7412,7 +7325,7 @@ password login, the password). The orchestrator copies it onto <code>AuthnIdenti
 factor check sets it: a login, or a reauthentication of the current session. A refresh or a
 tenant switch carries it unchanged. An API key carries none, and neither does an external IdP's
 token under the shipped verifiers; a custom verifier can set one on its <code>VerifiedAssertion</code>. A
-boundary that rebuilds the identity from ids (<abbr title="Model Context Protocol">MCP</abbr>, Temporal, Inngest, a durable run) drops it. A
+boundary that rebuilds the identity from ids (<abbr title="Model Context Protocol">MCP</abbr>, Temporal, a durable run) drops it. A
 <a href="../../integrations/authn/#step-up">step-up guard</a> reads it.</p>
 <p>This is what keeps the rest of Forze provider-agnostic: your domain, tenancy,
 and authorization code only ever see a <code>UUID</code> principal. Switching from Google
@@ -7877,7 +7790,7 @@ the window is over. The minute covers clock spread between application nodes: a 
 can create a window's key at its very start while a slow node still counts that window at
 its end. The store's own clock offset does not matter. A lapsed key reads as absent at
 once; its storage is reclaimed by Redis itself, or by the purge, TTL index or TTL policy you
-set up on Postgres, Mongo or Firestore. On Postgres, schedule the purge with
+set up on Postgres or Mongo. On Postgres, schedule the purge with
 <code>postgres_counter_purge_lifecycle_step(specs=[CounterSpec(name=LOCKOUT_COUNTER_ROUTE)])</code>; see
 <a href="../../integrations/postgres/#notes">Postgres</a>. On SQLite, each write deletes up to 100 lapsed
 counters of its spec, and <code>sqlite_counter_purge_lifecycle_step</code> deletes those of every spec on

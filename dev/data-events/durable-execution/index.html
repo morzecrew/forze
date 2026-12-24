@@ -3602,35 +3602,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../integrations/firestore/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-flame" viewBox="0 0 24 24"><path d="M12 3q1 4 4 6.5t3 5.5a1 1 0 0 1-14 0 5 5 0 0 1 1-3 1 1 0 0 0 5 0c0-2-1.5-3-1.5-5q0-2 2.5-4"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Cloud Firestore
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../integrations/neo4j/" class="md-nav__link">
         
   
@@ -3757,35 +3728,6 @@
     
   
   Meilisearch
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../integrations/bigquery/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-bar-chart-3" viewBox="0 0 24 24"><path d="M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  BigQuery
 
     
   </span>
@@ -4138,35 +4080,6 @@
     
   
   Temporal
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-                
-              
-                
-                  
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../integrations/inngest/" class="md-nav__link">
-        
-  
-  
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>
-  
-  <span class="md-ellipsis">
-    
-  
-  Inngest
 
     
   </span>
@@ -7409,7 +7322,7 @@ retries a flaky payment, waits on a human approval, and must survive a deploy or
 the middle. In-process <a href="../events-sagas/">sagas</a> coordinate steps <em>within</em> one process;
 <strong>durable execution</strong> runs the orchestration against a store that persists every step — so a
 crash resumes exactly where it left off, not from the top. That store can be an external
-engine (<a href="../../integrations/temporal/">Temporal</a> / <a href="../../integrations/inngest/">Inngest</a>) or
+engine (<a href="../../integrations/temporal/">Temporal</a>) or
 the <a href="#self-hosted-on-your-own-database">self-hosted tier</a> on the database you already
 operate — Postgres or MongoDB.</p>
 <h2 id="the-mental-model-journaled-progress">The mental model: journaled progress<a class="headerlink" href="#the-mental-model-journaled-progress" title="Permanent link">&para;</a></h2>
@@ -7426,8 +7339,8 @@ it was.</p>
   Signals and updates push messages into a running workflow.</li>
 <li><strong>Schedules</strong> — fire a workflow on a cron or interval; the durable counterpart to a
   queue's delayed jobs.</li>
-<li><strong>Functions</strong> — event-triggered work composed of memoized <strong>steps</strong> (the Inngest model;
-  Inngest retries each step; the self-hosted tier runs a step once and can retry the run).</li>
+<li><strong>Functions</strong> — event-triggered work composed of memoized <strong>steps</strong>; the self-hosted
+  tier runs a step once and can retry the run.</li>
 </ul>
 <p>A workflow start returns a handle you observe through the query port:</p>
 <div class="highlight"><pre><span></span><code><span class="n">handle</span> <span class="o">=</span> <span class="k">await</span> <span class="n">workflows</span><span class="o">.</span><span class="n">start</span><span class="p">(</span><span class="n">FulfilOrder</span><span class="p">(</span><span class="n">order_id</span><span class="o">=</span><span class="n">order_id</span><span class="p">),</span> <span class="n">workflow_id</span><span class="o">=</span><span class="sa">f</span><span class="s2">"fulfil-</span><span class="si">{</span><span class="n">order_id</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
@@ -7436,8 +7349,8 @@ it was.</p>
 </code></pre></div>
 <p>A stable <code>workflow_id</code> makes <code>start</code> idempotent — the same id won't launch a second run.</p>
 <h2 id="self-hosted-on-your-own-database">Self-hosted on your own database<a class="headerlink" href="#self-hosted-on-your-own-database" title="Permanent link">&para;</a></h2>
-<p>The external engines are <em>operational</em> dependencies — a Temporal cluster or the Inngest
-service. For the common deployment that runs one database and no engine, the self-hosted
+<p>The external engines are <em>operational</em> dependencies — a Temporal cluster. For the
+common deployment that runs one database and no engine, the self-hosted
 tier gives you the <strong>functions</strong> form (memoized steps + crash recovery) and crash-resumable
 <strong>sagas</strong> on that database, with nothing to stand up. <strong>Postgres and MongoDB both implement
 it</strong>, behind the same ports and the same runner.</p>
@@ -7812,8 +7725,7 @@ run. Requeue quarantined runs before rolling back, or they are left where no sca
 results it wrote in the clear. Each is one source of the deployment's
 <a href="../../identity-tenancy-enc/encryption/#turning-tolerance-off">plaintext declaration</a>:
 <code>durable:run</code> for the run store and <code>durable:step</code> for the step journal, one of each per
-process. An event reaching an Inngest function is not governed yet: the function cannot tell
-whether the event's spec seals, so an unsealed event runs in every mode.</p>
+process.</p>
 <p>Under <code>reject</code>, an unsealed payload raises <code>core.crypto.plaintext_rejected</code> instead of reading.
 A run the recovery scan claims and cannot open for that reason is held and quarantined like one
 whose key is gone. Allow the source until runs written before encryption have finished, or have
@@ -7870,7 +7782,7 @@ SDK in your app.</p>
 from the journal instead of re-running. It is <strong>not</strong> exactly-once for arbitrary side
 effects: a body can run more than once if a worker is reclaimed (its run lease expired
 mid-body) or crashes before the result is journaled — the same at-least-once step guarantee
-as Temporal / DBOS / Inngest. <strong>Keep step bodies idempotent</strong> (use an idempotency key on
+as Temporal / DBOS. <strong>Keep step bodies idempotent</strong> (use an idempotency key on
 external calls) for exactly-once effects. The replay guarantee is checked by
 <a href="../../dst/overview/">deterministic simulation</a>: a seeded crash fault kills a run mid-step, the
 recovery scanner re-invokes it, and the oracle asserts every completed step replays from its
@@ -7945,7 +7857,7 @@ retried in place with backoff before it is journaled — compensation only runs 
 failures or exhausted retries, never a one-off blip. A throttled failure waits at least its
 <code>retry_after</code>; one longer than the schedule's last backoff is journaled at once. This tier is self-hosted only
 (Postgres or MongoDB); a full workflow engine (timers, signals, versioning) is still
-Temporal/Inngest. The relations come from your migrations; their schema and indexes, and
+Temporal. The relations come from your migrations; their schema and indexes, and
 the one index the Mongo run store needs, are in the
 <a href="../../reference/durable-schema/">Durable execution schema</a>. On Postgres, <code>forze schema</code>
 writes those migrations (<a href="../../running-in-prod/upgrading-forze-tables/">Upgrading forze's tables</a>).</p>
@@ -7987,8 +7899,7 @@ skip fires once, when the gap ends (<code>30 2 * * *</code> fires at 03:00 on th
 and a wall time the clocks repeat fires once, at its first occurrence — except an
 every-hour expression, which fires in each real hour, both passes included.</p>
 <p><code>input</code> is what each fire hands the run: a dict or an instance of the spec's <code>args_type</code>,
-checked against it when the spec is declared. On Inngest, <code>tz</code> maps to its <code>TZ=</code> prefix, and an <code>input</code> is refused,
-since an Inngest cron run receives no data.</p>
+checked against it when the spec is declared.</p>
 <p>Auto-registration is <strong>idempotent</strong> — a restart re-uses an unchanged schedule (so it never
 resets <code>next_fire_at</code> and skips a due fire) and re-registers only when the cron or timezone
 changes. A changed <code>input</code> alone replaces the stored input and keeps the next fire.</p>
@@ -7997,7 +7908,7 @@ it fires once and advances to the next future one (no backfill). It's exactly-on
 replicas — each fire enqueues a run keyed <code>{schedule_id}:{fire_epoch}</code> and the next fire is a
 compare-and-set — so, like recovery, it's safe to run on every node. "Now" comes from the
 <code>TimeSource</code> seam, so schedules are deterministic under simulation. Recurring <strong>schedules</strong>
-are self-hosted here; a full engine's timers/signals/versioning are still Temporal/Inngest.</p>
+are self-hosted here; a full engine's timers/signals/versioning are still Temporal.</p>
 <h2 id="when-to-reach-for-it">When to reach for it<a class="headerlink" href="#when-to-reach-for-it" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
