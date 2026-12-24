@@ -63,27 +63,37 @@ Poly1305 optional) — tampering fails the open, it doesn't return garbage.
 
 ### Reading more than one AEAD
 
-An envelope names its AEAD, and a reader maps that name to exactly one suite through a fixed
-table: `AES-256-GCM` to `fzev1/aes-256-gcm` and `ChaCha20-Poly1305` to
-`fzev1/chacha20-poly1305`, or `fzec1/…` for a stream. Any other name is refused with
-`core.crypto.unknown_suite`. The value opens with that suite's AEAD alone, and a failed open is
-never retried under another suite.
+An envelope names its construction by magic, version and suite. Version 1 carries an AEAD
+label mapped through a closed table; version 2 carries a `u16` suite code (frozen:
+`fzev2/…` and `fzec2/…`, both reader generation 2). `parse_envelope` returns a
+`ParsedEnvelope` naming the suite; any unknown code, unknown v1 label, or code from another
+encoding is refused with `core.crypto.unknown_suite`. The full byte layout, suites, AAD
+framing and bounds are in [Envelope format](../reference/envelope-format.md).
 
-Which suites a keyring opens depends on its policy:
+Which suites a keyring opens and writes depends on its policy:
 
-- **No policy:** only the suites of the AEAD it is wired with. A value sealed under the other
-  AEAD raises `core.crypto.algorithm_mismatch`.
-- **A policy** (`CryptoDepsModule(required_crypto=...)`, or `policy=` on a `Keyring` or an
-  `EnvelopeCipher`): its wired AEAD's suites, plus the other framework suites in the policy's
-  `read` set. A deployment moving from AES-256-GCM to ChaCha20-Poly1305 reads both while old
-  values remain. A suite outside the set is refused with `core.crypto.policy_denied`, before any
-  key check or KMS call. A policy without `suites`, such as `COMPATIBLE`, reads both.
-  The wired AEAD's suites open even when the `read` set leaves them out, and the keyring logs
-  a warning naming them: a later release refuses that at wiring, so list them.
+- **No policy:** a reader opens only the v1 suites of the AEAD it is wired with; a value under
+  another AEAD raises `core.crypto.algorithm_mismatch`, and a v2 value is refused too (no
+  policy reads v2).
+- **A policy** (`CryptoDepsModule(required_crypto=…)`, or `policy=` on a `Keyring` or an
+  `EnvelopeCipher`): the read set applies to every suite, including the wired AEAD's own.
+  A deployment migrating between AEADs or from v1 to v2 reads every suite in the set while old
+  values remain; a suite outside it is refused with `core.crypto.policy_denied` before any key
+  check or KMS call. A policy without `suites`, such as `COMPATIBLE`, reads every catalogued
+  envelope suite.
+- **Issue set:** a policy with `suites` names exactly one AEAD-storage suite per framing for
+  writing; wiring refuses an empty or ambiguous set (`core.crypto.policy_declaration`) and an
+  issue suite outside the read set (`core.crypto.policy_denied`, row 29). Without a policy (or
+  with a policy whose `suites` is `None`) the keyring issues the wired AEAD's v1 pair, byte for
+  byte as before. A v2 issue suite is refused while `min_reader_generation` is below its
+  reader generation (`core.crypto.reader_generation_low`); raise `min_reader_generation=2` only
+  when every reader of the deployment's data is generation 2. v1 stays the default.
 
-Writes always seal under the wired AEAD, so the bytes a keyring writes do not depend on the
-policy. `parse_envelope` returns a `ParsedEnvelope` that names the suite, for code that reads
-envelopes itself.
+Version 2 authenticates every header byte, together with the length-framed caller AAD: a
+tampered header, key id, nonce, chunk size or frame flag fails the open. The header is
+tamper-evident, not hidden — key ids stay readable, as in v1. Streams derive each frame's
+nonce from a per-stream nonce and the frame index under a fresh data key per stream, which the
+writer asserts; frames carry no nonce. v1 streams keep their per-frame random nonce.
 
 An AEAD of your own, whose name the table does not know, is refused. Building a keyring or an
 `EnvelopeCipher` over it, or calling a `CryptoDepsModule` wired with it, raises `configuration`

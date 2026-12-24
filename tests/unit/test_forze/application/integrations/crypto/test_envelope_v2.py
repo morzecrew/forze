@@ -774,6 +774,48 @@ async def test_a_seal_refuses_a_wrapped_data_key_over_the_suite_bound_before_wri
     assert await ok.decrypt(await ok.encrypt(b"v", tenant=None)) == b"v"
 
 
+async def test_the_yc_adapter_seal_path_asserts_the_wrapped_key_bound() -> None:
+    pytest.importorskip("yandexcloud")
+    from forze_kms.yc import YcKmsKeyManagement
+    from forze_kms.yc.kernel.client import YcGeneratedDataKey
+
+    @attrs.define(slots=True)
+    class _YcFake:
+        wrapped: bytes
+
+        async def generate_data_key(
+            self, key_id: str, *, algorithm: str = "AES_256"
+        ) -> YcGeneratedDataKey:
+            return YcGeneratedDataKey(
+                plaintext=b"\x03" * 32,
+                ciphertext=self.wrapped,
+                version_id="1",
+            )
+
+        async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+            return b"\x03" * 32
+
+    oversized = YcKmsKeyManagement(client=_YcFake(b"y" * 1025))
+    ring = _ring(
+        AesGcmAead(),
+        kms=oversized,
+        policy=_policy(_V2_AES, _V2_AES),
+        min_reader_generation=2,
+    )
+    with pytest.raises(CoreException) as refused:
+        await ring.encrypt(b"v", tenant=None)
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    in_bound = YcKmsKeyManagement(client=_YcFake(b"y" * 130))
+    ok = _ring(
+        AesGcmAead(),
+        kms=in_bound,
+        policy=_policy(_V2_AES, _V2_AES),
+        min_reader_generation=2,
+    )
+    assert await ok.decrypt(await ok.encrypt(b"v", tenant=None)) == b"v"
+
+
 async def test_a_stream_gets_a_fresh_data_key_never_reused_across_streams() -> None:
     kms = _CountingKms()
     ring = _ring(

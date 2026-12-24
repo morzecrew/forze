@@ -114,3 +114,28 @@ entries:
     Correction to p2#2 max_payload rationale (F3, bot thread PRRT_kwDORWShPc7Ils4c): the earlier rationale citing the storage adapter 8 MiB stream_part_size as a size switch is factually wrong. ObjectStorageAdapter.upload() ALWAYS encrypts whole and upload_stream()/overwrite_stream() ALWAYS encrypt chunked; there is no 8 MiB size switch. The 16 MiB max_payload is a PROPOSED whole-value writer cap enforced at the writer and on parse, not derived from transfer-part size. The bound VALUE (16 MiB) is unchanged and the owner-ratified freeze stands. p2#1/p2#2 are not rewritten (append-only). This corrects the A16 rationale record.
 
     Stage 2 A16 note: row-8 bounds per verdict; YC wrapped-key bound settled analytically (~130 B << 1024 B) and the v2 writer asserts len(wrapped_dek) <= suite.max_wrapped_dek before writing any bytes (whole and chunked), covered by test_a_seal_refuses_a_wrapped_data_key_over_the_suite_bound_before_writing. Recorded requirement: a credential-backed measurement of YC wrapped-key size must be taken and recorded before the first YC-backed deployment issues fzev2/fzec2.
+- n: 7
+  at: "2026-12-24T13:34:02Z"
+  note: |-
+    Stage 2 complete (head after e6a8f865d checkpoint + this docs/fix checkpoint).
+
+    Built:
+    - A8: base/crypto/envelope_v2.py (frozen whole/chunked header, AAD, derived nonce, strict frames, bounds, refusal codes); parse_envelope/ParsedEnvelope gain key_namespace/wrap/associated_prefix (rows 17/30/31); Keyring and EnvelopeCipher read/write v2; Codec, search snapshot, census and storage range reads move to parse_envelope / v2; v1 writer bytes unchanged (fixture test byte-identical).
+    - A9: hypothesis fuzz suite + explicit malformed/truncated/header-flip/frame-cap refusal tests in tests/unit/.../test_envelope_v2.py; all §6 refusal codes covered.
+    - A10: mixed v1/v2 store suite dispatch/downgrade tests; one open attempt per value incl. after failure; suite-code swap refused; no-policy v2 fails closed; generation-1 unpack/pack/chunked reader refuse v2 with envelope_unsupported_scheme / chunked_unsupported_scheme.
+    - A11: row 29 issue-suite-outside-read-set wiring refusal (core.crypto.policy_denied config) and release-B custom-Aead refusal (existing aead_uncatalogued) covered by updated suite dispatch tests.
+    - A16: v2 writer asserts len(wrapped_dek) <= suite.max_wrapped_dek before any bytes (whole/chunked); test includes YcKmsKeyManagement fake-client oversized 1025 B refusal and 130 B in-bound success; credential-backed YC measurement requirement recorded in p2#6 and envelope-format.md.
+    - A17: v2 stream gets a fresh data key per stream via kms.generate_data_key (never cached); test proves two streams call generation twice, use different wrapped keys and stream nonces, and both open.
+    - A18: descriptors codes 37-40 with encoding fzev2/fzec2, framing whole/chunked, reader_generation=2, header_authenticated property, limits; test asserts all, plus generation-1 refusal; issue suite gate min_reader_generation default 1 refuses v2 issue with reader_generation_low, v1 default unchanged.
+    - F1: pages/zensical.toml Reference nav now lists reference/envelope-format.md.
+    - F2: envelope-format.md refusal rows for envelope_unsupported_scheme/chunked_unsupported_scheme now scoped to versions the reader does not support / generation-1 readers.
+    - F3: p2#6 appended correcting the 8 MiB switch rationale; 16 MiB is a proposed whole-value writer cap enforced at writer/parser, value unchanged, freeze stands; p2#1/#2 untouched.
+    - F4: PR #1247 body rewritten to the repo template.
+
+    Verification (targeted changed packages): pytest crypto + base/crypto + contracts/crypto + storage + search + census guard + determinism guard -> 2030 passed, 1 skipped; census baseline untouched (guard green, no drift); v1 fixture suite green; ruff check/format changed Python files clean.
+
+    Deviations/choices:
+    - min_reader_generation minimal gate added to Keyring/CryptoDepsModule/EnvelopeCipher (RFC 0105 P3 formal rollback floor/fleet evidence not built here) to honor row 20; code core.crypto.reader_generation_low.
+    - YC seal bound enforced in the common v2 writer (covers YC and every adapter) rather than editing forze_kms.yc, which is outside the task scope; test exercises the YC adapter path.
+    - key_namespace default derived from key backend crypto_evidence (override via Keyring.key_namespace/CryptoDepsModule.key_namespace); header still carries no tenant/record id.
+    - A12/A13 settle in CI; A15 is the project check; CHANGELOG.md untouched (entry owed post-merge).
