@@ -60,9 +60,13 @@ from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.crypto import (
     ENVELOPE_B64_PREFIX,
     EncryptedEnvelope,
+    ParsedEnvelope,
     is_envelope,
     pack_envelope,
-    unpack_envelope,
+    parse_envelope,
+)
+from forze.base.crypto import (
+    suite as suite_descriptor,
 )
 from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import JsonDict
@@ -143,17 +147,40 @@ def _maybe_envelope(value: str) -> bytes | None:
     return blob if is_envelope(blob) else None
 
 
-def _parse_envelope(value: Any) -> EncryptedEnvelope | None:
+def _parse_envelope(value: Any) -> ParsedEnvelope | None:
     """Parse a stored field value as a Forze envelope, or ``None`` when it is not one.
 
     :raises CoreException: ``validation`` when the value is an envelope (magic present)
-        but malformed — the same error :func:`~forze.base.crypto.unpack_envelope` raises.
+        but malformed — the error :func:`~forze.base.crypto.parse_envelope` raises.
     """
 
     if not isinstance(value, str) or (blob := _maybe_envelope(value)) is None:
         return None
 
-    return unpack_envelope(blob)
+    return parse_envelope(blob)
+
+
+def _v1_alg_for(suite_id: str) -> str:
+    primitive = suite_descriptor(suite_id).primitive
+    return {"aes-256-gcm": "AES-256-GCM", "chacha20-poly1305": "ChaCha20-Poly1305"}[primitive]
+
+
+def envelope_blob(envelope: ParsedEnvelope) -> bytes:
+    """The original packed bytes of a parsed envelope (v2 prefix + payload, or v1 repack)."""
+
+    if envelope.associated_prefix:
+        return envelope.associated_prefix + envelope.ciphertext
+
+    return pack_envelope(
+        EncryptedEnvelope(
+            alg=_v1_alg_for(envelope.suite),
+            key_id=envelope.key_id,
+            key_version=envelope.key_version,
+            nonce=envelope.nonce,
+            wrapped_dek=envelope.wrapped_dek,
+            ciphertext=envelope.ciphertext,
+        )
+    )
 
 
 # ....................... #
@@ -163,7 +190,7 @@ def _parse_envelope(value: Any) -> EncryptedEnvelope | None:
 class _SupportsFieldDecryptSnapshot(Protocol):
     """A field cipher that can snapshot resolved data keys for thread-safe offloaded decrypt."""
 
-    def freeze_decryptor(self, envelopes: Iterable[EncryptedEnvelope]) -> FieldCipherPort: ...
+    def freeze_decryptor(self, envelopes: Iterable[ParsedEnvelope]) -> FieldCipherPort: ...
 
 
 class SupportsScopedDecrypt(Protocol):
@@ -176,7 +203,7 @@ class SupportsScopedDecrypt(Protocol):
 
     def decrypt_envelope_sync(
         self,
-        envelope: EncryptedEnvelope,
+        envelope: ParsedEnvelope,
         *,
         aad: bytes = b"",
         tenant: TenantIdentity | None = None,
@@ -184,7 +211,7 @@ class SupportsScopedDecrypt(Protocol):
 
     def freeze_decryptor(
         self,
-        envelopes: Iterable[EncryptedEnvelope],
+        envelopes: Iterable[ParsedEnvelope],
         *,
         tenant: TenantIdentity | None = None,
     ) -> FieldCipherPort: ...
@@ -219,7 +246,7 @@ _BY_KEYWORD = frozenset({inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parame
 class _SupportsEnvelopeDecrypt(Protocol):
     """A field cipher that opens an envelope the codec already parsed (no second parse)."""
 
-    def decrypt_envelope_sync(self, envelope: EncryptedEnvelope, *, aad: bytes = b"") -> bytes: ...
+    def decrypt_envelope_sync(self, envelope: ParsedEnvelope, *, aad: bytes = b"") -> bytes: ...
 
 
 @runtime_checkable
@@ -236,7 +263,7 @@ class _SupportsSyncPrepass(Protocol):
 
     def ensure_unwrapped_sync(
         self,
-        envelopes: Iterable[EncryptedEnvelope],
+        envelopes: Iterable[ParsedEnvelope],
         *,
         tenant: TenantIdentity | None = None,
     ) -> None: ...
@@ -612,7 +639,7 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             code="core.crypto.plaintext_rejected",
         )
 
-    def _sync_fill_for(self, mapping: JsonDict) -> dict[str, EncryptedEnvelope]:
+    def _sync_fill_for(self, mapping: JsonDict) -> dict[str, ParsedEnvelope]:
         """Run the decrypt pre-pass synchronously for *mapping*'s envelopes.
 
         The synchronous twin of :meth:`prepare_decrypt`, taken only when the cipher
@@ -755,7 +782,7 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
 
     def _open(
         self,
-        envelope: EncryptedEnvelope,
+        envelope: ParsedEnvelope,
         aad: bytes,
         tenant: TenantIdentity | None,
     ) -> bytes:
@@ -770,14 +797,14 @@ class EncryptingModelCodec[T](ModelCodec[T, Any]):
             )
 
         # A cipher that only takes bytes gets the envelope re-packed (byte-identical).
-        return self.cipher.decrypt_sync(pack_envelope(envelope), aad=aad)
+        return self.cipher.decrypt_sync(envelope_blob(envelope), aad=aad)
 
     def _decrypt_field(
         self,
         field: str,
         tenant: TenantIdentity | None,
         mapping: JsonDict,
-        envelope: EncryptedEnvelope,
+        envelope: ParsedEnvelope,
     ) -> bytes:
         """Decrypt one randomized-field envelope, tolerating a binding migration.
 

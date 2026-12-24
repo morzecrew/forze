@@ -92,3 +92,25 @@ entries:
   at: "2026-12-24T12:31:22Z"
   note: |-
     Stage 1 committed on branch sensencajo/forze-53 at 407bcd296 (base d38728af0), pushed fast-forward, PR #1247 opened. Status: done-for-stage-1; waiting for the independent AI crypto-format reviewer verdict (rows 9/10/21 + layout + bounds) and owner ratification (A7). Stage 2 not started.
+- n: 5
+  at: "2026-12-24T13:12:18Z"
+  note: |-
+    GATE CLEARED: independent format review verdict FREEZE (bundled-core/security-auditor expert, not builder), owner ratified the freeze 2026-12-24 (A7 satisfied). Verdict: /home/misery7100/.dsh/sensencajo/projects/forze/reviews/0104-p2-format-review-verdict.md.
+
+    Settled by review (rows 9/10/21 left for the owner to grade in decisions.yaml):
+    - row 9: derived frame nonce stream_nonce XOR zero-extended index, frames carry no nonce; fresh data key per stream is a load-bearing suite invariant, asserted at seal.
+    - row 10: keep forze framing, do not adopt C2SP/Cobblestone.
+    - row 21: no key commitment, deferred to RFC 0106.
+    - row 5: full header bytes in per-frame AAD, no digest.
+    - layout unchanged; suite codes 37-40 collision-free; descriptors encoding fzev2/fzec2 and reader_generation >= 2; v2 flag byte strict {0x00, 0x01}.
+    - A16 replaces A3: YC wrapped bound ~130 B << 1024 B analytically; u16 length makes 1024 B a relaxable parser/writer bound, not persisted bytes; stage 2 must assert len(wrapped) <= suite.max_wrapped_dek at YC seal, and docs/p2 record credential-backed YC measurement before first YC-issued v2. max_payload 16 MiB rationale verified.
+
+    Correction to p2#1 plan typos: actual fixture count is 17 (7 whole + 10 chunked), not 18; chunked max-header body is 1752 B, not 1765 (p2#2 and envelope-format.md already carry 1752).
+
+    Stage 2 starts now: A8 v2 reader/writer + ParsedEnvelope v2 fields; A9 fuzz; A10 dispatch/downgrade/mixed-fleet; A11 row-29 read-set wiring + release-B custom-Aead refusal; A14 docs finalized; A15 project check; A16 YC seal assertion; A17 fresh-DEK-per-stream assertion; A18 descriptor assertions + generation-1 refusal. A12/A13 settle in CI. decisions.yaml untouched (owner grades rows 9/10/21).
+- n: 6
+  at: "2026-12-24T13:31:25Z"
+  note: |-
+    Correction to p2#2 max_payload rationale (F3, bot thread PRRT_kwDORWShPc7Ils4c): the earlier rationale citing the storage adapter 8 MiB stream_part_size as a size switch is factually wrong. ObjectStorageAdapter.upload() ALWAYS encrypts whole and upload_stream()/overwrite_stream() ALWAYS encrypt chunked; there is no 8 MiB size switch. The 16 MiB max_payload is a PROPOSED whole-value writer cap enforced at the writer and on parse, not derived from transfer-part size. The bound VALUE (16 MiB) is unchanged and the owner-ratified freeze stands. p2#1/p2#2 are not rewritten (append-only). This corrects the A16 rationale record.
+
+    Stage 2 A16 note: row-8 bounds per verdict; YC wrapped-key bound settled analytically (~130 B << 1024 B) and the v2 writer asserts len(wrapped_dek) <= suite.max_wrapped_dek before writing any bytes (whole and chunked), covered by test_a_seal_refuses_a_wrapped_data_key_over_the_suite_bound_before_writing. Recorded requirement: a credential-backed measurement of YC wrapped-key size must be taken and recorded before the first YC-backed deployment issues fzev2/fzec2.

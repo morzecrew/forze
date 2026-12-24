@@ -208,6 +208,7 @@ nav = [
     ] },
     { "Reference" = [
         "reference/glossary.md",
+        "reference/envelope-format.md",
         { "Contracts" = [
             "reference/contracts.md",
             "reference/contracts/document.md",

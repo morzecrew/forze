@@ -1,13 +1,13 @@
 ---
 title: Envelope format
 icon: lucide/binary
-summary: The wire layout of FZEv and FZEc envelopes — v1 as shipped and the proposed v2 — with suites, associated data, bounds and golden fixtures
+summary: The wire layout of FZEv and FZEc envelopes — v1 as shipped and the frozen v2 — with suites, associated data, bounds and golden fixtures
 ---
 
 This page is the byte-level specification of the two keyring envelopes: `FZEv` for a value
 sealed whole and `FZEc` for a streamed value. Version 1 is shipped and its golden fixtures
-never change. Version 2 is a proposal awaiting the independent format review and the owner's
-ratification, so its bytes are not yet frozen.
+never change. Version 2 was frozen by an independent crypto-format review and owner
+ratification on 2026-12-24; its golden fixtures never change either.
 
 All integers are big-endian. `uN` is an unsigned integer of `N` bits. `name(uN)` is a `uN`
 length followed by that many bytes. A header is self-describing; a caller needs its key
@@ -25,15 +25,15 @@ table below; a v2 envelope carries the code directly.
 | 2 | `fzev1/chacha20-poly1305` | `FZEv` v1, `alg = "ChaCha20-Poly1305"` | ChaCha20-Poly1305 | whole | 32 / 12 / 16 B |
 | 3 | `fzec1/aes-256-gcm` | `FZEc` v1, `alg = "AES-256-GCM"` | AES-256-GCM | chunked | 32 / 12 / 16 B |
 | 4 | `fzec1/chacha20-poly1305` | `FZEc` v1, `alg = "ChaCha20-Poly1305"` | ChaCha20-Poly1305 | chunked | 32 / 12 / 16 B |
-| 37 (proposed) | `fzev2/aes-256-gcm` | `FZEv` v2, code 37 | AES-256-GCM | whole | 32 / 12 / 16 B |
-| 38 (proposed) | `fzev2/chacha20-poly1305` | `FZEv` v2, code 38 | ChaCha20-Poly1305 | whole | 32 / 12 / 16 B |
-| 39 (proposed) | `fzec2/aes-256-gcm` | `FZEc` v2, code 39 | AES-256-GCM | chunked | 32 / 12 / 16 B |
-| 40 (proposed) | `fzec2/chacha20-poly1305` | `FZEc` v2, code 40 | ChaCha20-Poly1305 | chunked | 32 / 12 / 16 B |
+| 37 | `fzev2/aes-256-gcm` | `FZEv` v2, code 37 | AES-256-GCM | whole | 32 / 12 / 16 B |
+| 38 | `fzev2/chacha20-poly1305` | `FZEv` v2, code 38 | ChaCha20-Poly1305 | whole | 32 / 12 / 16 B |
+| 39 | `fzec2/aes-256-gcm` | `FZEc` v2, code 39 | AES-256-GCM | chunked | 32 / 12 / 16 B |
+| 40 | `fzec2/chacha20-poly1305` | `FZEc` v2, code 40 | ChaCha20-Poly1305 | chunked | 32 / 12 / 16 B |
 
 Codes 37–40 are the next four slots after the released catalogue's 1–36, in the same order as
-the v1 four. They are added to the catalogue only after the format review; an unknown code, a
-code of another encoding, or an unknown v1 label is refused with `core.crypto.unknown_suite`,
-without echoing the value.
+the v1 four, catalogued with the frozen v2 layout. Both v2 encodings have reader generation 2.
+An unknown code, a code of another encoding, or an unknown v1 label is refused with
+`core.crypto.unknown_suite`, without echoing the value.
 
 A reader parses the magic and version first, maps v1 through the closed table or reads the v2
 code, checks the suite against the policy's read set (refusing with `core.crypto.policy_denied`
@@ -81,9 +81,10 @@ frame*: u8 is_final | nonce name(u8) | ciphertext name(u32)
   opens only the frames its range covers plus the last frame to prove the terminator, and
   claims nothing about the frames it did not open.
 
-## Version 2 (proposed)
+## Version 2 (frozen)
 
-Version 2 keeps both magics and writes version byte `2`. Every permissive reader decides
+Version 2 keeps both magics and writes version byte `2`. A generation-1 reader rejects it with
+`envelope_unsupported_scheme` or `chunked_unsupported_scheme`, never as plaintext. Every permissive reader decides
 "envelope or legacy plaintext" from the magic alone, so a new magic would be read as plaintext
 by an old replica; the same magic with a new version makes an old reader raise
 `core.crypto.envelope_unsupported_scheme` or `core.crypto.chunked_unsupported_scheme` instead.
@@ -96,7 +97,7 @@ generation; v1 remains the issue suite and no byte written changes until that ga
 offset  field       encoding
 0       magic       "FZEv" or "FZEc"
 4       version     u8 = 2
-5       suite       u16, a code from the closed catalogue (37–40 for this proposal)
+5       suite       u16, a code from the closed catalogue (37–40 for v2)
 7       header_len  u16, the byte length of `header`; must not exceed the suite's max_header
 9       header      fixed order, every field exactly once
 9+H     payload     ciphertext (whole) or frames (chunked)
@@ -117,7 +118,8 @@ wrapped_dek   name(u16) bytes
 ```
 
 There is no optional extension: a byte left over inside `header` after its last field is
-refused, and a new field means a new suite or a new version. The header never carries a tenant
+refused, and a new field means a new suite or a new version. `wrap` is `0` (provider default)
+today; `1` reserves provider-context binding, which is the opt-in P3 sub-protocol. The header never carries a tenant
 id or a record id — scope is bound through the caller AAD and the provider context, as in v1.
 Purpose and algorithm are implied by the suite. The header is authenticated (tamper-evident),
 not hidden: key ids, including tenant-derived ones under a template directory, stay readable.
@@ -161,7 +163,7 @@ frame:
   final:     u32 plaintext_len (<= chunk_size) | ciphertext of plaintext_len + tag bytes
 ```
 
-- **Derived frame nonce (proposed, row 9):** treat `stream_nonce` as a big-endian 96-bit
+- **Derived frame nonce (settled, row 9):** treat `stream_nonce` as a big-endian 96-bit
   integer and XOR it with the zero-extended big-endian `u64` frame index, re-encoding the
   96-bit result big-endian. Frames carry no nonce. Within one stream the map from index to
   nonce is injective; the suite requires a fresh data key per stream (which the keyring
@@ -189,22 +191,22 @@ frame:
   bad terminator is learned only at the end. Consumers stage output before any irreversible
   effect, in memory or on storage the deployment already trusts, never on an untrusted disk.
 
-### Open for the format review
+### Settled by the format review
 
-Three questions are deliberately not settled by these fixtures:
+The independent crypto-format review and owner ratification settled these on 2026-12-24:
 
-- **Row 5 — header bytes or a header digest in each frame's AAD.** The proposal authenticates
-  every header byte, as written above. The review may substitute a collision-resistant digest
-  of the header, which saves header bytes of AAD per frame at the cost of a collision
-  assumption and a second encoding.
-- **Row 9 — frame nonce strategy.** The proposal is the derived nonce above. The alternative is
-  a random nonce per frame as in v1; it drops `stream_nonce`, adds a `name(u8)` nonce after
-  each frame's flag and grows the stride by the nonce length.
-- **Row 10 — C2SP chunked encryption.** Whether `fzec2` adopts pyca's C2SP recipe instead of
-  the forze framing above. The proposal keeps the forze framing, whose fixed stride suits
-  ranged reads and whose AAD binds the header.
-- **Row 21 — key commitment.** AES-GCM and ChaCha20-Poly1305 are not key-committing; the
-  proposal adds no commitment, relying on a single wrapped key per envelope.
+- **Row 5 — header bytes in per-frame AAD.** Every header byte is authenticated as written
+  above, with no header digest (the extra hashing and collision assumption were not worth the
+  saved bytes).
+- **Row 9 — frame nonce strategy.** The derived nonce above, with a fresh data key per stream
+  as a load-bearing suite invariant asserted by the writer. Random per frame as in v1 was
+  rejected: fixed strides suit ranged reads and the derived map is injective.
+- **Row 10 — C2SP chunked encryption.** Not adopted (pyca's "Cobblestone"): it delegates the
+  key through an HKDF layer forze's KMS-wrapped DEK does not need, fixes 16 KiB chunks, and
+  covers only AES-GCM. The forze framing stays.
+- **Row 21 — key commitment.** No key commitment in `fzev2`/`fzec2`; deferred to RFC 0106's
+  multi-recipient suites. One wrapped key per envelope under the trusted KMS leaves no
+  cross-key ambiguity.
 
 ## Bounds (settled by measurement)
 
@@ -227,7 +229,7 @@ writer ceiling), `max_frames` fixed at 81920, `max_payload` fixed at 16 MiB; `ma
 | `nonce` | 12 B | Suite nonce length; a v2 header declaring another length is refused. |
 | `chunk_size` | `[1, 64 MiB]` | Shipped `DEFAULT_MAX_CHUNK_SIZE` = 67,108,864 B and keyring writer ceiling; default `DEFAULT_CHUNK_SIZE` = 1,048,576 B; tests write down to 32 B, fixtures include 64 B and 1 B. |
 | `max_frames` | 81920 | `ceil(5 TiB / 64 MiB)` = 81920: covers the 5 TiB maximum object size of S3 and GCS at the largest chunk size. Frame indices are 0–81919. |
-| `max_payload` (whole) | 16 MiB | The largest whole-value golden fixture is 64 KiB; the shared storage adapter streams above its 8 MiB transfer part (`stream_part_size` = 8,388,608 B) and `upload_stream` is the chunked path. |
+| `max_payload` (whole) | 16 MiB | A whole-value writer cap (proposed at freeze), enforced at the writer and on parse, not derived from a transfer-part size: `upload()` always encrypts whole and `upload_stream()` always encrypts chunked, with no size switch at 8 MiB. The largest whole-value golden fixture is 64 KiB; larger values use the chunked format. |
 | `wrap` | `0` or `1` | Any other byte is refused. |
 
 Provider-side measurements and limits consulted:
@@ -243,9 +245,12 @@ Provider-side measurements and limits consulted:
   (`0x02 | salt(32) | nonce(12) | ciphertext(32+16)`).
 - **Mock (`forze_mock`):** 32 B XOR wrap.
 - **Yandex Cloud KMS (`forze_kms.yc`):** no emulator and no credentials in this environment,
-  so its opaque `data_key_ciphertext` is unmeasured here. Its adapter only passes the
-  provider's bytes through; the 1 KiB bound is more than five times the largest measured
-  adapter and is left for the format review to confirm.
+  so its opaque `data_key_ciphertext` is unmeasured here. Its symmetric data-key ciphertext is
+  analytically about 130 B (version id 36 B + IV + 32 B key + tag), far under the 1 KiB bound;
+  the bound has a `u16` length prefix and is a relaxable parser/writer bound, not persisted
+  bytes. The v2 writer asserts `len(wrapped_dek) <= suite.max_wrapped_dek` before writing any
+  bytes, so an over-bound YC blob is refused at seal. A credential-backed measurement is
+  required before the first YC-backed deployment issues `fzev2`/`fzec2`.
 - **Storage I/O:** S3 requires non-final multipart parts of at least 5 MiB and accepts
   objects up to 5 TiB; GCS accepts objects up to 5 TiB and composes at most 32 sources per
   call. The shared adapter transfers in `stream_part_size` = 8 MiB parts and reads a chunked
@@ -267,8 +272,8 @@ print their wrapped-key sizes.
 |---|---|---|
 | `core.crypto.envelope_bad_magic` | `validation` | an `FZEv` blob without the magic |
 | `core.crypto.chunked_bad_magic` | `validation` | an `FZEc` blob without the magic |
-| `core.crypto.envelope_unsupported_scheme` | `validation` | an `FZEv` version other than 1 (a v2 value on a generation-1 reader included) |
-| `core.crypto.chunked_unsupported_scheme` | `validation` | an `FZEc` version other than 1 |
+| `core.crypto.envelope_unsupported_scheme` | `validation` | an `FZEv` version the reader does not support (a generation-1 reader refuses every v2 value this way) |
+| `core.crypto.chunked_unsupported_scheme` | `validation` | an `FZEc` version the reader does not support (a generation-1 reader refuses every v2 stream this way) |
 | `core.crypto.envelope_truncated` / `core.crypto.chunked_truncated` | `validation` | a cut in the header, a missing final frame, or a cut inside a frame |
 | `core.crypto.envelope_bad_encoding` / `core.crypto.chunked_bad_encoding` | `validation` | a text field that is not valid UTF-8 |
 | `core.crypto.envelope_field_too_large` / `core.crypto.chunked_field_too_large` | `validation` | a v1 field longer than its length prefix |
@@ -291,11 +296,10 @@ is the review. Each case has two files:
 | Version | Location | Status |
 |---|---|---|
 | v1 | `tests/support/envelope_v1/` | Shipped; never changes. Every build opens every fixture and `pack_envelope(unpack_envelope(b)) == b` holds byte for byte. |
-| v2 | `tests/support/envelope_v2/` | Proposed; freezes only after the independent review and owner ratification. Covers both AEADs, whole and chunked, empty and 64 KiB values, one/several frames, an exact chunk multiple, maximum-size headers for both framings, and a stream at the frame cap. |
+| v2 | `tests/support/envelope_v2/` | Frozen by the independent review and owner ratification (2026-12-24); never changes. Covers both AEADs, whole and chunked, empty and 64 KiB values, one/several frames, an exact chunk multiple, maximum-size headers for both framings, and a stream at the frame cap. |
 
 The v2 fixtures are built by a clean-room generator in `tests/support/envelope_v2` (it uses
-`cryptography` directly and nothing from `forze`'s writer, which does not exist yet). Reproduce
-them with:
+`cryptography` directly and nothing from `forze`'s writer). Reproduce them with:
 
 ```bash
 PYTHONPATH=$PWD/src:$PWD/tests .venv/bin/python -m tests.support.envelope_v2

@@ -334,34 +334,52 @@ class TestAKeyringUnderAPolicy:
         assert (kms.unwrapped, directory.reads) == (0, 0)
 
     @pytest.mark.parametrize(
-        ("suites", "reads_the_other"),
-        [({"issue": _CHACHA, "read": _CHACHA}, True), ({"issue": _AES}, False), ({}, False)],
-        ids=["reads-the-other-only", "no-read-key", "no-operation"],
+        ("suites", "code"),
+        [
+            ({"issue": _AES, "read": _CHACHA}, "core.crypto.policy_denied"),
+            ({"issue": _AES}, "core.crypto.policy_denied"),
+            ({}, "core.crypto.policy_declaration"),
+        ],
+        ids=["issue-outside-read", "no-read-key", "no-operation"],
     )
-    async def test_the_wired_aead_s_own_suites_open_whatever_the_read_set_says(
-        self, suites: dict[str, frozenset[str]], reads_the_other: bool
+    def test_wiring_refuses_an_issue_suite_outside_the_read_set_or_missing(
+        self, suites: dict[str, frozenset[str]], code: str
+    ) -> None:
+        with pytest.raises(CoreException) as refused:
+            _ring(
+                AesGcmAead(), MockKeyManagement(), policy=CryptoPolicy(name="narrow", suites=suites)
+            )
+
+        assert refused.value.kind is ExceptionKind.CONFIGURATION
+        assert _code(refused) == code
+
+    async def test_the_issue_set_selects_the_writer_suite_and_the_read_set_applies_to_every_suite(
+        self,
     ) -> None:
         kms = MockKeyManagement()
-        ring = _ring(AesGcmAead(), kms, policy=CryptoPolicy(name="narrow", suites=suites))
+        ring = _ring(
+            AesGcmAead(),
+            kms,
+            policy=CryptoPolicy(name="writes-chacha", suites={"issue": _CHACHA, "read": _CHACHA}),
+        )
         sealed = await ring.encrypt(b"own", tenant=None)
         stream = await _drain(
             ring.encrypt_stream(_one(b"own stream"), tenant=None, chunk_size=64)  # type: ignore[arg-type]
         )
 
-        # Its own writes always read back: refusing them would refuse what it just sealed.
+        # The policy's issue suite, not the wired AEAD, is what the keyring writes.
+        assert parse_envelope(sealed).suite == "fzev1/chacha20-poly1305"
+        assert stream[:5] == b"FZEc\x01"
         assert await ring.decrypt(sealed) == b"own"
         assert await _drain(ring.decrypt_stream(_one(stream))) == b"own stream"
 
-        other = await _ring(ChaCha20Poly1305Aead(), kms).encrypt(b"other", tenant=None)
+        # The read set now covers the wired AEAD's suites too.
+        other = await _ring(AesGcmAead(), kms).encrypt(b"other", tenant=None)
 
-        if reads_the_other:
-            assert await ring.decrypt(other) == b"other"
+        with pytest.raises(CoreException) as refused:
+            await ring.decrypt(other)
 
-        else:
-            with pytest.raises(CoreException) as refused:
-                await ring.decrypt(other)
-
-            assert _code(refused) == "core.crypto.policy_denied"
+        assert _code(refused) == "core.crypto.policy_denied"
 
     def test_its_aead_and_policy_are_fixed_once_built(self) -> None:
         ring = _ring(AesGcmAead(), policy=_READS_BOTH)
@@ -563,32 +581,28 @@ class TestAnUncataloguedAead:
 
 
 class TestAReadSetThatLeavesOutTheReadersOwnSuites:
-    async def test_is_warned_about_naming_each_suite_left_out_and_still_opens_them(
-        self, warnings: MagicMock
-    ) -> None:
-        ring = _ring(ChaCha20Poly1305Aead(), policy=_READS_ALL_BUT_CHUNKED_CHACHA)
-        EnvelopeCipher(kms=MockKeyManagement(), aead=ChaCha20Poly1305Aead(), policy=_READS_AES)
-
-        assert [c.args[1:] for c in warnings.warning.call_args_list] == [
-            ("reads-all-but-one", "fzec1/chacha20-poly1305", "ChaCha20-Poly1305"),
-            (
-                "reads-aes",
-                "fzev1/chacha20-poly1305, fzec1/chacha20-poly1305",
-                "ChaCha20-Poly1305",
-            ),
-        ]
-        assert "later release refuses this" in warnings.warning.call_args_list[0].args[0]
-        assert await ring.decrypt(await ring.encrypt(b"v", tenant=None)) == b"v"
-
-    def test_a_read_set_with_the_readers_own_suites_is_not_warned_about(
-        self, warnings: MagicMock
-    ) -> None:
+    def test_a_read_set_with_matching_issue_suites_is_accepted(self, warnings: MagicMock) -> None:
         _ring(AesGcmAead(), policy=_READS_AES)
         _ring(AesGcmAead(), policy=_READS_ALL_BUT_CHUNKED_CHACHA)
         _ring(ChaCha20Poly1305Aead(), policy=_READS_BOTH)
         EnvelopeCipher(kms=MockKeyManagement(), aead=AesGcmAead(), policy=_READS_AES)
 
         assert warnings.warning.call_args_list == []
+
+    def test_an_issue_suite_outside_the_read_set_is_refused_at_wiring(self) -> None:
+        outside = CryptoPolicy(name="issue-outside-read", suites={"issue": _CHACHA, "read": _AES})
+
+        with pytest.raises(CoreException) as refused:
+            _ring(ChaCha20Poly1305Aead(), policy=outside)
+
+        assert refused.value.kind is ExceptionKind.CONFIGURATION
+        assert _code(refused) == "core.crypto.policy_denied"
+
+        with pytest.raises(CoreException) as crypt:
+            EnvelopeCipher(kms=MockKeyManagement(), aead=ChaCha20Poly1305Aead(), policy=outside)
+
+        assert crypt.value.kind is ExceptionKind.CONFIGURATION
+        assert _code(crypt) == "core.crypto.policy_denied"
 
 
 # ....................... #

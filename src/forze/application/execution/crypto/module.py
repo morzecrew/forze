@@ -239,6 +239,14 @@ class CryptoDepsModule:
     :class:`Keyring.max_chunk_size`). Raise it only to read objects written with a larger
     chunk."""
 
+    min_reader_generation: int = 1
+    """The lowest reader generation every reader of this deployment's data runs. An issue
+    suite needing a higher generation, such as v2 at generation 2, is refused at wiring until
+    this is raised; v1 stays the default issue suite."""
+
+    key_namespace: str | None = None
+    """Provider namespace written into v2 headers; derived from the key backend when omitted."""
+
     deterministic_root: bytes | None = attrs.field(default=None, repr=False)
     """Stable root secret (>= 32 bytes) enabling searchable (deterministic) fields.
 
@@ -388,6 +396,8 @@ class CryptoDepsModule:
             max_chunk_size=self.max_chunk_size,
             policy=self.required_crypto,
             floor=floor,
+            min_reader_generation=self.min_reader_generation,
+            key_namespace=self.key_namespace,
         )
 
         deps: dict[DepKey[Any], Any] = {

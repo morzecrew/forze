@@ -85,8 +85,15 @@ class _KeyedCipher:
 
     # ....................... #
 
-    def seal(self, *, plaintext: bytes, aad: bytes = b"") -> tuple[bytes, bytes]:
-        nonce = secure_random_bytes(_NONCE_SIZE)
+    def seal(
+        self,
+        *,
+        plaintext: bytes,
+        aad: bytes = b"",
+        nonce: bytes | None = None,
+    ) -> tuple[bytes, bytes]:
+        if nonce is None:
+            nonce = secure_random_bytes(_NONCE_SIZE)
 
         return nonce, self._cipher.encrypt(nonce, plaintext, aad)
 
@@ -151,11 +158,13 @@ class AesGcmAead:
         key: bytes,
         plaintext: bytes,
         aad: bytes = b"",
+        nonce: bytes | None = None,
     ) -> tuple[bytes, bytes]:
         if len(key) != _AES_256_KEY_SIZE:
             raise _seal_key_unsupported(len(key))
 
-        nonce = secure_random_bytes(_NONCE_SIZE)
+        if nonce is None:
+            nonce = secure_random_bytes(_NONCE_SIZE)
         ciphertext = AESGCM(key).encrypt(nonce, plaintext, aad)
 
         return nonce, ciphertext
@@ -224,8 +233,10 @@ class ChaCha20Poly1305Aead:
         key: bytes,
         plaintext: bytes,
         aad: bytes = b"",
+        nonce: bytes | None = None,
     ) -> tuple[bytes, bytes]:
-        nonce = secure_random_bytes(_NONCE_SIZE)
+        if nonce is None:
+            nonce = secure_random_bytes(_NONCE_SIZE)
         ciphertext = ChaCha20Poly1305(key).encrypt(nonce, plaintext, aad)
 
         return nonce, ciphertext

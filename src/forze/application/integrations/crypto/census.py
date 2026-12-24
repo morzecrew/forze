@@ -31,9 +31,12 @@ from forze.application.contracts.querying import resolved_cursor_limit
 from forze.base.crypto import (
     MAX_CHUNK_SIZE,
     EncryptedEnvelope,
+    ParsedEnvelope,
     SuiteId,
     is_chunked_envelope,
     is_envelope,
+    parse_chunked_header_v2,
+    parse_envelope,
     unpack_chunked_header,
     unpack_envelope,
     v1_suite,
@@ -164,7 +167,7 @@ class EnvelopeCensus:
     def fields(
         self,
         surface: str,
-        envelopes: Sequence[EncryptedEnvelope],
+        envelopes: Sequence[EncryptedEnvelope | ParsedEnvelope],
         values: Iterable[Any],
         item: object = None,
     ) -> None:
@@ -180,7 +183,17 @@ class EnvelopeCensus:
         present = sum(value is not None for value in values)
 
         for envelope in envelopes:
-            self._envelope(surface, envelope.alg, envelope.key_id, envelope.key_version)
+            if isinstance(envelope, ParsedEnvelope):
+                self.envelopes[
+                    CensusEntry(
+                        surface=surface,
+                        suite=SuiteId(envelope.suite),
+                        key_id=envelope.key_id,
+                        key_version=envelope.key_version,
+                    )
+                ] += 1
+            else:
+                self._envelope(surface, envelope.alg, envelope.key_id, envelope.key_version)
 
         if present > len(envelopes):
             self.plaintext[surface] += present - len(envelopes)
@@ -230,10 +243,28 @@ def classify(surface: str, blob: bytes) -> Observation:
 
     try:
         if is_chunked_envelope(blob):
+            if len(blob) >= 5 and blob[4] == 2:
+                h2, _ = parse_chunked_header_v2(blob, max_chunk_size=MAX_CHUNK_SIZE)
+                return CensusEntry(
+                    surface=surface,
+                    suite=SuiteId(h2.suite),
+                    key_id=h2.key_id,
+                    key_version=h2.key_version,
+                )
+
             header, _ = unpack_chunked_header(blob, max_chunk_size=MAX_CHUNK_SIZE)
             return _entry(surface, header.alg, header.key_id, header.key_version, True)
 
         if is_envelope(blob):
+            if len(blob) >= 5 and blob[4] == 2:
+                parsed = parse_envelope(blob)
+                return CensusEntry(
+                    surface=surface,
+                    suite=SuiteId(parsed.suite),
+                    key_id=parsed.key_id,
+                    key_version=parsed.key_version,
+                )
+
             envelope = unpack_envelope(blob)
             return _entry(surface, envelope.alg, envelope.key_id, envelope.key_version)
 

@@ -19,6 +19,7 @@ from typing import final
 import attrs
 
 from ..exceptions import exc
+from .envelope_v2 import PROVIDER_DEFAULT, WrapScheme, parse_whole_fields
 from .suites import SuiteId, v1_suite
 
 # ----------------------- #
@@ -280,6 +281,15 @@ class ParsedEnvelope:
     ciphertext: bytes
     """AEAD ciphertext, tag included."""
 
+    key_namespace: str | None = None
+    """Provider namespace of the key identity; ``None`` for v1."""
+
+    wrap: WrapScheme = PROVIDER_DEFAULT
+    """How the data key was wrapped; ``PROVIDER_DEFAULT`` for v1."""
+
+    associated_prefix: bytes = b""
+    """Every v2 byte before the payload, authenticated with the caller AAD; ``b""`` for v1."""
+
 
 # ....................... #
 
@@ -298,6 +308,35 @@ def parse_envelope(blob: bytes) -> ParsedEnvelope:
         the table, without echoing it.
     """
 
+    if not is_envelope(blob):
+        raise exc.validation(
+            "Not a Forze envelope (missing magic marker)",
+            code="core.crypto.envelope_bad_magic",
+        )
+
+    if len(blob) < _HEADER.size:
+        raise exc.validation(
+            "Truncated envelope: missing header",
+            code="core.crypto.envelope_truncated",
+            details={"size": len(blob)},
+        )
+
+    if blob[_HEADER.size - 1] == 2:
+        fields = parse_whole_fields(blob)
+        descriptor = fields["descriptor"]
+
+        return ParsedEnvelope(
+            suite=descriptor.id,  # type: ignore[union-attr]
+            key_namespace=fields["key_namespace"],  # type: ignore[arg-type]
+            key_id=fields["key_id"],  # type: ignore[arg-type]
+            key_version=fields["key_version"],  # type: ignore[arg-type]
+            wrap=fields["wrap"],  # type: ignore[arg-type]
+            wrapped_dek=fields["wrapped_dek"],  # type: ignore[arg-type]
+            nonce=fields["nonce"],  # type: ignore[arg-type]
+            associated_prefix=fields["associated_prefix"],  # type: ignore[arg-type]
+            ciphertext=fields["ciphertext"],  # type: ignore[arg-type]
+        )
+
     envelope = unpack_envelope(blob)
 
     return ParsedEnvelope(
@@ -307,4 +346,7 @@ def parse_envelope(blob: bytes) -> ParsedEnvelope:
         nonce=envelope.nonce,
         wrapped_dek=envelope.wrapped_dek,
         ciphertext=envelope.ciphertext,
+        key_namespace=None,
+        wrap=PROVIDER_DEFAULT,
+        associated_prefix=b"",
     )

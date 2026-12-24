@@ -69,6 +69,9 @@ SuiteId = NewType("SuiteId", str)
 
 Compared byte for byte and never normalized: ``FZEV1/AES-256-GCM`` is unknown, not lowered."""
 
+CRYPTO_READER_GENERATION: Final[int] = 2
+"""The envelope suites this build can read: v1 and v2 (RFC 0104 P2)."""
+
 # ....................... #
 
 
@@ -205,6 +208,47 @@ def _v1_aead(code: int, encoding: str, framing: str, primitive: str) -> SuiteDes
         reader_generation=1,
         parameters=_AEAD_SIZES,
         properties=frozenset({CryptoProperty.KEY_256}),
+        leakage=frozenset({"length"}),
+    )
+
+
+_V2_LIMITS_WHOLE: Final[Mapping[str, int]] = {
+    "max_header": 2048,
+    "key_ns": 128,
+    "key_id": 512,
+    "key_version": 64,
+    "wrapped_dek": 1024,
+    "max_payload": 16 << 20,
+}
+_V2_LIMITS_CHUNKED: Final[Mapping[str, int]] = {
+    "max_header": 2048,
+    "key_ns": 128,
+    "key_id": 512,
+    "key_version": 64,
+    "wrapped_dek": 1024,
+    "max_chunk_size": 64 << 20,
+    "max_frames": 81920,
+}
+
+
+def _v2_aead(code: int, encoding: str, framing: str, primitive: str) -> SuiteDescriptor:
+    # Both v2 formats authenticate every byte before the payload: the whole value as one AAD,
+    # a chunk together with its index and final flag.
+    transcript = "header+aad" if framing == "whole" else "header+aad+chunk-index+final"
+
+    return SuiteDescriptor(
+        id=SuiteId(f"{encoding}/{primitive}"),
+        code=code,
+        purpose=CryptoPurpose.AEAD_STORAGE,
+        primitive=primitive,
+        encoding=encoding,
+        framing=framing,
+        transcript=transcript,
+        key_role="data_key",
+        reader_generation=2,
+        parameters=_AEAD_SIZES,
+        limits=_V2_LIMITS_WHOLE if framing == "whole" else _V2_LIMITS_CHUNKED,
+        properties=frozenset({CryptoProperty.KEY_256, CryptoProperty.HEADER_AUTHENTICATED}),
         leakage=frozenset({"length"}),
     )
 
@@ -369,6 +413,10 @@ _SUITES: Final[tuple[SuiteDescriptor, ...]] = (
     _token_signature(34, "cose", "ml-dsa-44", "ml-dsa-44"),
     _token_signature(35, "cose", "ml-dsa-65", "ml-dsa-65"),
     _token_signature(36, "cose", "ml-dsa-87", "ml-dsa-87"),
+    _v2_aead(37, "fzev2", "whole", "aes-256-gcm"),
+    _v2_aead(38, "fzev2", "whole", "chacha20-poly1305"),
+    _v2_aead(39, "fzec2", "chunked", "aes-256-gcm"),
+    _v2_aead(40, "fzec2", "chunked", "chacha20-poly1305"),
 )
 
 SUITE_CATALOGUE: Final[Mapping[SuiteId, SuiteDescriptor]] = MappingProxyType(
