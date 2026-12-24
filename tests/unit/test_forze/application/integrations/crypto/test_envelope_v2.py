@@ -941,3 +941,458 @@ def test_an_oversized_v2_payload_is_refused_before_the_payload_is_sliced() -> No
 
         parse_whole_fields(guarded)  # type: ignore[arg-type]
     assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+
+# ....................... #
+# Branch coverage for the v2 helpers and their callers (tests only)
+
+
+def test_v2_header_helper_error_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    import forze.base.crypto.envelope_v2 as ev2
+    from forze.base.crypto import SuiteId
+
+    descriptor = SUITE_CATALOGUE[SuiteId("fzev2/aes-256-gcm")]
+    chunked = SUITE_CATALOGUE[SuiteId("fzec2/aes-256-gcm")]
+
+    with pytest.raises(CoreException) as refused:
+        raise ev2._field_too_large("too large")
+    assert _code(refused) == "core.crypto.envelope_field_too_large"
+
+    with pytest.raises(CoreException) as refused:
+        ev2._encode_text("\ud800", name="key_id", limit=10, encoding="utf-8", chunked=False)
+    assert _code(refused) == "core.crypto.envelope_bad_encoding"
+
+    with pytest.raises(CoreException) as refused:
+        ev2._encode_text("abcdef", name="key_id", limit=2, encoding="ascii", chunked=False)
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    with pytest.raises(CoreException) as refused:
+        ev2._take(b"xx", 2, 1, 2, chunked=False, field="field")
+    assert _code(refused) == "core.crypto.envelope_truncated"
+
+    with pytest.raises(CoreException) as refused:
+        ev2._prefix(ev2.MAGIC_WHOLE, descriptor, b"x" * (descriptor.limits["max_header"] + 1))
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    class _Huge:
+        def __len__(self) -> int:
+            return 0x100000000
+
+    with pytest.raises(CoreException) as refused:
+        ev2.whole_aad(b"header", _Huge())  # type: ignore[arg-type]
+    assert _code(refused) == "core.crypto.envelope_field_too_large"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.pack_whole_header(
+            descriptor,
+            key_namespace="ns",
+            key_id="k",
+            key_version=None,
+            wrapped_dek=b"w" * 32,
+            nonce=b"short",
+        )
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_whole_fields(b"FZEv")
+    assert _code(refused) == "core.crypto.envelope_truncated"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_whole_fields(b"XXXX\x02")
+    assert _code(refused) == "core.crypto.envelope_bad_magic"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_whole_fields(b"FZEv\x01")
+    assert _code(refused) == "core.crypto.envelope_unsupported_scheme"
+
+    oversized_header = (
+        b"FZEv\x02"
+        + struct.pack(">H", descriptor.code)
+        + struct.pack(">H", descriptor.limits["max_header"] + 1)
+    )
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_whole_fields(oversized_header)
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    no_wrap = b"FZEv\x02" + struct.pack(">H", descriptor.code) + struct.pack(">H", 4)
+    no_wrap += b"\x00\x00\x00\x00"
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_whole_fields(no_wrap)
+    assert _code(refused) == "core.crypto.envelope_truncated"
+
+    # Chunked header helper branches.
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_chunked_header_v2(b"")
+    assert _code(refused) == "core.crypto.chunked_truncated"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_chunked_header_v2(b"XXXX\x02")
+    assert _code(refused) == "core.crypto.chunked_bad_magic"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_chunked_header_v2(b"FZEc\x01")
+    assert _code(refused) == "core.crypto.chunked_unsupported_scheme"
+
+    oversized_chunked = (
+        b"FZEc\x02"
+        + struct.pack(">H", chunked.code)
+        + struct.pack(">H", chunked.limits["max_header"] + 1)
+    )
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_chunked_header_v2(oversized_chunked)
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    no_wrap_chunked = b"FZEc\x02" + struct.pack(">H", chunked.code) + struct.pack(">H", 4)
+    no_wrap_chunked += b"\x00\x00\x00\x00"
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_chunked_header_v2(no_wrap_chunked)
+    assert _code(refused) == "core.crypto.chunked_truncated"
+
+    no_chunk_size = b"FZEc\x02" + struct.pack(">H", chunked.code) + struct.pack(">H", 7)
+    no_chunk_size += b"\x00\x00\x00\x00\x00\x00\x00"
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_chunked_header_v2(no_chunk_size)
+    assert _code(refused) == "core.crypto.chunked_truncated"
+
+    for blob in (
+        _builder_chunked(key_id=b"k" * 513, frames=b""),
+        _builder_chunked(key_version=b"v" * 65, frames=b""),
+        _builder_chunked(chunk_size=0, frames=b""),
+        _builder_chunked(stream_nonce=b"n" * 11, frames=b""),
+    ):
+        with pytest.raises(CoreException):
+            ev2.parse_chunked_header_v2(blob)
+
+    # Writer-side chunk size and stream nonce bounds.
+    with pytest.raises(CoreException) as refused:
+        ev2.pack_chunked_header_v2(
+            chunked,
+            key_namespace="ns",
+            key_id="k",
+            key_version=None,
+            wrapped_dek=b"w" * 32,
+            chunk_size=0,
+            stream_nonce=b"n" * 12,
+        )
+    assert _code(refused) == "core.crypto.chunked_bad_chunk_size"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.pack_chunked_header_v2(
+            chunked,
+            key_namespace="ns",
+            key_id="k",
+            key_version=None,
+            wrapped_dek=b"w" * 32,
+            chunk_size=4,
+            stream_nonce=b"n" * 11,
+        )
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    # Smaller max_chunk_size takes the limit branch.
+    header, _ = ev2.parse_chunked_header_v2(
+        _builder_chunked(chunk_size=4, frames=b""), max_chunk_size=8
+    )
+    assert header.chunk_size == 4
+
+    with pytest.raises(CoreException) as refused:
+        ev2.chunk_frame_nonce(b"n" * 12, -1)
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.chunk_frame_aad(b"h", _Huge(), index=0, is_final=False)  # type: ignore[arg-type]
+    assert _code(refused) == "core.crypto.envelope_field_too_large"
+
+    frame_header, _ = ev2.parse_chunked_header_v2(
+        _builder_chunked(frames=b"\x01\x00\x00\x00\x00" + b"c" * 16)
+    )
+
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_frame_v2(b"", 0, header=frame_header)
+    assert _code(refused) == "core.crypto.chunked_truncated"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_frame_v2(b"\x01\x00", 0, header=frame_header)
+    assert _code(refused) == "core.crypto.chunked_truncated"
+
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_frame_v2(b"\x00\x00", 0, header=frame_header)
+    assert _code(refused) == "core.crypto.chunked_truncated"
+
+    monkeypatch.setattr(ev2, "_frame_from", lambda *_args, **_kw: None)
+    with pytest.raises(CoreException) as refused:
+        ev2.parse_frame_v2(b"x", 0, header=frame_header)
+    assert refused.value.kind is ExceptionKind.INTERNAL
+
+    reader = ev2.ChunkedStreamReaderV2()
+    assert list(reader.take_frames()) == []
+
+    blob = _builder_chunked(frames=b"\x01\x00\x00\x00\x00" + b"c" * 16)
+    reader.feed(blob)
+    assert reader.take_header() is not None
+
+    with pytest.raises(CoreException) as refused:
+        reader.take_header()
+    assert refused.value.kind is ExceptionKind.INTERNAL
+
+
+def test_cipher_helper_branch_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    from forze.application.contracts.crypto import cipher as cipher_module
+    from forze.base.crypto import SuiteId
+
+    assert cipher_module._policy_names_aead(None) is False
+    assert cipher_module._policy_names_aead(CryptoPolicy(name="no-suites", mode="report")) is False
+
+    descriptor = SUITE_CATALOGUE[SuiteId("fzev2/aes-256-gcm")]
+
+    unknown_primitive = attrs.evolve(descriptor, primitive="rot13")
+    with pytest.raises(CoreException) as refused:
+        cipher_module._opener_for(unknown_primitive, AesGcmAead())
+    assert _code(refused) == "core.crypto.aead_uncatalogued"
+
+    whole_only = _policy(frozenset({"fzev2/aes-256-gcm"}), frozenset({"fzev2/aes-256-gcm"}))
+    dispatch = cipher_module.SuiteDispatch(
+        AesGcmAead(),
+        whole_only,
+        min_reader_generation=2,
+        require_chunked_issue=False,
+    )
+    assert dispatch.issue_chunked is None
+
+    for bad_generation in (0, -1, True):
+        with pytest.raises(CoreException) as refused:
+            cipher_module.SuiteDispatch(AesGcmAead(), min_reader_generation=bad_generation)
+        assert _code(refused) == "core.crypto.policy_declaration"
+
+    original = cipher_module._select_issue
+    monkeypatch.setattr(cipher_module, "_select_issue", lambda _d, _f: None)
+    with pytest.raises(CoreException) as refused:
+        cipher_module.SuiteDispatch(AesGcmAead())
+    assert refused.value.kind is ExceptionKind.INTERNAL
+    monkeypatch.setattr(cipher_module, "_select_issue", original)
+
+    with pytest.raises(CoreException) as refused:
+        cipher_module.SuiteDispatch(AesGcmAead()).aead_for("rot13", chunked=False)
+    assert _code(refused) == "core.crypto.unknown_suite"
+
+
+def test_aead_signature_failure_and_explicit_nonce_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import forze.base.crypto.aead as aead_module
+    from forze.application.integrations.crypto.codec import envelope_blob
+    from forze.base.crypto import ParsedEnvelope
+    from forze.base.crypto import parse_envelope as _parse_envelope
+
+    def _broken_signature(_method: object) -> object:
+        raise ValueError("no signature")
+
+    monkeypatch.setattr(aead_module, "inspect", SimpleNamespace(signature=_broken_signature))
+    assert aead_module._accepts_nonce(lambda: None) is False
+
+    nonce = b"n" * 12
+    key = b"k" * 32
+    nonce_out, ciphertext = ChaCha20Poly1305Aead.seal(
+        key=key, plaintext=b"x", aad=b"a", nonce=nonce
+    )
+    assert nonce_out == nonce
+    assert ChaCha20Poly1305Aead.open(key=key, nonce=nonce, ciphertext=ciphertext, aad=b"a") == b"x"
+    assert _parse_envelope
+
+    parsed = ParsedEnvelope(
+        suite="fzev2/aes-256-gcm",
+        key_id="k",
+        key_version=None,
+        nonce=b"n" * 12,
+        wrapped_dek=b"w" * 32,
+        ciphertext=b"payload",
+        associated_prefix=b"prefix",
+    )
+    assert envelope_blob(parsed) == b"prefixpayload"
+
+
+def test_census_counts_encrypted_envelopes_and_classifies_v2() -> None:
+    from forze.application.integrations.crypto.census import EnvelopeCensus, classify
+    from forze.base.crypto import EncryptedEnvelope
+
+    census = EnvelopeCensus()
+    envelope = EncryptedEnvelope(
+        alg="AES-256-GCM",
+        key_id="k",
+        key_version="1",
+        nonce=b"n" * 12,
+        wrapped_dek=b"w" * 32,
+        ciphertext=b"c",
+    )
+    census.fields("surface", [envelope], [b"c"])
+    assert census.envelopes
+
+    for name in ("fzev2-aes-256-gcm", "fzec2-aes-256-gcm-one-frame"):
+        blob, _ = load_v2(next(c for c in V2_CASES if c.name == name))
+        observation = classify("surface", blob)
+        assert observation is not None and observation != "plaintext"
+        assert observation.suite is not None
+
+
+async def test_envelope_cipher_v2_payload_bound_and_keyring_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from forze.application.contracts.crypto import cipher as cipher_module
+    from forze.base.crypto import SuiteId
+
+    policy = _policy(_V2_AES, _V2_AES)
+    cipher = EnvelopeCipher(
+        kms=MockKeyManagement(),
+        aead=AesGcmAead(),
+        policy=policy,
+        min_reader_generation=2,
+    )
+    with pytest.raises(CoreException) as refused:
+        await cipher.encrypt(
+            b"x" * ((16 << 20) + 1),
+            key_ref=KeyRef(key_id="cmk"),
+            aad=b"a",
+        )
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    ring = _ring(AesGcmAead(), policy=policy, min_reader_generation=2)
+    issue = SUITE_CATALOGUE[SuiteId("fzev2/aes-256-gcm")]
+    with pytest.raises(CoreException) as refused:
+        ring._refuse_v2_payload(issue, (16 << 20) + 1)
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    whole_only = _policy(frozenset({"fzev2/aes-256-gcm"}), frozenset({"fzev2/aes-256-gcm"}))
+    suites = cipher_module.SuiteDispatch(
+        AesGcmAead(),
+        whole_only,
+        min_reader_generation=2,
+        require_chunked_issue=False,
+    )
+    fake = SimpleNamespace(_suites=suites, kms=MockKeyManagement())
+    with pytest.raises(CoreException) as refused:
+        Keyring.crypto_evidence(fake)  # type: ignore[arg-type]
+    assert refused.value.kind is ExceptionKind.INTERNAL
+
+    async def _empty() -> AsyncIterator[bytes]:
+        if False:
+            yield b""
+
+    with pytest.raises(CoreException) as refused:
+        await anext(Keyring.encrypt_stream(fake, _empty(), tenant=None))  # type: ignore[arg-type]
+    assert refused.value.kind is ExceptionKind.INTERNAL
+
+    # v1 opener's parse_frame path.
+    case = next(c for c in V1_CASES if c.framing == "chunked")
+    blob, _ = load_v1(case)
+    v1_ring = _ring(
+        case.aead(),
+        kms=_FixtureKms(case.data_key),
+        directory=StaticKeyDirectory(KeyRef(key_id="fixture-kek")),
+        min_reader_generation=1,
+    )
+    v1_opener = await v1_ring.open_chunked_stream(blob, aad=case.aad)
+    frame, end = v1_opener.parse_frame(blob, v1_opener.header_len)
+    assert frame is not None and end > v1_opener.header_len
+
+    # v2 opener with its parsed header absent: both parse_frame and open_frame refuse.
+    v2_case = next(c for c in V2_CASES if c.name == "fzec2-aes-256-gcm-one-frame")
+    v2_blob, _ = load_v2(v2_case)
+    v2_ring = _ring(
+        AesGcmAead(),
+        kms=_FixtureKms(v2_case.data_key),
+        directory=StaticKeyDirectory(KeyRef(key_id=v2_case.key_id, version=v2_case.key_version)),
+        policy=policy,
+        min_reader_generation=2,
+    )
+    v2_opener = await v2_ring.open_chunked_stream(v2_blob, aad=v2_case.aad)
+    stripped = attrs.evolve(v2_opener, v2_header=None)
+    with pytest.raises(CoreException) as refused:
+        stripped.parse_frame(b"", 0)
+    assert refused.value.kind is ExceptionKind.INTERNAL
+    with pytest.raises(CoreException) as refused:
+        stripped.open_frame(0, None)
+    assert refused.value.kind is ExceptionKind.INTERNAL
+
+    # Fresh v2 stream, then an unwrap failure in decrypt_stream is re-raised after the fence.
+    class _FailUnwrapKms(MockKeyManagement):
+        async def unwrap_data_key(self, *, wrapped: bytes, key_ref: KeyRef) -> bytes:
+            raise ValueError("unwrap boom")
+
+    writer = _ring(AesGcmAead(), policy=policy, min_reader_generation=2)
+
+    async def _two() -> AsyncIterator[bytes]:
+        yield b"a"
+        yield b"b"
+
+    stream = await _drain(writer.encrypt_stream(_two(), tenant=None, aad=b"", chunk_size=1))
+    reader = _ring(
+        AesGcmAead(),
+        kms=_FailUnwrapKms(),
+        policy=policy,
+        min_reader_generation=2,
+    )
+    with pytest.raises(ValueError, match="unwrap boom"):
+        await _drain(reader.decrypt_stream(_one(stream), aad=b""))
+
+    # v2 stream chunk budget refusal.
+    from forze.application.contracts.crypto import DataKeyBudget
+
+    budget_ring = _ring(
+        AesGcmAead(),
+        policy=policy,
+        min_reader_generation=2,
+        budget=DataKeyBudget(stream_max_chunks=1),
+    )
+    with pytest.raises(CoreException) as refused:
+        await _drain(budget_ring.encrypt_stream(_two(), tenant=None, aad=b"", chunk_size=1))
+    assert _code(refused) == "core.crypto.value_over_budget"
+
+    # v2 max_frames on write, using an evolved descriptor in the catalogue for this ring.
+    descriptor = SUITE_CATALOGUE[SuiteId("fzec2/aes-256-gcm")]
+    evolved = attrs.evolve(descriptor, limits={**descriptor.limits, "max_frames": 1})
+    patched = {**SUITE_CATALOGUE, descriptor.id: evolved}
+    monkeypatch.setattr(cipher_module, "SUITE_CATALOGUE", patched)
+    frames_ring = _ring(AesGcmAead(), policy=policy, min_reader_generation=2)
+    with pytest.raises(CoreException) as refused:
+        await _drain(frames_ring.encrypt_stream(_two(), tenant=None, aad=b"", chunk_size=1))
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    # v2 max_frames on read, with the parsed header's max_frames lowered.
+    import forze.base.crypto.envelope_v2 as ev2
+
+    original = ev2.suite_by_code
+
+    def _lower(code: int, *, encoding: str) -> object:
+        if code == descriptor.code and encoding == "fzec2":
+            return evolved
+        return original(code, encoding=encoding)
+
+    monkeypatch.setattr(ev2, "suite_by_code", _lower)
+    with pytest.raises(CoreException) as refused:
+        await _drain(writer.decrypt_stream(_one(stream), aad=b""))
+    assert _code(refused) == "core.crypto.envelope_noncanonical"
+
+    # Chunked input keeps the loop iterating after the header is taken; trailing bytes refuse.
+    monkeypatch.setattr(ev2, "suite_by_code", original)
+
+    async def _chunks(data: bytes) -> AsyncIterator[bytes]:
+        for start in range(0, len(data), 7):
+            yield data[start : start + 7]
+
+    plain = await _drain(
+        _ring(AesGcmAead(), policy=policy, min_reader_generation=2).decrypt_stream(
+            _chunks(stream), aad=b""
+        )
+    )
+    assert plain == b"ab"
+
+    with pytest.raises(CoreException) as refused:
+        await _drain(
+            _ring(AesGcmAead(), policy=policy, min_reader_generation=2).decrypt_stream(
+                _one(stream + b"\x00"), aad=b""
+            )
+        )
+    assert _code(refused) == "core.crypto.chunked_trailing_data"

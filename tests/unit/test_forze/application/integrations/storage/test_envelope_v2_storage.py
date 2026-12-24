@@ -201,3 +201,163 @@ async def test_a_v1_only_opener_still_serves_a_chunked_range(localfs: LocalFsCli
     )
     ranged = await wrapped.download_range(stored.key, start=10, end=130)
     assert ranged.data == data[10:131]
+
+
+# ....................... #
+# Branch coverage for the v2 storage range guards (tests only)
+
+
+def test_short_v2_chunked_prefix_is_recognized_as_short() -> None:
+    from forze.application.integrations.storage.adapter import _header_short
+
+    assert _header_short(bytearray(b"FZEc\x02" + b"x" * 3)) is True
+
+
+async def test_v2_chunked_range_guard_branches(
+    localfs: LocalFsClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    adapter = _adapter(localfs, AesGcmAead())
+
+    async def _call(
+        range_adapter: ObjectStorageAdapter,
+        opener: object,
+        raw_total: int,
+        start: int = 0,
+        end: int | None = 0,
+    ) -> object:
+        return await range_adapter._chunked_download_range_v2(  # type: ignore[attr-defined]
+            "bucket",
+            "k",
+            start=start,
+            end=end,
+            raw_total=raw_total,
+            content_type="x",
+            filename="f",
+            opener=opener,
+            etag="e",
+        )
+
+    # frame_stride absent on a v2 opener.
+    with pytest.raises(CoreException):
+        await _call(
+            adapter,
+            SimpleNamespace(header_len=0, chunk_size=64, tag_size=16, frame_stride=None),
+            100,
+        )
+
+    # Payload shorter than one final-frame floor.
+    with pytest.raises(CoreException) as refused:
+        await _call(
+            adapter,
+            SimpleNamespace(header_len=0, chunk_size=1, tag_size=16, frame_stride=18),
+            5,
+        )
+    assert refused.value.code == "core.crypto.chunked_truncated"
+
+    # Frames do not match the header chunk size.
+    with pytest.raises(CoreException) as refused:
+        await _call(
+            adapter,
+            SimpleNamespace(header_len=0, chunk_size=1, tag_size=16, frame_stride=18),
+            24,
+        )
+    assert refused.value.code == "core.crypto.chunked_bad_chunk_size"
+
+    # Final frame length disagrees with the opened plaintext length.
+    async def _wrong_last(_self: object, *_args: object, **_kw: object) -> tuple[bytes, int]:
+        return b"x", 99
+
+    monkeypatch.setattr(type(adapter), "_open_chunk_at_v2", _wrong_last)
+    with pytest.raises(CoreException) as refused:
+        await _call(
+            adapter,
+            SimpleNamespace(header_len=0, chunk_size=64, tag_size=16, frame_stride=81),
+            85,
+        )
+    assert refused.value.code == "core.crypto.chunked_bad_chunk_size"
+
+    # Start at or past the plaintext total.
+    async def _right_last(_self: object, *_args: object, **_kw: object) -> tuple[bytes, int]:
+        return b"x", 22
+
+    monkeypatch.setattr(type(adapter), "_open_chunk_at_v2", _right_last)
+    with pytest.raises(CoreException):
+        await _call(
+            adapter,
+            SimpleNamespace(header_len=0, chunk_size=64, tag_size=16, frame_stride=81),
+            22,
+            start=1,
+        )
+
+
+async def test_v2_open_chunk_at_guard_branches(
+    localfs: LocalFsClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    adapter = _adapter(localfs, AesGcmAead())
+    await localfs.upload_bytes("bucket", "raw", b"x" * 100, content_type="application/octet-stream")
+    etag = (await localfs.head_object("bucket", "raw")).etag
+
+    async def _open(
+        opener: object, index: int = 0, last_index: int = 0, raw_total: int = 100, stride: int = 10
+    ) -> tuple[bytes, int]:
+        return await adapter._open_chunk_at_v2(  # type: ignore[attr-defined]
+            "bucket", "raw", opener, stride, index, last_index, raw_total, etag
+        )
+
+    # Missing parsed header.
+    with pytest.raises(CoreException):
+        await _open(SimpleNamespace(v2_header=None, header_len=0))
+
+    # Index at or past the header's max_frames.
+    with pytest.raises(CoreException) as refused:
+        await _open(
+            SimpleNamespace(
+                v2_header=SimpleNamespace(max_frames=0),
+                header_len=0,
+            )
+        )
+    assert refused.value.code == "core.crypto.envelope_noncanonical"
+
+    # Frame offset past the stored object length.
+    with pytest.raises(CoreException) as refused:
+        await _open(
+            SimpleNamespace(
+                v2_header=SimpleNamespace(max_frames=99),
+                header_len=100,
+            ),
+            index=1,
+            raw_total=50,
+        )
+    assert refused.value.code == "core.crypto.chunked_truncated"
+
+    class _FakeOpener:
+        def __init__(self, frame: object, frame_len: int = 5) -> None:
+            self.v2_header = SimpleNamespace(max_frames=99)
+            self.header_len = 0
+            self._frame = frame
+            self._frame_len = frame_len
+
+        def parse_frame(self, _data: bytes, _offset: int = 0) -> tuple[object, int]:
+            return self._frame, self._frame_len
+
+        def open_frame(self, _index: int, _frame: object) -> bytes:
+            return b""
+
+    # Last stored frame is not final.
+    with pytest.raises(CoreException) as refused:
+        await _open(_FakeOpener(SimpleNamespace(is_final=False)), index=0, last_index=0)
+    assert refused.value.code == "core.crypto.chunked_truncated"
+
+    # A non-last frame is final.
+    with pytest.raises(CoreException) as refused:
+        await _open(_FakeOpener(SimpleNamespace(is_final=True)), index=0, last_index=1)
+    assert refused.value.code == "core.crypto.chunked_trailing_data"
+
+    # Trailing bytes after the final frame.
+    with pytest.raises(CoreException) as refused:
+        await _open(_FakeOpener(SimpleNamespace(is_final=True), frame_len=5), index=0, last_index=0)
+    assert refused.value.code == "core.crypto.chunked_trailing_data"

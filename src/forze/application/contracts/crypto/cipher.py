@@ -283,6 +283,14 @@ class SuiteDispatch:
     )
     """The whole and chunked issue suites selected once at construction."""
 
+    _readable_whole: frozenset[SuiteId] = attrs.field(
+        init=False,
+        repr=False,
+        eq=False,
+        default=attrs.Factory(lambda self: frozenset(self._table[0]), takes_self=True),
+    )
+    """The readable whole-value suite ids, materialized once at construction."""
+
     # ....................... #
 
     @property
@@ -295,7 +303,7 @@ class SuiteDispatch:
 
     @property
     def readable_whole(self) -> frozenset[SuiteId]:
-        return frozenset(self._table[0])
+        return self._readable_whole
 
     def opener_for_issue(self, descriptor: SuiteDescriptor) -> Aead:
         return _opener_for(descriptor, self.aead)

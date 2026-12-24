@@ -170,3 +170,12 @@ entries:
   at: "2026-12-24T14:25:21Z"
   note: |-
     Frozen-setattr hook fix: replaced SuiteDispatch._issue_whole/_issue_chunked + __attrs_post_init__ object.__setattr__ writes with one computed-once _issues tuple field using attrs.Factory(_resolve_issues, takes_self=True), mirroring _table. _resolve_issues preserves validation order and _select_issue semantics (catalogue -> min_reader_generation type/positive -> build generation -> whole then chunked issue selection); issue_whole/issue_chunked read the frozen tuple. Checks: pre-commit no-frozen-setattr-bypass -> Passed; mypy src -> Success 0 errors; vulture -> 0 findings; ruff check/format clean; targeted suite_dispatch/envelope/keyring tests -> 247 passed.
+- n: 12
+  at: "2026-12-24T15:15:41Z"
+  note: |-
+    Round F12/F13 at 03235ea5e:
+    - F12 perf: precomputed SuiteDispatch.readable_whole via attrs.Factory(lambda self: frozenset(self._table[0]), takes_self=True) (no object.__setattr__) and removed the double v1 parse allocation in parse_envelope (shared _unpack_v1_fields builds ParsedEnvelope directly and skips duplicate header checks). Local A/B via pytest-benchmark on test_keyring_field_batch_decrypt, min of rounds: @03235ea5e (before fix) [1000] 12.3620 ms / [10000] 125.7315 ms; after fix [1000] 10.7842 ms / [10000] 112.2042 ms (about -12.8% / -10.8%; back to the CI base scale 10.7234/111.3899). Freeze bytes, dispatch/refusal semantics unchanged; targeted suite-dispatch/envelope/keyring tests 247 passed.
+    - F13 coverage tests-only: added branch tests for envelope_v2 helpers, cipher/keyring/census/codec/aead/ciphers branches and storage v2 range guards. Local branch-aware full-hit diff measurement (coverage --branch over crypto/base-crypto/crypto-contracts/storage/search/assurance/security-floor/authn-evidence packages; codecov-style full-hit = executed and no missing branch arc on the line) -> 840/840 = 100.00% (>=97%, above 96.89% target); 2210 passed, 1 skipped. No source changes beyond F12, no thresholds/baselines/CHANGELOG edits.
+    - Local quality: ruff check+format clean, mypy src -> Success 0 errors, vulture -> 0 findings, pre-commit no-frozen-setattr-bypass -> Passed.
+    - BEHIND main: merge-base d38728af0; origin/main adds only 2edd58c86 changing CHANGELOG.md (+2), so no branch update needed.
+    - p2 note appended.
