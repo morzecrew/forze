@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Final, final
@@ -159,7 +159,7 @@ def _canonical(value: Any) -> Any:
     if isinstance(value, Enum):
         return value.value
 
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {
             str(key): _canonical(item)
             for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))

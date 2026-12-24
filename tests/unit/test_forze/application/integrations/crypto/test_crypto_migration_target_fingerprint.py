@@ -2,24 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
+from enum import Enum
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from forze.application.contracts.crypto import KeyRef, StaticKeyDirectory
-from forze.application.contracts.durable.function import (
-    DurableRunContext,
-    bind_durable_run,
-    reset_durable_run,
-)
 from forze.application.contracts.resilience import BackoffStrategy, RetryStrategy
 from forze.application.execution import CryptoDepsModule
 from forze.base.exceptions import CoreException, ExceptionKind, exc
-from forze.base.primitives import utcnow
 from forze.testing import context_from_deps
 from forze_kits.aggregates.crypto_migration import (
     CryptoMigrationDriver,
@@ -34,7 +28,6 @@ from forze_kits.integrations.durable import (
     DurableFunctionRunner,
     DurableKitsDepsModule,
     DurableScheduler,
-    resolve_durable_run_store,
 )
 from forze_mock import MockDepsModule, MockKeyManagement, MockState
 from tests.support.crypto_migration_conformance import (
@@ -160,7 +153,7 @@ async def test_poc_a_migration_resume_refuses_changed_surface_config() -> None:
 # #1242 target-config fingerprint
 
 
-from forze_kits.aggregates.crypto_migration import (  # noqa: E402
+from forze_kits.aggregates.crypto_migration import (
     CryptoMigrationVerifyRequestDTO,
     ExpirySurface,
     NoPathSurface,
@@ -376,6 +369,75 @@ async def test_a2_legacy_row_still_refuses_suite_or_key_change() -> None:
     with pytest.raises(CoreException) as caught:
         await driver.execute(ctx, "legacy-bad")
     assert caught.value.code == "crypto_migration.resume_target_mismatch"
+
+
+# #1242 mapping canonicalization
+
+
+def test_a2_mapping_proxy_and_nested_mappings_canonicalize_by_content() -> None:
+    def driver_with(filters: Any) -> CryptoMigrationDriver:
+        surface = DocumentSurface(
+            name="people",
+            query=object(),
+            command=object(),
+            to_update=lambda doc: doc,
+            filters=filters,
+        )
+        return _driver_from(surfaces=[surface])
+
+    forward = MappingProxyType(
+        {
+            "$values": MappingProxyType({"tenant": "a", "enabled": True}),
+            "nested": {"z": 1, "a": MappingProxyType({"y": 2, "x": 3})},
+        }
+    )
+    reversed_order = MappingProxyType(
+        {
+            "nested": {"a": MappingProxyType({"x": 3, "y": 2}), "z": 1},
+            "$values": MappingProxyType({"enabled": True, "tenant": "a"}),
+        }
+    )
+    plain = {
+        "$values": {"tenant": "a", "enabled": True},
+        "nested": {"z": 1, "a": {"y": 2, "x": 3}},
+    }
+
+    assert (
+        driver_with(forward)._target_fingerprint()
+        == driver_with(reversed_order)._target_fingerprint()
+    )
+    assert driver_with(forward)._target_fingerprint() == driver_with(plain)._target_fingerprint()
+
+
+def test_a2_canonical_handles_all_supported_value_shapes() -> None:
+    import attrs
+
+    from forze_kits.aggregates.crypto_migration.driver import _canonical
+
+    @attrs.define
+    class Sample:
+        x: int = 1
+
+    class Payload(BaseModel):
+        a: int = 1
+
+    class Color(Enum):
+        RED = "red"
+
+    assert _canonical(None) is None
+    assert _canonical(True) is True
+    assert _canonical(datetime(2026, 1, 1, tzinfo=UTC)) == "2026-01-01T00:00:00+00:00"
+    assert _canonical(timedelta(seconds=5)) == 5.0
+    assert _canonical(Color.RED) == "red"
+    assert _canonical(MappingProxyType({"b": 2, "a": 1})) == {"a": 1, "b": 2}
+    assert _canonical([1, {"b": 2}]) == [1, {"b": 2}]
+    assert _canonical((1, {"b": 2})) == [1, {"b": 2}]
+    assert _canonical({2, 1}) == [1, 2]
+    assert _canonical(frozenset({2, 1})) == [1, 2]
+    assert _canonical(Sample()) == {"x": 1}
+    assert _canonical(Payload()) == {"a": 1}
+    fallback = _canonical(SimpleNamespace(value=1))
+    assert fallback.startswith("types.SimpleNamespace:namespace(value=1)")
 
 
 # ....................... #
