@@ -411,6 +411,52 @@ class TestExecute:
         assert "s0" not in row_text
         assert "secret" not in row_text
 
+    async def test_second_start_is_refused_while_one_migration_runs(self) -> None:
+        state = MockState()
+        _old_store(state)
+        driver = _driver([_doc_surface(_new_store(state))])
+        ctx = _ctx(state)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="busy",
+                status="running",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(CoreException) as caught:
+            await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="busy"))
+        assert caught.value.code == "crypto_migration.already_running"
+
+    async def test_a_durable_run_reclaimed_by_recovery_continues_from_the_record(
+        self,
+    ) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 3)
+        new_people = _new_store(state)
+        durable_registry, runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)])
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="recover",
+                status="running",
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        await runner.enqueue(ctx, "crypto_migration.execute", {"migration_id": "recover"})
+        assert await runner.recover(ctx, limit=5) == 1
+        row = await store.find_migration("recover")
+        assert row is not None and row.status == "completed"
+        assert row.surfaces[0].rewritten == 3
+
     async def test_read_back_detects_a_write_that_changed_a_field(self) -> None:
         state = MockState()
         people = _old_store(state)
@@ -507,6 +553,7 @@ class TestVerify:
         assert not report.passed
         assert "unreadable" in surface.failures
         assert "plaintext" in surface.failures
+        assert surface.envelopes
         assert [(item.id, item.code) for item in surface.unreadable_items] == [
             (str(ids[0]), "core.crypto.aead_auth_failed")
         ]

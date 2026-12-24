@@ -35,7 +35,7 @@ calls counts and listings only.
 | Document specs with encrypted fields | rewrite | `reencrypt_documents`; the application supplies `to_update` |
 | Storage specs with encryption | rewrite | `reencrypt_objects` per prefix |
 | Sealed series | rewrite | `SeriesAdminPort.reencrypt`; quarantined rows count as unreadable |
-| Sealed SQLite documents | rewrite | `reencrypt_documents`; ineffective for sealed rows until RFC 0092 P2 |
+| Sealed SQLite documents | no path | no `reencrypt` until RFC 0092 P2; keep the old key and report a finding |
 | Sealed SQLite token key and counters | no path | keep the old key; reported as a finding |
 | Outbox, broker messages, idempotency results, caches, snapshots, durable payloads | expiry | aged out under configured retention |
 | Temporal histories | expiry or no path | no path unless the deployment declares the retention |
@@ -71,6 +71,22 @@ date.
 Verify's result speaks only for the deployment's own surfaces. Archives, exports, backups
 and copies a third party took are outside its view and are listed as legacy copies needing
 the old key until retired.
+
+## Reader rollout and the minimum generation
+
+Readers come before writers. Raise every reader — replicas, workers, the CLI, restore tooling,
+portability import and offline clients — to the target before any write issues it. Set
+`min_reader_generation` to the lowest generation every reader can read; wiring refuses an issue
+suite above it and refuses a build below it. Where a fleet is wired, its reported generation is
+the evidence; readers outside any fleet are covered by an `Exempt` with a reason, never assumed
+(reader-gate wiring and the fleet finding arrive with P3).
+
+## Dual read, single write
+
+During the migration the policy lists the old and new suites under `read` and only the new one
+under `issue`; the directory names the old key as previous. Rewrites are in place, so no secret
+exists in both forms. Verify never proves anything about a writer still sealing under the old key:
+move writers to the new key before the verify that closes the migration.
 
 ## Cutover
 

@@ -6,6 +6,7 @@ from .driver import (
     CryptoMigrationDriver,
 )
 from .dto import (
+    CryptoMigrationEnvelopeCountDTO,
     CryptoMigrationNoPathExceptionDTO,
     CryptoMigrationPlanDTO,
     CryptoMigrationPlanRequestDTO,
@@ -48,6 +49,7 @@ from .surfaces import (
     ExpirySurface,
     NoPathSurface,
     ObjectSurface,
+    SeriesSurface,
     SurfaceClass,
 )
 
@@ -59,6 +61,7 @@ __all__ = [
     "DEFAULT_MIGRATION_FUNCTION",
     "DEFAULT_MAX_CONCURRENCY",
     "CryptoMigrationDriver",
+    "CryptoMigrationEnvelopeCountDTO",
     "CryptoMigrationKernelOp",
     "CryptoMigrationNoPathExceptionDTO",
     "CryptoMigrationPlanDTO",
@@ -85,6 +88,7 @@ __all__ = [
     "MigrationRecordStore",
     "NoPathSurface",
     "ObjectSurface",
+    "SeriesSurface",
     "PlanCryptoMigration",
     "StartCryptoMigration",
     "StatusCryptoMigration",

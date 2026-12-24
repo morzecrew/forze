@@ -10,8 +10,11 @@ from typing import Any, Final, final
 import attrs
 
 from forze.application.contracts.crypto import (
+    CryptoEvidence,
     CryptoEvidenceDepKey,
     CryptoFinding,
+    CryptoPurpose,
+    EvidenceLevel,
     KeyRef,
     SuiteId,
 )
@@ -23,21 +26,26 @@ from forze.application.contracts.resilience import (
 from forze.application.execution import ExecutionContext
 from forze.application.execution.resilience.backoff import compute_delay, retry_after
 from forze.application.integrations.crypto import (
-    VerifyReport,
-    record_verify_evidence,
     reencrypt_documents,
     reencrypt_objects,
     verify_documents,
+    verify_evidence,
     verify_objects,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import current_entropy_source, utcnow
+from forze_kits.integrations._logger import logger
 from forze_kits.integrations.durable import (
     DurableFunctionRegistry,
     resolve_durable_runner,
 )
+from forze_kits.integrations.progress import (
+    build_job_progress_projector,
+    build_progress_reporter,
+)
 
 from .dto import (
+    CryptoMigrationEnvelopeCountDTO,
     CryptoMigrationNoPathExceptionDTO,
     CryptoMigrationPlanDTO,
     CryptoMigrationPlanRequestDTO,
@@ -66,6 +74,7 @@ from .surfaces import (
     ExpirySurface,
     NoPathSurface,
     ObjectSurface,
+    SeriesSurface,
     SurfaceClass,
 )
 
@@ -218,6 +227,7 @@ class CryptoMigrationDriver:
     retry: RetryStrategy = attrs.field(factory=lambda: DEFAULT_THROTTLE_RETRY)
     compromised_key: KeyRef | None = None
     compromised_at: datetime | None = None
+    evidence_ttl: timedelta = timedelta(hours=1)
 
     # ....................... #
 
@@ -261,6 +271,15 @@ class CryptoMigrationDriver:
                         surface_class=SurfaceClass.REWRITE.value,
                         owner=surface.owner,
                         count=await self._object_count(surface),
+                    )
+                )
+
+            elif isinstance(surface, SeriesSurface):
+                planned.append(
+                    CryptoMigrationSurfacePlanDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        owner=surface.owner,
                     )
                 )
 
@@ -383,9 +402,15 @@ class CryptoMigrationDriver:
             if ctx.deps.exists(CryptoEvidenceDepKey)
             else None
         )
-        pending_evidence: list[tuple[str, VerifyReport]] = []
+        pending_evidence: list[CryptoEvidence] = []
         results: list[CryptoMigrationVerifySurfaceDTO] = []
         exceptions = {entry.surface: entry for entry in request.no_path_exceptions}
+        record = (
+            await self._store(ctx).find_migration(request.migration_id)
+            if request.migration_id is not None
+            else None
+        )
+        expires_at = now + self.evidence_ttl
 
         for surface in selected:
             if isinstance(surface, DocumentSurface):
@@ -397,7 +422,15 @@ class CryptoMigrationDriver:
                     chunk_size=surface.chunk_size,
                     retry_throttled=retry,
                 )
-                pending_evidence.append((surface.name, report))
+                pending_evidence.append(
+                    verify_evidence(
+                        surface.name,
+                        report,
+                        target_suite=target_suite,
+                        observed_at=now,
+                        expires_at=expires_at,
+                    )
+                )
                 results.append(
                     CryptoMigrationVerifySurfaceDTO(
                         name=surface.name,
@@ -405,6 +438,15 @@ class CryptoMigrationDriver:
                         verifier="verify_documents",
                         passed=report.passed,
                         failures=list(report.failures),
+                        envelopes=[
+                            CryptoMigrationEnvelopeCountDTO(
+                                suite=entry.suite,
+                                key_id=entry.key_id,
+                                key_version=entry.key_version,
+                                count=count,
+                            )
+                            for entry, count in report.envelopes.items()
+                        ],
                         read=report.read,
                         new=report.new,
                         gone=report.gone,
@@ -434,7 +476,15 @@ class CryptoMigrationDriver:
                     page_size=surface.page_size,
                     retry_throttled=retry,
                 )
-                pending_evidence.append((surface.name, report))
+                pending_evidence.append(
+                    verify_evidence(
+                        surface.name,
+                        report,
+                        target_suite=target_suite,
+                        observed_at=now,
+                        expires_at=expires_at,
+                    )
+                )
                 results.append(
                     CryptoMigrationVerifySurfaceDTO(
                         name=surface.name,
@@ -442,6 +492,15 @@ class CryptoMigrationDriver:
                         verifier="verify_objects",
                         passed=report.passed,
                         failures=list(report.failures),
+                        envelopes=[
+                            CryptoMigrationEnvelopeCountDTO(
+                                suite=entry.suite,
+                                key_id=entry.key_id,
+                                key_version=entry.key_version,
+                                count=count,
+                            )
+                            for entry, count in report.envelopes.items()
+                        ],
                         read=report.read,
                         new=report.new,
                         gone=report.gone,
@@ -462,11 +521,35 @@ class CryptoMigrationDriver:
                     )
                 )
 
+            elif isinstance(surface, SeriesSurface):
+                results.append(
+                    CryptoMigrationVerifySurfaceDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        verifier="none",
+                        passed=False,
+                        failures=["series_verify_unavailable"],
+                    )
+                )
+                pending_evidence.append(
+                    self._surface_evidence(
+                        surface.name,
+                        target_suite=target_suite,
+                        verification="not_run",
+                        observed_at=now,
+                        expires_at=expires_at,
+                        limitation=True,
+                    )
+                )
+
             elif isinstance(surface, ExpirySurface):
                 horizon = surface.horizon(now)
 
                 if surface.retention is None:
-                    passed = self._no_path_exception_ok(surface.name, exceptions, now)
+                    if not surface.old_suite_used:
+                        passed = True
+                    else:
+                        passed = self._no_path_exception_ok(surface.name, exceptions, now)
                     results.append(
                         CryptoMigrationVerifySurfaceDTO(
                             name=surface.name,
@@ -476,7 +559,9 @@ class CryptoMigrationDriver:
                         )
                     )
                 else:
-                    passed = horizon is not None and horizon <= now
+                    passed = (not surface.old_suite_used) or (
+                        horizon is not None and horizon <= now
+                    )
                     results.append(
                         CryptoMigrationVerifySurfaceDTO(
                             name=surface.name,
@@ -485,10 +570,23 @@ class CryptoMigrationDriver:
                             failures=[] if passed else ["horizon_not_reached"],
                         )
                     )
+                pending_evidence.append(
+                    self._surface_evidence(
+                        surface.name,
+                        target_suite=target_suite,
+                        verification="passed" if passed else "not_run",
+                        observed_at=now,
+                        expires_at=expires_at,
+                        limitation=not passed,
+                    )
+                )
 
             else:
                 assert isinstance(surface, NoPathSurface)
-                passed = self._no_path_exception_ok(surface.name, exceptions, now)
+                if not surface.old_suite_used:
+                    passed = True
+                else:
+                    passed = self._no_path_exception_ok(surface.name, exceptions, now)
                 results.append(
                     CryptoMigrationVerifySurfaceDTO(
                         name=surface.name,
@@ -497,23 +595,56 @@ class CryptoMigrationDriver:
                         failures=[] if passed else ["no_path"],
                     )
                 )
+                pending_evidence.append(
+                    self._surface_evidence(
+                        surface.name,
+                        target_suite=target_suite,
+                        verification="passed" if passed else "not_run",
+                        observed_at=now,
+                        expires_at=expires_at,
+                        limitation=not passed,
+                    )
+                )
 
         # Only a complete pass records evidence: an infrastructure failure above raised
         # before this point and counted as nothing.
-        for name, report in pending_evidence:
-            record_verify_evidence(
-                ledger,
-                name,
-                report,
-                target_suite=target_suite,
-                observed_at=now,
-            )
+        if ledger is not None:
+            for evidence in pending_evidence:
+                ledger.record(evidence)
+
+        compromise = request.reason == "compromise" or (
+            record is not None and record.reason == "compromise"
+        )
 
         return CryptoMigrationVerifyDTO(
             passed=all(result.passed for result in results),
             synthetic=any(result.synthetic for result in results),
             surfaces=results,
-            notice=COMPROMISE_NOTICE if request.reason == "compromise" else None,
+            notice=COMPROMISE_NOTICE if compromise else None,
+        )
+
+    @staticmethod
+    def _surface_evidence(
+        name: str,
+        *,
+        target_suite: SuiteId | None,
+        verification: Any,
+        observed_at: datetime,
+        expires_at: datetime,
+        limitation: bool,
+    ) -> CryptoEvidence:
+        return CryptoEvidence(
+            component=name,
+            purpose=CryptoPurpose.AEAD_STORAGE,
+            implementation="forze.crypto_migration",
+            level=EvidenceLevel.VERIFIED,
+            configured_suite=target_suite,
+            observed_suites={},
+            verification=verification,
+            observed_at=observed_at,
+            expires_at=expires_at,
+            limitations=frozenset({"not_verified"}) if limitation else frozenset(),
+            synthetic=False,
         )
 
     @staticmethod
@@ -607,7 +738,13 @@ class CryptoMigrationDriver:
         return _status_dto(final)
 
     def _check_compromise(self, request: CryptoMigrationStartRequestDTO) -> None:
-        if self.compromised_key is not None and self.compromised_key == self.key:
+        if self.compromised_key is None:
+            raise exc.precondition(
+                "Compromise mode requires the compromised key reference to compare the target",
+                code="crypto_migration.compromised_key_missing",
+            )
+
+        if self.compromised_key == self.key:
             raise exc.precondition(
                 "Compromise mode refuses a target key equal to the compromised key",
                 code="crypto_migration.compromised_key_target",
@@ -689,10 +826,16 @@ class CryptoMigrationDriver:
 
         retry = _patient_retry(self.retry)
         semaphore = asyncio.Semaphore(max(1, self.max_concurrency))
+        reporter = await self._start_progress(ctx, row)
+        finished = 0
+        total = max(1, len(to_run))
 
         async def run_one(name: str, surface: CryptoMigrationSurface) -> None:
+            nonlocal finished
             async with semaphore:
                 await self._execute_surface(store, migration_id, name, surface, retry)
+            finished += 1
+            await self._safe_report(reporter, finished / total, name)
 
         try:
             await asyncio.gather(*(run_one(name, surface) for name, surface in to_run))
@@ -706,6 +849,7 @@ class CryptoMigrationDriver:
                 },
             )
             del final
+            await self._safe_finish(reporter)
 
         except BaseException as error:
             if isinstance(error, Exception):
@@ -716,8 +860,58 @@ class CryptoMigrationDriver:
                         latest,
                         {"status": "failed", "error": str(error), "updated_at": utcnow()},
                     )
+                await self._safe_fail(reporter, str(error))
 
             raise
+
+    async def _start_progress(self, ctx: ExecutionContext, row: CryptoMigrationRecord) -> Any:
+        try:
+            projector = build_job_progress_projector(ctx)
+            reporter = build_progress_reporter(
+                ctx,
+                job_id=row.id,
+                kind="crypto_migration",
+                subject=row.migration_id,
+                projector=projector,
+                min_interval=0.0,
+            )
+            await reporter.start("crypto migration started")
+            return reporter
+
+        except CoreException as error:
+            logger.warning(
+                "Crypto migration job record is not wired; progress reporting skipped",
+                migration_id=row.migration_id,
+                error=str(error),
+            )
+            return None
+
+    @staticmethod
+    async def _safe_report(reporter: Any, progress: float, name: str) -> None:
+        if reporter is not None:
+            try:
+                await reporter.report(progress, f"surface {name} done")
+            except CoreException as error:
+                logger.warning("Crypto migration progress report failed", error=str(error))
+
+    @staticmethod
+    async def _safe_finish(reporter: Any) -> None:
+        if reporter is not None:
+            try:
+                await reporter.finish("crypto migration completed")
+            except CoreException as error:
+                logger.warning("Crypto migration progress finish failed", error=str(error))
+
+    @staticmethod
+    async def _safe_fail(reporter: Any, error: str) -> None:
+        if reporter is not None:
+            try:
+                await reporter.fail(error)
+            except CoreException as progress_error:
+                logger.warning(
+                    "Crypto migration progress failure report failed",
+                    error=str(progress_error),
+                )
 
     # ....................... #
 
@@ -780,6 +974,7 @@ class CryptoMigrationDriver:
             await store.mutate_migration(migration_id, apply)
 
         report = None
+        series_report = None
 
         if isinstance(surface, DocumentSurface):
             if surface.command is None or surface.to_update is None:
@@ -822,8 +1017,47 @@ class CryptoMigrationDriver:
                 retry_throttled=retry,
             )
 
+        elif isinstance(surface, SeriesSurface):
+
+            async def _series() -> Any:
+                return await surface.admin.reencrypt(chunk_size=surface.chunk_size)
+
+            series_report = await retry(_series)
+
         else:
             return
+
+        if is_series := isinstance(surface, SeriesSurface):
+            assert series_report is not None
+            checkpoint = state.checkpoint
+            rewritten = base.rewritten + series_report.rewritten
+            skipped = base.skipped_missing + series_report.skipped_missing
+            contended = base.contended
+            unchanged = base.unchanged
+            superseded = base.superseded
+            unreadable = [
+                *base.unreadable_items,
+                *(
+                    UnreadableItemState(id=None, code="series_row_quarantined")
+                    for _ in range(series_report.quarantined)
+                ),
+            ]
+        else:
+            assert report is not None
+            checkpoint = report.last
+            rewritten = base.rewritten + report.rewritten
+            skipped = base.skipped_missing + report.skipped_missing
+            contended = base.contended + report.contended
+            unchanged = base.unchanged + report.unchanged
+            superseded = base.superseded + report.superseded
+            unreadable = [
+                *base.unreadable_items,
+                *(
+                    UnreadableItemState(id=entry.id, code=entry.code)
+                    for entry in report.unreadable_items
+                ),
+            ]
+        del is_series
 
         def finish(latest: CryptoMigrationRecord) -> dict[str, Any]:
             surfaces = []
@@ -837,19 +1071,13 @@ class CryptoMigrationDriver:
                     item.model_copy(
                         update={
                             "done": True,
-                            "checkpoint": report.last,
-                            "rewritten": base.rewritten + report.rewritten,
-                            "skipped_missing": base.skipped_missing + report.skipped_missing,
-                            "contended": base.contended + report.contended,
-                            "unchanged": base.unchanged + report.unchanged,
-                            "superseded": base.superseded + report.superseded,
-                            "unreadable_items": [
-                                *base.unreadable_items,
-                                *(
-                                    UnreadableItemState(id=entry.id, code=entry.code)
-                                    for entry in report.unreadable_items
-                                ),
-                            ],
+                            "checkpoint": checkpoint,
+                            "rewritten": rewritten,
+                            "skipped_missing": skipped,
+                            "contended": contended,
+                            "unchanged": unchanged,
+                            "superseded": superseded,
+                            "unreadable_items": unreadable,
                         }
                     )
                 )

@@ -236,3 +236,32 @@ async def test_retirement_gate_conjunction_controls_vault_destruction() -> None:
     )
     await provisioner.deprovision(_tenant())
     client.transit_delete_key.assert_awaited_once()
+
+
+async def test_deprovision_without_a_passing_record_records_pending_retirement() -> None:
+    from forze.testing import context_from_deps
+    from forze_kits.aggregates.crypto_migration import (
+        MigrationRecordStore,
+        build_retirement_proof,
+        crypto_migration_record_spec,
+    )
+    from forze_mock import MockDepsModule, MockState
+
+    state = MockState()
+    ctx = context_from_deps(MockDepsModule(state=state)())
+    spec = crypto_migration_record_spec()
+    store = MigrationRecordStore(query=ctx.document.query(spec), command=ctx.document.command(spec))
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock()
+    tenant = _tenant()
+    provisioner = _provisioner(
+        client,
+        allow_deletion=True,
+        retirement_proof=build_retirement_proof(store),
+    )
+
+    await provisioner.deprovision(tenant)
+
+    row = await store.find_retirement(f"tenant-{tenant.tenant_id}")
+    assert row is not None and row.pending_retirement is True
+    client.transit_delete_key.assert_not_awaited()

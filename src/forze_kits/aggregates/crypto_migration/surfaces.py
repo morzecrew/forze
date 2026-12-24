@@ -57,6 +57,26 @@ class ObjectSurface:
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class SeriesSurface:
+    """A sealed series rewritten through ``SeriesAdminPort.reencrypt``.
+
+    Row 34 keeps series verify unavailable until the admin port can list its quarantine:
+    the operator runs ``reencrypt`` twice under ``observe_envelopes()`` and reads the
+    census instead.
+    """
+
+    name: str
+    admin: Any
+    chunk_size: int = 500
+    owner: str = "deployment"
+
+    @property
+    def surface_class(self) -> SurfaceClass:
+        return SurfaceClass.REWRITE
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class ExpirySurface:
     """A surface rewritten by nothing and aged out under configured retention.
 
@@ -95,5 +115,7 @@ class NoPathSurface:
         return SurfaceClass.NO_PATH
 
 
-type CryptoMigrationSurface = DocumentSurface | ObjectSurface | ExpirySurface | NoPathSurface
+type CryptoMigrationSurface = (
+    DocumentSurface | ObjectSurface | SeriesSurface | ExpirySurface | NoPathSurface
+)
 """Every surface kind the registry accepts."""

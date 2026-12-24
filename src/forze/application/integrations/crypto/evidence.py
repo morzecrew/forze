@@ -10,6 +10,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidenceLedgerPort,
     CryptoPurpose,
     EvidenceLevel,
+    Limitation,
     SuiteId,
 )
 from forze.base.primitives import utcnow
@@ -117,6 +118,8 @@ def verify_evidence(
     *,
     target_suite: SuiteId | None = None,
     observed_at: datetime | None = None,
+    expires_at: datetime | None = None,
+    limitations: frozenset[Limitation] = frozenset(),
 ) -> CryptoEvidence:
     """Build one inventory-safe evidence record for a verify pass over *surface*.
 
@@ -139,7 +142,8 @@ def verify_evidence(
         observed_suites=observed,
         verification="passed" if report.passed else "failed",
         observed_at=observed_at or utcnow(),
-        limitations=frozenset() if report.passed else frozenset({"not_verified"}),
+        expires_at=expires_at,
+        limitations=frozenset(limitations),
         synthetic=report.synthetic,
     )
 

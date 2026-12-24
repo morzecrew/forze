@@ -111,12 +111,20 @@ class CryptoMigrationVerifyRequestDTO(BaseDTO):
     no_path_exceptions: list[CryptoMigrationNoPathExceptionDTO] = Field(default_factory=list)
 
 
+class CryptoMigrationEnvelopeCountDTO(BaseDTO):
+    suite: str | None = None
+    key_id: str
+    key_version: str | None = None
+    count: int
+
+
 class CryptoMigrationVerifySurfaceDTO(BaseDTO):
     name: str
     surface_class: Literal["rewrite", "expiry", "no_path"]
     verifier: Literal["verify_documents", "verify_objects", "none"] = "none"
     passed: bool
     failures: list[str] = Field(default_factory=list)
+    envelopes: list[CryptoMigrationEnvelopeCountDTO] = Field(default_factory=list)
     read: int = 0
     new: int = 0
     gone: int = 0

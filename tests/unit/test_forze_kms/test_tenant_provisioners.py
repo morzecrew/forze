@@ -375,6 +375,29 @@ async def test_retirement_gate_conjunction_controls_destruction() -> None:
     client.schedule_key_deletion.assert_awaited_once()
 
 
+async def test_aws_deprovision_without_a_passing_record_records_pending_retirement() -> None:
+    from forze.testing import context_from_deps
+    from forze_kits.aggregates.crypto_migration import (
+        MigrationRecordStore,
+        build_retirement_proof,
+        crypto_migration_record_spec,
+    )
+    from forze_mock import MockDepsModule, MockState
+
+    state = MockState()
+    ctx = context_from_deps(MockDepsModule(state=state)())
+    spec = crypto_migration_record_spec()
+    store = MigrationRecordStore(query=ctx.document.query(spec), command=ctx.document.command(spec))
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=build_retirement_proof(store))
+    client.find_key_id_by_alias = AsyncMock(return_value="cmk-123")
+
+    await provisioner.deprovision(_TENANT)
+
+    row = await store.find_retirement(f"alias/tenant-{_TENANT.tenant_id}")
+    assert row is not None and row.pending_retirement is True
+    client.schedule_key_deletion.assert_not_awaited()
+
+
 async def test_composite_teardown_continues_when_the_key_is_kept_pending() -> None:
     from forze.application.contracts.tenancy import CompositeTenantProvisioner
 
