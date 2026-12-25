@@ -30,6 +30,29 @@ class _PendingMessage:
             await asyncio.Event().wait()
 
 
+class _CloseRaw:
+    def __init__(self, message_id: str) -> None:
+        self.message_id = message_id
+        self.body = message_id.encode()
+        self.content_type = "application/json"
+        self.content_encoding = None
+        self.priority = None
+        self.correlation_id = None
+        self.reply_to = None
+        self.expiration = None
+        self.timestamp = None
+        self.type = None
+        self.user_id = None
+        self.app_id = None
+        self.headers: dict[str, Any] = {}
+        self.ack_calls = 0
+        self.acked = False
+
+    async def ack(self) -> None:
+        self.ack_calls += 1
+        self.acked = True
+
+
 class _Channel:
     is_closed = False
 
@@ -125,6 +148,10 @@ async def test_cancelled_counted_requeue_keeps_pending_deliveries_for_second_clo
         if calls == 1:
             started.set()
             await asyncio.Event().wait()
+        on_published = kwargs.get("on_published")
+        if on_published is not None:
+            for raw in raws:
+                on_published(raw)
         return [True for _ in raws]
 
     client._RabbitMQClient__requeue_counted = requeue  # type: ignore[attr-defined]
@@ -412,6 +439,37 @@ class _PublishExchange:
         self.published.append(message.body)
 
 
+class _HangingPublishExchange(_PublishExchange):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+        self.hang = True
+        self.started = asyncio.Event()
+
+    async def publish(self, message: Any, routing_key: str) -> None:
+        self.calls += 1
+        if self.hang and self.calls == 2:
+            self.started.set()
+            await asyncio.Event().wait()
+        await super().publish(message, routing_key)
+
+
+class _FailingPublishExchange(_PublishExchange):
+    def __init__(self, *, fail_bodies: set[bytes], mutate: Any = None) -> None:
+        super().__init__()
+        self.fail_bodies = fail_bodies
+        self.mutate = mutate
+
+    async def publish(self, message: Any, routing_key: str) -> None:
+        if self.mutate is not None:
+            mutate = self.mutate
+            self.mutate = None
+            mutate()
+        if message.body in self.fail_bodies:
+            raise RuntimeError("publish failed")
+        await super().publish(message, routing_key)
+
+
 class _PublishChannel:
     is_closed = False
 
@@ -485,3 +543,100 @@ async def test_cancelled_counted_ack_does_not_republish_on_retry() -> None:
 
     assert exchange.published == [b"a", b"b"]
     assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+
+
+def _use_publish_channel(client: RabbitMQClient, exchange: _PublishExchange) -> None:
+    channel = _PublishChannel(exchange)
+
+    @asynccontextmanager
+    async def _channel() -> AsyncIterator[_PublishChannel]:
+        yield channel
+
+    client.channel = _channel  # type: ignore[method-assign, assignment]
+
+
+@pytest.mark.asyncio
+async def test_retried_counted_close_acks_recorded_originals_without_republishing() -> None:
+    client = RabbitMQClient()
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
+    client._RabbitMQClient__declare_queue = AsyncMock()  # type: ignore[attr-defined]
+    first = _CloseRaw("a")
+    second = _CloseRaw("b")
+    client._RabbitMQClient__pending["a"] = ("q", first)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending["b"] = ("q", second)  # type: ignore[attr-defined]
+    exchange = _HangingPublishExchange()
+    _use_publish_channel(client, exchange)
+
+    task = asyncio.create_task(client.close())
+    await exchange.started.wait()
+    assert exchange.published == [b"a"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert first.acked is False
+    exchange.hang = False
+    await client.close()
+
+    assert exchange.published == [b"a", b"b"]
+    assert first.acked is True
+    assert second.acked is True
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_counted_close_keeps_failed_republish_pending_for_retry() -> None:
+    client = RabbitMQClient()
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
+    client._RabbitMQClient__declare_queue = AsyncMock()  # type: ignore[attr-defined]
+    ok = _CloseRaw("ok")
+    failed = _CloseRaw("fail")
+    client._RabbitMQClient__pending["ok"] = ("q", ok)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending["fail"] = ("q", failed)  # type: ignore[attr-defined]
+    exchange = _FailingPublishExchange(fail_bodies={b"fail"})
+    _use_publish_channel(client, exchange)
+
+    await client.close()
+
+    assert set(client._RabbitMQClient__pending) == {"fail"}  # type: ignore[attr-defined]
+    assert ok.acked is True
+    assert failed.acked is False
+
+    exchange.fail_bodies.clear()
+    await client.close()
+
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+    assert failed.acked is True
+    assert exchange.published == [b"ok", b"fail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_counted_close_clears_progress_when_pending_entry_missing_or_replaced(
+    replacement: bool,
+) -> None:
+    client = RabbitMQClient()
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
+    client._RabbitMQClient__declare_queue = AsyncMock()  # type: ignore[attr-defined]
+    original = _CloseRaw("same")
+    new = _CloseRaw("same")
+    client._RabbitMQClient__pending["same"] = ("q", original)  # type: ignore[attr-defined]
+
+    def replace_pending() -> None:
+        if replacement:
+            client._RabbitMQClient__pending["same"] = ("q", new)  # type: ignore[attr-defined]
+        else:
+            del client._RabbitMQClient__pending["same"]  # type: ignore[attr-defined]
+
+    exchange = _FailingPublishExchange(fail_bodies=set(), mutate=replace_pending)
+    _use_publish_channel(client, exchange)
+
+    await client.close()
+
+    assert original.acked is True
+    assert client._RabbitMQClient__close_requeued == {}  # type: ignore[attr-defined]
+    expected = {"same": ("q", new)} if replacement else {}
+    assert client._RabbitMQClient__pending == expected  # type: ignore[attr-defined]

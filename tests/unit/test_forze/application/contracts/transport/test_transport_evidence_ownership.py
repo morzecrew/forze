@@ -964,6 +964,145 @@ class TestCloseCancellation:
         assert _admitted(evidence) == []
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
 
+    async def test_kafka_interrupted_close_retires_predecessor_guard_until_release(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        old_evidence, _ = _evidence()
+        new_evidence, _ = _evidence()
+        old_guard = _guard(old_evidence)
+        new_guard = _guard(new_evidence)
+        admin_started = asyncio.Event()
+        admin_release = asyncio.Event()
+        admin_completed = asyncio.Event()
+
+        class _Producer:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            async def start(self) -> None:
+                pass
+
+            async def stop(self) -> None:
+                pass
+
+        class _Admin:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            async def start(self) -> None:
+                pass
+
+            async def close(self) -> None:
+                admin_started.set()
+                await admin_release.wait()
+                admin_completed.set()
+
+        monkeypatch.setattr(kafka_module, "AIOKafkaProducer", _Producer)
+        monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _Admin)
+        client = KafkaClient()
+        config = KafkaConfig(security_protocol="SSL")
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=old_guard,
+            transport_target=TARGET,
+        )
+        assert _admitted(old_evidence) == [(id(client), "leg", ("broker.example", 9093))]
+
+        task = asyncio.create_task(client.close())
+        await admin_started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        await client.initialize(
+            "broker.example:9093",
+            config=config,
+            transport_guard=new_guard,
+            transport_target=TARGET,
+        )
+        assert _admitted(new_evidence) == [(id(client), "leg", ("broker.example", 9093))]
+        assert _admitted(old_evidence) == [(id(client), "leg", ("broker.example", 9093))]
+
+        admin_release.set()
+        await admin_completed.wait()
+        for _ in range(50):
+            if not _admitted(old_evidence):
+                break
+            await asyncio.sleep(0.01)
+        assert _admitted(old_evidence) == []
+
+        await client.close()
+        assert _admitted(new_evidence) == []
+
+    async def test_rabbitmq_interrupted_close_retires_predecessor_guard_until_release(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        old_evidence, _ = _evidence()
+        new_evidence, _ = _evidence()
+        old_guard = _guard(old_evidence)
+        new_guard = _guard(new_evidence)
+        monkeypatch.setattr(evidence_module, "kex_capable", lambda: False)
+        close_started = asyncio.Event()
+        close_release = asyncio.Event()
+        old_close_completed = asyncio.Event()
+
+        class _OldConnection:
+            is_closed = False
+
+            async def close(self) -> None:
+                self.is_closed = True
+                close_started.set()
+                await close_release.wait()
+                old_close_completed.set()
+
+        class _NewConnection:
+            is_closed = False
+
+            async def close(self) -> None:
+                self.is_closed = True
+
+        old_connection = _OldConnection()
+        new_connection = _NewConnection()
+        connections = iter([old_connection, new_connection])
+
+        async def connect(*args: Any, **kwargs: Any) -> Any:
+            return next(connections)
+
+        monkeypatch.setattr(rabbitmq_module, "connect_robust", connect)
+        client = RabbitMQClient()
+        await client.initialize(
+            "amqps://broker.example:5671",
+            transport_guard=old_guard,
+            transport_target=TARGET,
+        )
+        assert _admitted(old_evidence) == [(id(client), "leg", ("broker.example", 5671))]
+
+        task = asyncio.create_task(client.close())
+        await close_started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        await client.initialize(
+            "amqps://broker.example:5671",
+            transport_guard=new_guard,
+            transport_target=TARGET,
+        )
+        assert _admitted(new_evidence) == [(id(client), "leg", ("broker.example", 5671))]
+        assert _admitted(old_evidence) == [(id(client), "leg", ("broker.example", 5671))]
+
+        close_release.set()
+        await old_close_completed.wait()
+        for _ in range(50):
+            if not _admitted(old_evidence):
+                break
+            await asyncio.sleep(0.01)
+        assert _admitted(old_evidence) == []
+
+        await client.close()
+        assert _admitted(new_evidence) == []
+
 
 def _hybrid_tls() -> MagicMock:
     return MagicMock(
@@ -1612,7 +1751,7 @@ class TestAdapterOwnershipFindings:
         with pytest.raises(asyncio.CancelledError):
             await closing
 
-        assert client._KafkaClient__producer is producer
+        assert client._KafkaClient__producer is None
         assert client._KafkaClient__admin is None
         gate.set()
         await client.close()
@@ -1651,7 +1790,7 @@ class TestAdapterOwnershipFindings:
             await closing
 
         assert client._KafkaClient__producer is None
-        assert client._KafkaClient__admin is admin
+        assert client._KafkaClient__admin is None
         gate.set()
         await client.close()
         assert client._KafkaClient__admin is None

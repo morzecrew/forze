@@ -113,7 +113,7 @@ class TestCloseNacksPending:
     async def test_close_survives_nack_failures(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A failing nack is logged, never raised, and never blocks others."""
+        """A failing nack is logged, never raised, and stays pending for a retry."""
         stub = _LoggerStub()
         monkeypatch.setattr(
             "forze_rabbitmq.kernel.client.client.logger",
@@ -128,7 +128,7 @@ class TestCloseNacksPending:
 
         assert good.nack_calls == [{"requeue": True}]
         assert bad.nack_calls == [{"requeue": True}]
-        assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+        assert set(client._RabbitMQClient__pending) == {"bad"}  # type: ignore[attr-defined]
 
         logged = [entry for entry in stub.warnings if "bad" in entry]
         assert len(logged) == 1
@@ -439,7 +439,14 @@ class TestCloseCountedRequeue:
         pending["a2"] = ("qa", m_a2)
         pending["b1"] = ("qb", m_b)
 
-        counted = AsyncMock()
+        async def requeue(queue: str, raws: list[Any], **kwargs: Any) -> list[bool]:
+            on_published = kwargs.get("on_published")
+            if on_published is not None:
+                for raw in raws:
+                    on_published(raw)
+            return [True for _ in raws]
+
+        counted = AsyncMock(side_effect=requeue)
         client._RabbitMQClient__requeue_counted = counted  # type: ignore[attr-defined]
 
         await client.close()
@@ -476,4 +483,4 @@ class TestCloseCountedRequeue:
         await client.close()  # must not raise
 
         assert any("qx" in entry for entry in stub.warnings)
-        assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+        assert set(client._RabbitMQClient__pending) == {"x"}  # type: ignore[attr-defined]

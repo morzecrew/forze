@@ -151,6 +151,7 @@ class RabbitMQClient(RabbitMQClientPort):
         default=None, init=False
     )
     __close_requeued: dict[int, AbstractIncomingMessage] = attrs.field(factory=dict, init=False)
+    __retired_guards: list[TransportGuard] = attrs.field(factory=list, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     __ca_file: str | None = attrs.field(default=None, init=False)
@@ -192,6 +193,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
         async def setup() -> None:
             nonlocal opened
+            previous_guard = self.__guard
             resolved_dsn = dsn.get_secret_value() if isinstance(dsn, SecretStr) else dsn
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
@@ -213,9 +215,17 @@ class RabbitMQClient(RabbitMQClientPort):
                     timeout=config.connect_timeout.total_seconds(),
                     ssl_context=context,
                 )
+                if (
+                    previous_guard is not guard
+                    and previous_guard.evidence is not guard.evidence
+                    and not any(previous_guard is retired for retired in self.__retired_guards)
+                ):
+                    self.__retired_guards.append(previous_guard)
+                self.__forget_retired_guards()
 
             except BaseException:
                 guard.forget(id(self))
+                self.__guard = previous_guard
                 raise
 
             logger.trace("RabbitMQ connection opened")
@@ -250,6 +260,19 @@ class RabbitMQClient(RabbitMQClientPort):
 
     async def close(self) -> None:
         await self.__lifecycle.close(self.__teardown)
+
+    # ....................... #
+
+    def __forget_retired_guards(self) -> None:
+        retained = self.__connection_close
+
+        if retained is not None and not retained[1].done():
+            return
+
+        retired = self.__retired_guards
+        self.__retired_guards = []
+        for guard in retired:
+            guard.forget(id(self))
 
     # ....................... #
 
@@ -302,6 +325,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
                         task = asyncio.create_task(close_connection())
                         self.__connection_close = (connection, task)
+                        task.add_done_callback(lambda _task: self.__forget_retired_guards())
 
                     if task is not None:
                         try:
@@ -313,6 +337,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
                     if cancelled is None:
                         self.__connection = None
+                        self.__close_requeued.clear()
                         logger.trace("RabbitMQ connection closed")
                         forget = True
 
@@ -325,6 +350,7 @@ class RabbitMQClient(RabbitMQClientPort):
         finally:
             if forget:
                 self.__guard.forget(id(self))
+                self.__forget_retired_guards()
 
         if cancelled is not None:
             raise cancelled
@@ -354,7 +380,9 @@ class RabbitMQClient(RabbitMQClientPort):
             return_exceptions=True,
         )
 
-        for (message_id, _), result in zip(entries, results, strict=True):
+        disposed: list[tuple[str, AbstractIncomingMessage]] = []
+
+        for (message_id, (_, raw)), result in zip(entries, results, strict=True):
             if isinstance(result, BaseException):
                 logger.warning(
                     "RabbitMQ close: failed to nack pending message %s "
@@ -362,8 +390,10 @@ class RabbitMQClient(RabbitMQClientPort):
                     message_id,
                     result,
                 )
+            else:
+                disposed.append((message_id, raw))
 
-        await self.__drop_pending_entries([(message_id, raw) for message_id, (_, raw) in entries])
+        await self.__drop_pending_entries(disposed)
 
     # ....................... #
 
@@ -385,6 +415,16 @@ class RabbitMQClient(RabbitMQClientPort):
             by_queue.setdefault(queue, []).append((message_id, message))
 
         for queue, queue_entries in by_queue.items():
+            recorded = [
+                raw for _, raw in queue_entries if self.__close_requeued.get(id(raw)) is raw
+            ]
+
+            if recorded:
+                await asyncio.gather(
+                    *(raw.ack() for raw in recorded),
+                    return_exceptions=True,
+                )
+
             raws = [
                 raw for _, raw in queue_entries if self.__close_requeued.get(id(raw)) is not raw
             ]
@@ -408,7 +448,13 @@ class RabbitMQClient(RabbitMQClientPort):
                         e,
                     )
 
-            await self.__drop_pending_entries(queue_entries)
+            await self.__drop_pending_entries(
+                [
+                    (message_id, raw)
+                    for message_id, raw in queue_entries
+                    if self.__close_requeued.get(id(raw)) is raw
+                ]
+            )
 
     # ....................... #
 
@@ -672,7 +718,11 @@ class RabbitMQClient(RabbitMQClientPort):
             # first-time open has nothing pending, so the purge is a no-op there.
             # Pending tags with no live channel are stale after a blip or a
             # completed close, so purge them before any read can re-seed them.
-            reopening = self.__pending_channel is not None or bool(self.__pending)
+            reopening = (
+                self.__pending_channel is not None
+                or bool(self.__pending)
+                or bool(self.__close_requeued)
+            )
             channel = await self.__require_connection().channel(publisher_confirms=False)
 
             if self.__config.prefetch_count > 0:
@@ -702,19 +752,17 @@ class RabbitMQClient(RabbitMQClientPort):
         """
 
         async with self.__pending_lock:
-            if not self.__pending:
-                return
-
             purged = len(self.__pending)
             self.__pending.clear()
             self.__close_requeued.clear()
             self.__pending_watermark_warned = False
 
-        logger.warning(
-            "RabbitMQ: pending channel reopened after a blip; purged %d stale delivery "
-            "tag(s) — the broker will redeliver them on the new channel",
-            purged,
-        )
+        if purged:
+            logger.warning(
+                "RabbitMQ: pending channel reopened after a blip; purged %d stale delivery "
+                "tag(s) — the broker will redeliver them on the new channel",
+                purged,
+            )
 
     # ....................... #
 
@@ -1288,10 +1336,8 @@ class RabbitMQClient(RabbitMQClientPort):
             for message_id, raw in entries:
                 entry = self.__pending.get(message_id)
 
-                if entry is None or entry[1] is not raw:
-                    continue
-
-                del self.__pending[message_id]
+                if entry is not None and entry[1] is raw:
+                    del self.__pending[message_id]
 
                 if self.__close_requeued.get(id(raw)) is raw:
                     del self.__close_requeued[id(raw)]

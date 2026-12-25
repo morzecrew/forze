@@ -65,6 +65,7 @@ class KafkaClient(KafkaClientPort):
     __consumers: dict[_ConsumerKey, AIOKafkaConsumer] = attrs.field(factory=dict, init=False)
     __consumer_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
     __shutdowns: dict[int, asyncio.Task[None]] = attrs.field(factory=dict, init=False)
+    __retired_guards: list[TransportGuard] = attrs.field(factory=list, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __opened: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; each later guard's leg derives from it."""
@@ -119,6 +120,7 @@ class KafkaClient(KafkaClientPort):
 
         async def setup() -> None:
             nonlocal opened
+            previous_guards = (self.__guard, self.__consumer_guard)
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
             context = transport.context(config, policy)
@@ -168,11 +170,13 @@ class KafkaClient(KafkaClientPort):
 
             except BaseException:
                 guard.forget(id(self))
+                self.__guard, self.__consumer_guard = previous_guards
                 raise
 
             # Publish both only once both started — the ready lambda then flips.
             self.__producer = producer
             self.__admin = admin
+            self.__retire_guards(previous_guards, guard)
 
             logger.trace("Kafka client started")
 
@@ -269,9 +273,44 @@ class KafkaClient(KafkaClientPort):
 
         task = asyncio.create_task(run())
         self.__shutdowns[key] = task
-        task.add_done_callback(lambda _task: self.__shutdowns.pop(key, None))
+
+        def discard(_task: asyncio.Task[None]) -> None:
+            self.__shutdowns.pop(key, None)
+            self.__forget_retired_guards()
+
+        task.add_done_callback(discard)
 
         return task
+
+    # ....................... #
+
+    def __retire_guards(
+        self,
+        guards: Sequence[TransportGuard],
+        current: TransportGuard,
+    ) -> None:
+        for guard in guards:
+            if (
+                guard is current
+                or guard.evidence is current.evidence
+                or any(guard is retired for retired in self.__retired_guards)
+            ):
+                continue
+
+            self.__retired_guards.append(guard)
+
+        self.__forget_retired_guards()
+
+    # ....................... #
+
+    def __forget_retired_guards(self) -> None:
+        if self.__shutdowns:
+            return
+
+        retired = self.__retired_guards
+        self.__retired_guards = []
+        for guard in retired:
+            guard.forget(id(self))
 
     # ....................... #
 
@@ -299,6 +338,14 @@ class KafkaClient(KafkaClientPort):
                 raise
 
             for key, consumer in consumers:
+                try:
+                    async with self.__consumer_lock:
+                        if self.__consumers.get(key) is consumer:
+                            del self.__consumers[key]
+                except asyncio.CancelledError:
+                    forget = False
+                    raise
+
                 task = self.__shutdown_task(
                     consumer,
                     consumer.stop,
@@ -310,39 +357,31 @@ class KafkaClient(KafkaClientPort):
                     forget = False
                     raise
 
-                try:
-                    async with self.__consumer_lock:
-                        if self.__consumers.get(key) is consumer:
-                            del self.__consumers[key]
-                except asyncio.CancelledError:
-                    forget = False
-                    raise
-
             if self.__producer is not None:
+                producer = self.__producer
+                self.__producer = None
                 task = self.__shutdown_task(
-                    self.__producer,
-                    self.__producer.stop,
+                    producer,
+                    producer.stop,
                     "Kafka close: producer stop",
                 )
                 try:
                     await asyncio.shield(task)
                 except asyncio.CancelledError as error:
                     cancelled = error
-                else:
-                    self.__producer = None
 
             if self.__admin is not None:
+                admin = self.__admin
+                self.__admin = None
                 task = self.__shutdown_task(
-                    self.__admin,
-                    self.__admin.close,
+                    admin,
+                    admin.close,
                     "Kafka close: admin close",
                 )
                 try:
                     await asyncio.shield(task)
                 except asyncio.CancelledError as error:
                     cancelled = cancelled or error
-                else:
-                    self.__admin = None
 
             if cancelled is None:
                 try:
@@ -356,6 +395,7 @@ class KafkaClient(KafkaClientPort):
 
                 if self.__consumer_guard is not self.__guard:
                     self.__consumer_guard.forget(id(self))
+                self.__forget_retired_guards()
 
         if cancelled is not None:
             raise cancelled

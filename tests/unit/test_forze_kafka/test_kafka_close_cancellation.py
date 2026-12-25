@@ -6,7 +6,9 @@ import pytest
 
 pytest.importorskip("aiokafka")
 
+from forze.base.exceptions import CoreException
 from forze_kafka.kernel.client import KafkaClient
+from forze_kafka.kernel.client import client as kafka_module
 
 # ----------------------- #
 
@@ -140,7 +142,7 @@ async def test_cancelled_consumer_stop_keeps_remaining_consumers_for_second_clos
 
 
 @pytest.mark.asyncio
-async def test_cancelled_producer_stop_keeps_producer_for_second_close() -> None:
+async def test_cancelled_producer_stop_clears_producer_and_second_close_awaits_release() -> None:
     consumer = _Consumer()
     producer = _Producer(hang_first=True)
     admin = _Admin()
@@ -152,7 +154,8 @@ async def test_cancelled_producer_stop_keeps_producer_for_second_close() -> None
 
     await _cancel_close(client, producer.started)
 
-    assert client._KafkaClient__producer is producer  # type: ignore[attr-defined]
+    assert client._KafkaClient__producer is None  # type: ignore[attr-defined]
+    assert id(producer) in client._KafkaClient__shutdowns  # type: ignore[attr-defined]
     assert guard.forgotten == []
 
     retry = asyncio.create_task(client.close())
@@ -168,7 +171,7 @@ async def test_cancelled_producer_stop_keeps_producer_for_second_close() -> None
 
 
 @pytest.mark.asyncio
-async def test_cancelled_admin_close_keeps_admin_for_second_close() -> None:
+async def test_cancelled_admin_close_clears_admin_and_second_close_awaits_release() -> None:
     consumer = _Consumer()
     producer = _Producer()
     admin = _Admin(hang_first=True)
@@ -180,7 +183,8 @@ async def test_cancelled_admin_close_keeps_admin_for_second_close() -> None:
 
     await _cancel_close(client, admin.started)
 
-    assert client._KafkaClient__admin is admin  # type: ignore[attr-defined]
+    assert client._KafkaClient__admin is None  # type: ignore[attr-defined]
+    assert id(admin) in client._KafkaClient__shutdowns  # type: ignore[attr-defined]
     assert guard.forgotten == []
 
     retry = asyncio.create_task(client.close())
@@ -212,7 +216,7 @@ async def test_cancelled_consumer_removal_keeps_entry_and_guard() -> None:
     with pytest.raises(asyncio.CancelledError):
         await client.close()
 
-    assert consumer.calls == 1
+    assert consumer.calls == 0
     assert set(client._KafkaClient__consumers) == {("g", "a", ("t",))}  # type: ignore[attr-defined]
     assert producer.calls == 0
     assert admin.calls == 0
@@ -220,6 +224,7 @@ async def test_cancelled_consumer_removal_keeps_entry_and_guard() -> None:
 
     await client.close()
 
+    assert consumer.calls == 1
     assert client._KafkaClient__consumers == {}  # type: ignore[attr-defined]
     assert producer.calls == 1
     assert admin.calls == 1
@@ -425,3 +430,113 @@ async def test_close_cancelled_while_awaiting_evicted_consumer_keeps_guard_for_r
     assert consumer.calls == 1
     assert consumer.completed is True
     assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_close_evicts_interrupted_consumer_from_pool() -> None:
+    consumer = _ClosedBeforeCleanup()
+    key = ("g", "a", ("t",))
+    client, guard = _client(consumers={key: consumer})
+
+    await _cancel_close(client, consumer.started)
+
+    assert key not in client._KafkaClient__consumers  # type: ignore[attr-defined]
+    assert id(consumer) in client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert guard.forgotten == []
+
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not retry.done()
+
+    consumer.release.set()
+    await retry
+
+    assert consumer.completed is True
+    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert guard.forgotten == [id(client)]
+
+
+class _FreshProducer:
+    started = False
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+        self.stopped = False
+
+    async def start(self) -> None:
+        type(self).started = True
+
+    async def stop(self) -> None:
+        self.stopped = True
+
+    async def send_and_wait(self, *args: object, **kwargs: object) -> str:
+        del args, kwargs
+        return "sent"
+
+
+class _FreshAdmin:
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+        self.closed = False
+
+    async def start(self) -> None:
+        pass
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_cancelled_producer_stop_clears_readiness_and_initialize_rebuilds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = _ClosedBeforeCleanup()
+    client = KafkaClient()
+    client._KafkaClient__producer = old  # type: ignore[attr-defined]
+    monkeypatch.setattr(kafka_module, "AIOKafkaProducer", _FreshProducer)
+    monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _FreshAdmin)
+
+    await _cancel_close(client, old.started)
+
+    assert client._KafkaClient__producer is None  # type: ignore[attr-defined]
+    assert await client.health() == ("Kafka", False)
+    with pytest.raises(CoreException):
+        await client.send("t", b"v")
+
+    await client.initialize("broker.example:9092")
+
+    producer = client._KafkaClient__producer  # type: ignore[attr-defined]
+    assert isinstance(producer, _FreshProducer)
+    assert await client.health() == ("Kafka", True)
+    assert await client.send("t", b"v") == "sent"
+    assert isinstance(await client.admin(), _FreshAdmin)
+
+    old.release.set()
+    await client.close()
+    assert producer.stopped is True
+
+
+@pytest.mark.asyncio
+async def test_cancelled_admin_close_clears_readiness_and_initialize_rebuilds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = _Admin(hang_first=True)
+    client = KafkaClient()
+    client._KafkaClient__admin = old  # type: ignore[attr-defined]
+    monkeypatch.setattr(kafka_module, "AIOKafkaProducer", _FreshProducer)
+    monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _FreshAdmin)
+
+    await _cancel_close(client, old.started)
+
+    assert client._KafkaClient__admin is None  # type: ignore[attr-defined]
+    with pytest.raises(CoreException):
+        await client.admin()
+
+    await client.initialize("broker.example:9092")
+
+    admin = await client.admin()
+    assert isinstance(admin, _FreshAdmin)
+
+    old.release.set()
+    await client.close()
+    assert admin.closed is True
