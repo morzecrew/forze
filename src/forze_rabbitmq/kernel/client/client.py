@@ -281,7 +281,6 @@ class RabbitMQClient(RabbitMQClientPort):
                         await connection.close()
                 except asyncio.CancelledError as error:
                     cancelled = error
-                    self.__connection = None
                 except Exception as e:
                     logger.warning("RabbitMQ close: connection close failed: %s", e)
 
@@ -317,8 +316,6 @@ class RabbitMQClient(RabbitMQClientPort):
 
         async with self.__pending_lock:
             entries = list(self.__pending.items())
-            self.__pending.clear()
-            self.__pending_watermark_warned = False
 
         if not entries:
             return
@@ -340,6 +337,8 @@ class RabbitMQClient(RabbitMQClientPort):
                     message_id,
                     result,
                 )
+
+        await self.__drop_pending_many([message_id for message_id, _ in entries])
 
     # ....................... #
 
@@ -363,6 +362,8 @@ class RabbitMQClient(RabbitMQClientPort):
         for queue, raws in by_queue.items():
             try:
                 await self.__requeue_counted(queue, raws)
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 logger.warning(
                     "RabbitMQ close: counted requeue of %d pending message(s) on "
@@ -372,6 +373,10 @@ class RabbitMQClient(RabbitMQClientPort):
                     queue,
                     e,
                 )
+
+            await self.__drop_pending_many(
+                [message_id for message_id, (entry_queue, _) in entries if entry_queue == queue]
+            )
 
     # ....................... #
 

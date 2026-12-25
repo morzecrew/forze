@@ -254,13 +254,12 @@ class KafkaClient(KafkaClientPort):
         try:
             try:
                 async with self.__consumer_lock:
-                    consumers = list(self.__consumers.values())
-                    self.__consumers.clear()
+                    consumers = list(self.__consumers.items())
             except asyncio.CancelledError:
                 forget = False
                 raise
 
-            for consumer in consumers:
+            for key, consumer in consumers:
                 try:
                     await consumer.stop()
                 except asyncio.CancelledError:
@@ -269,6 +268,14 @@ class KafkaClient(KafkaClientPort):
                 except Exception:  # pragma: no cover - close must never raise
                     logger.warning("Kafka close: consumer stop failed", exc_info=True)
 
+                try:
+                    async with self.__consumer_lock:
+                        if self.__consumers.get(key) is consumer:
+                            del self.__consumers[key]
+                except asyncio.CancelledError:
+                    forget = False
+                    raise
+
             if self.__producer is not None:
                 try:
                     await self.__producer.stop()
@@ -276,7 +283,9 @@ class KafkaClient(KafkaClientPort):
                     cancelled = error
                 except Exception:  # pragma: no cover - close must never raise
                     logger.warning("Kafka close: producer stop failed", exc_info=True)
-                self.__producer = None
+                    self.__producer = None
+                else:
+                    self.__producer = None
 
             if self.__admin is not None:
                 try:
@@ -285,10 +294,12 @@ class KafkaClient(KafkaClientPort):
                     cancelled = cancelled or error
                 except Exception:  # pragma: no cover - close must never raise
                     logger.warning("Kafka close: admin close failed", exc_info=True)
-                self.__admin = None
+                    self.__admin = None
+                else:
+                    self.__admin = None
 
         finally:
-            if forget:
+            if forget and cancelled is None:
                 self.__guard.forget(id(self))
 
                 if self.__consumer_guard is not self.__guard:
@@ -417,15 +428,18 @@ class KafkaClient(KafkaClientPort):
         second failure would take the original one down with it.
         """
 
-        async with self.__consumer_lock:
-            for key in [k for k, pooled in self.__consumers.items() if pooled is consumer]:
-                del self.__consumers[key]
-
         try:
             await consumer.stop()
 
+        except asyncio.CancelledError:
+            raise
+
         except Exception:  # pragma: no cover - discarding must never raise
             logger.warning("Kafka discard_consumer: consumer stop failed", exc_info=True)
+
+        async with self.__consumer_lock:
+            for key in [k for k, pooled in self.__consumers.items() if pooled is consumer]:
+                del self.__consumers[key]
 
     # ....................... #
 
