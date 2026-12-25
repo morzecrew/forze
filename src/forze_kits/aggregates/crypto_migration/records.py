@@ -595,15 +595,16 @@ class MigrationRecordStore:
 
         A passing record is claimed atomically with a fresh token; concurrent callers see
         the claim and get ``False``. A claim older than the lease is stale (crash/kill or a
-        failed commit/release) and is reclaimable. Every non-consuming result except an
-        already consumed record records a pending retirement, so a key left behind always
-        has a normal retry path.
+        failed commit/release) and is reclaimable. On the present=True path, every
+        non-consuming result except an already consumed record records a pending retirement,
+        so a key left behind always has a normal retry path.
 
         The claim reconciles provider instance evidence with the row identity: an absent
-        key leaves every unconsumed or started row pending and fail-closed (an operator or
-        a later present observation consumes it); a different instance consumes the old row
-        and opens a pending row for the successor; a legacy unbound row authorizes deletion
-        only when the provider key and its versions predate the operator action.
+        key writes no row and mutates none, leaving every existing unconsumed or started row
+        pending and fail-closed (an operator or a later present observation consumes it); a
+        different instance consumes the old row and opens a pending row for the successor; a
+        legacy unbound row authorizes deletion only when the provider key and its versions
+        predate the operator action.
         """
 
         token = str(current_entropy_source().uuid4())
