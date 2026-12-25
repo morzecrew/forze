@@ -24,6 +24,7 @@ from forze.application.contracts.crypto import (
     RetirementProof,
     run_retirement_operation,
 )
+from forze.application.contracts.crypto.retirement import validate_retirement_proof
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
@@ -75,9 +76,13 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if self.retirement_proof is not None and not callable(self.retirement_proof):
+        invalid = validate_retirement_proof(
+            self.retirement_proof, allow_deletion=self.allow_deletion
+        )
+
+        if invalid is not None:
             raise exc.configuration(
-                "GCP KMS tenant retirement_proof must be callable",
+                f"GCP KMS tenant {invalid}",
                 code="core.crypto.retirement_proof_invalid",
             )
 
@@ -102,6 +107,17 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
         key_name = await self._key_name_for(tenant)
         parent, _, crypto_key_id = key_name.partition(_CRYPTO_KEYS)
 
+        proof = self.retirement_proof
+
+        if self.allow_deletion and proof is not None:
+            if not isinstance(proof, RetirementProof):
+                raise exc.configuration(
+                    "GCP KMS tenant provision requires retirement_proof.before_provision",
+                    code="core.crypto.retirement_proof_invalid",
+                )
+
+            await proof.before_provision(KeyRef(key_id=key_name))
+
         await self.client.ensure_crypto_key(parent, crypto_key_id)
 
     # ....................... #
@@ -122,7 +138,22 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if not await proof(KeyRef(key_id=key_name)):
+        versions = await self.client.list_crypto_key_versions(key_name)
+
+        if not versions:
+            await proof(KeyRef(key_id=key_name), present=False)
+            return None
+
+        approved_versions = tuple(sorted(name for name, _ in versions))
+        key_instance = f"gcp:{','.join(approved_versions)}"
+        created_at = max(created for _, created in versions)
+
+        if not await proof(
+            KeyRef(key_id=key_name),
+            key_instance=key_instance,
+            provider_created_at=created_at,
+            present=True,
+        ):
             logger.warning(
                 "Leaving GCP KMS tenant key in place: no passing retirement record",
                 tenant_id=str(tenant.tenant_id),
@@ -133,6 +164,6 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
         key_ref = KeyRef(key_id=key_name)
 
         async def _destroy() -> None:
-            await self.client.destroy_crypto_key_versions(key_name)
+            await self.client.destroy_crypto_key_versions(key_name, approved_versions)
 
         await run_retirement_operation(proof, key_ref, _destroy)

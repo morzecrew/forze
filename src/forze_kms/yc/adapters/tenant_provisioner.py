@@ -19,6 +19,7 @@ from forze.application.contracts.crypto import (
     RetirementProof,
     run_retirement_operation,
 )
+from forze.application.contracts.crypto.retirement import validate_retirement_proof
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
@@ -73,9 +74,13 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if self.retirement_proof is not None and not callable(self.retirement_proof):
+        invalid = validate_retirement_proof(
+            self.retirement_proof, allow_deletion=self.allow_deletion
+        )
+
+        if invalid is not None:
             raise exc.configuration(
-                "YC KMS tenant retirement_proof must be callable",
+                f"YC KMS tenant {invalid}",
                 code="core.crypto.retirement_proof_invalid",
             )
 
@@ -84,9 +89,19 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
     async def provision(self, tenant: TenantIdentity) -> None:
         folder_id = self.directory.folder_id
         name = self.directory.key_name_for(tenant)
+        proof = self.retirement_proof
+
+        if self.allow_deletion and proof is not None and not isinstance(proof, RetirementProof):
+            raise exc.configuration(
+                "YC KMS tenant provision requires retirement_proof.before_provision",
+                code="core.crypto.retirement_proof_invalid",
+            )
 
         if await self.client.find_key_id_by_name(folder_id, name) is not None:
             return None  # already provisioned
+
+        if self.allow_deletion and proof is not None:
+            await proof.before_provision(KeyRef(key_id=name))
 
         await self.client.create_key(
             folder_id,
@@ -103,11 +118,6 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
 
         folder_id = self.directory.folder_id
         name = self.directory.key_name_for(tenant)
-        key_id = await self.client.find_key_id_by_name(folder_id, name)
-
-        if key_id is None:
-            return None  # already gone
-
         proof = self.retirement_proof
 
         if proof is None:
@@ -116,7 +126,21 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if not await proof(KeyRef(key_id=key_id)):
+        identity = await self.client.find_key_identity(folder_id, name)
+
+        if identity is None:
+            await proof(KeyRef(key_id=name), present=False)
+            return None  # already gone
+
+        key_id, created = identity
+        key_instance = f"yc:{key_id}"
+
+        if not await proof(
+            KeyRef(key_id=name),
+            key_instance=key_instance,
+            provider_created_at=created,
+            present=True,
+        ):
             logger.warning(
                 "Leaving YC KMS tenant key in place: no passing retirement record",
                 tenant_id=str(tenant.tenant_id),
@@ -124,7 +148,7 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
             )
             return None
 
-        key_ref = KeyRef(key_id=key_id)
+        key_ref = KeyRef(key_id=name)
 
         async def _destroy() -> None:
             await self.client.delete_key(key_id)

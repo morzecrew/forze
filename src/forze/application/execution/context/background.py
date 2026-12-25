@@ -161,7 +161,7 @@ class BackgroundOwners:
 
         drainers = [owner for owner in owners if isinstance(owner, SupportsEvictionDrain)]
 
-        if drainers and eviction_drain_timeout > 0.0:
+        if drainers:
             drain_tasks = [
                 asyncio.ensure_future(
                     cast(SupportsEvictionDrain, owner).drain_evictions(
@@ -172,7 +172,7 @@ class BackgroundOwners:
             ]
             _, pending = await asyncio.wait(
                 drain_tasks,
-                timeout=eviction_drain_timeout + EVICTION_DRAIN_CANCEL_GRACE_SECONDS,
+                timeout=max(0.0, eviction_drain_timeout) + EVICTION_DRAIN_CANCEL_GRACE_SECONDS,
             )
 
             if pending:

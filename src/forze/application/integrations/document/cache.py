@@ -73,10 +73,11 @@ def _require_mapping(value: object) -> JsonDict:
 class _QueuedFill:
     """Ticket for a post-commit cache fill; a hard delete supersedes it."""
 
-    __slots__ = ("__weakref__", "key", "superseded")
+    __slots__ = ("__weakref__", "key", "pk", "superseded")
 
-    def __init__(self, key: str) -> None:
+    def __init__(self, key: str, pk: str) -> None:
         self.key = key
+        self.pk = pk
         self.superseded = False
 
 
@@ -92,12 +93,20 @@ class QueuedFillRegistry:
     back (and whose callback was dropped) is collected with its closure.
     """
 
-    __slots__ = ("__weakref__", "_tickets")
+    __slots__ = ("__weakref__", "_sequence", "_tickets")
 
     def __init__(self) -> None:
         self._tickets: weakref.WeakSet[_QueuedFill] = weakref.WeakSet()
+        self._sequence = 0
+
+    @property
+    def sequence(self) -> int:
+        """Monotonic count of queued fills, used to detect fills begun during a delete."""
+
+        return self._sequence
 
     def add(self, ticket: _QueuedFill) -> None:
+        self._sequence += 1
         self._tickets.add(ticket)
 
     def mark_superseded(self, keys: set[str]) -> None:
@@ -354,44 +363,112 @@ class DocumentCache[R: BaseModel]:
         idempotent (a second call finds no tasks and no live subscription).
         """
 
-        evictions = [task for task in self._eviction_tasks if not task.done()]
+        try:
+            evictions = [task for task in self._eviction_tasks if not task.done()]
 
-        invalidations = [
-            task
-            for task in self._invalidation_tasks
-            if not task.done() and task not in self._eviction_tasks
-        ]
+            invalidations = [
+                task
+                for task in self._invalidation_tasks
+                if not task.done() and task not in self._eviction_tasks
+            ]
 
-        tasks = [
-            *(task for task in self._bg_tasks if not task.done()),
-            *invalidations,
-        ]
+            tasks = [
+                *(task for task in self._bg_tasks if not task.done()),
+                *invalidations,
+            ]
 
-        for task in tasks:
-            task.cancel()
+            for task in tasks:
+                task.cancel()
 
-        if tasks:
-            await asyncio.wait(tasks)
+            if tasks:
+                await asyncio.wait(tasks)
 
-        # A committed hard delete's eviction must finish rather than be cancelled:
-        # cancelling it would leave the deleted document readable from the shared
-        # cache to surviving or restarted readers. This runs before the backing
-        # clients close, so the eviction still reaches the cache backend.
-        if evictions:
-            await asyncio.wait(evictions)
+            # A committed hard delete's eviction must finish rather than be cancelled:
+            # cancelling it would leave the deleted document readable from the shared
+            # cache to surviving or restarted readers. This runs before the backing
+            # clients close, so the eviction still reaches the cache backend.
+            if evictions:
+                await asyncio.wait(evictions)
+
+        finally:
+            # Cancellation during the eviction wait must still release the subscription,
+            # but a hung unsubscribe cannot be allowed to wedge shutdown forever.
+            await self._release_subscription(timeout=EVICTION_CANCEL_UNWIND_SECONDS)
+
+    # ....................... #
+
+    def _start_subscription_release(self) -> asyncio.Task[Any] | None:
+        """Return the tracked unsubscribe task, starting it once if needed."""
+
+        task = self._l1_push.get("release_task")
+
+        if task is not None:
+            return cast(asyncio.Task[Any], task)
 
         unsubscribe = self._l1_push.pop("unsubscribe", None)
 
-        if unsubscribe is not None:
-            try:
-                await unsubscribe()
+        if unsubscribe is None:
+            return None
 
-            except Exception:
-                logger.debug(
-                    "L1 invalidation-push unsubscribe failed for '%s' during close",
-                    self.document_name,
-                    exc_info=True,
-                )
+        task = asyncio.ensure_future(unsubscribe())
+        self._l1_push["release_task"] = task
+
+        return task
+
+    # ....................... #
+
+    async def _release_subscription(self, *, timeout: float) -> None:
+        """Release the invalidation-push subscription if present (idempotent).
+
+        Wait at most *timeout* seconds; a release still running is left tracked for a later
+        call instead of hanging shutdown. A zero timeout still lets an already-scheduled
+        release take one turn.
+        """
+
+        task = self._start_subscription_release()
+
+        if task is None:
+            return
+
+        timed_out = False
+
+        try:
+            if timeout > 0.0:
+                await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+
+            else:
+                if not task.done():
+                    await asyncio.sleep(0)
+
+                if task.done():
+                    await asyncio.shield(task)
+
+                else:
+                    timed_out = True
+
+        except TimeoutError:
+            timed_out = True
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            logger.debug(
+                "L1 invalidation-push unsubscribe failed for '%s' during close",
+                self.document_name,
+                exc_info=True,
+            )
+
+        finally:
+            if task.done():
+                self._l1_push.pop("release_task", None)
+
+        if timed_out:
+            logger.error(
+                "L1 invalidation-push unsubscribe for '%s' did not finish within the "
+                "shutdown bound; leaving it tracked before backing-client teardown",
+                self.document_name,
+            )
 
     # ....................... #
 
@@ -405,44 +482,60 @@ class DocumentCache[R: BaseModel]:
         against closing clients.
         """
 
-        pending = [task for task in self._eviction_tasks if not task.done()]
+        bound = max(0.0, timeout)
+        started_at = asyncio.get_running_loop().time()
 
-        if not pending:
-            return True
+        # Start the release now so it can progress alongside the eviction drain, but do
+        # not await it before the timeout/cancel logic below: a slow unsubscribe must not
+        # keep a committed eviction running into backing-client teardown.
+        self._start_subscription_release()
 
-        if timeout > 0.0:
-            await asyncio.wait(pending, timeout=timeout)
+        try:
+            pending = [task for task in self._eviction_tasks if not task.done()]
 
-        pending = [task for task in pending if not task.done()]
+            if not pending:
+                return True
 
-        if not pending:
-            return True
+            if timeout > 0.0:
+                await asyncio.wait(pending, timeout=timeout)
 
-        logger.error(
-            "Committed-write eviction for %s still running after the %.1fs drain bound; "
-            "cancelling it before backing-client teardown",
-            self.document_name,
-            timeout,
-        )
+            pending = [task for task in pending if not task.done()]
 
-        for task in pending:
-            task.cancel()
+            if not pending:
+                return True
 
-        # Cancellation is only requested until the task unwinds; await the unwind within
-        # a bounded allowance so teardown never closes a client underneath a still-
-        # cancelling eviction and a cancellation-suppressing task cannot hang the drain.
-        await asyncio.wait(pending, timeout=EVICTION_CANCEL_UNWIND_SECONDS)
-        unfinished = [task for task in pending if not task.done()]
-
-        if unfinished:
             logger.error(
-                "Committed-write eviction for %s did not unwind after cancellation "
-                "(%d task(s) still running); abandoning before backing-client teardown",
+                "Committed-write eviction for %s still running after the %.1fs drain bound; "
+                "cancelling it before backing-client teardown",
                 self.document_name,
-                len(unfinished),
+                timeout,
             )
 
-        return False
+            for task in pending:
+                task.cancel()
+
+            # Cancellation is only requested until the task unwinds; await the unwind within
+            # a bounded allowance so teardown never closes a client underneath a still-
+            # cancelling eviction and a cancellation-suppressing task cannot hang the drain.
+            await asyncio.wait(pending, timeout=EVICTION_CANCEL_UNWIND_SECONDS)
+            unfinished = [task for task in pending if not task.done()]
+
+            if unfinished:
+                logger.error(
+                    "Committed-write eviction for %s did not unwind after cancellation "
+                    "(%d task(s) still running); abandoning before backing-client teardown",
+                    self.document_name,
+                    len(unfinished),
+                )
+
+            return False
+
+        finally:
+            # Also the fallback path when the grace cancelled aclose before it could release;
+            # the subscription must be gone before backing-client teardown either way. Use
+            # the remaining drain budget so a slow unsubscribe cannot extend the shutdown.
+            remaining = max(0.0, bound - (asyncio.get_running_loop().time() - started_at))
+            await self._release_subscription(timeout=remaining)
 
     # ....................... #
 
@@ -914,13 +1007,20 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    def fill_sequence(self) -> int:
+        """Monotonic count of queued fills across all keys of this spec."""
+
+        return self.fill_registry.sequence
+
+    # ....................... #
+
     def _mark_fills_superseded(self, keys: set[str]) -> None:
         self.fill_registry.mark_superseded(keys)
 
     # ....................... #
 
-    def _begin_fill(self, key: str) -> _QueuedFill:
-        ticket = _QueuedFill(key)
+    def _begin_fill(self, pk: UUID | str) -> _QueuedFill:
+        ticket = _QueuedFill(self._fill_key(pk), str(pk))
         self.fill_registry.add(ticket)
         return ticket
 
@@ -942,7 +1042,22 @@ class DocumentCache[R: BaseModel]:
                 )
                 return
 
-            await fill(kept)
+            try:
+                await fill(kept)
+
+            finally:
+                # A delete can supersede a fill after its initial check while the write is
+                # already in flight; re-check now and evict what the fill just wrote.
+                kept_indices = set(kept)
+                late = {tickets[i].pk for i in kept_indices if tickets[i].superseded}
+
+                if late:
+                    logger.debug(
+                        "Evicting %s '%s' document(s) filled after a delete superseded the fill",
+                        len(late),
+                        self.document_name,
+                    )
+                    await self.clear(*late)
 
         await self.after_commit_or_now(_guarded)
 
@@ -961,7 +1076,7 @@ class DocumentCache[R: BaseModel]:
         *fill* receives the indices of keys not superseded by a delete.
         """
 
-        tickets = [self._begin_fill(self._fill_key(key)) for key in keys]
+        tickets = [self._begin_fill(key) for key in keys]
         await self._defer_fill_tickets(tickets, fill)
 
     # ....................... #
@@ -1057,7 +1172,7 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
-    async def clear(self, *pks: UUID) -> None:
+    async def clear(self, *pks: UUID | str) -> None:
         """Hard-delete cache keys for ``pks``."""
 
         if self.cache is None:
@@ -1140,7 +1255,7 @@ class DocumentCache[R: BaseModel]:
 
         # Register the fill ticket before the cache/fetch awaits so a delete that
         # completes while this read is in flight still supersedes its queued fill.
-        miss_ticket = self._begin_fill(self._fill_key(pk))
+        miss_ticket = self._begin_fill(pk)
 
         if self._l1 is not None and not self._l1_push:
             await self._subscribe_invalidation_push()
@@ -1220,7 +1335,7 @@ class DocumentCache[R: BaseModel]:
         desynchronization is the early-refresh election's job.
         """
 
-        fill_ticket = ticket if ticket is not None else self._begin_fill(self._fill_key(key))
+        fill_ticket = ticket if ticket is not None else self._begin_fill(key)
         timing: dict[str, float] = {}
 
         async def _load() -> R:
@@ -1264,7 +1379,7 @@ class DocumentCache[R: BaseModel]:
 
         # Register fill tickets before the cache/fetch awaits so a delete completing
         # while this read is in flight still supersedes its queued fill.
-        fill_tickets = {str(pk): self._begin_fill(self._fill_key(pk)) for pk in pks}
+        fill_tickets = {str(pk): self._begin_fill(pk) for pk in pks}
 
         l1_docs: dict[UUID, R] = {}
 
@@ -1343,7 +1458,7 @@ class DocumentCache[R: BaseModel]:
 
             for x in miss_res:
                 key = str(cast(_ReadModelWithIdAndRev, x).id)
-                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(self._fill_key(key)))
+                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(key))
 
             await self._defer_fill_tickets(
                 miss_tickets,

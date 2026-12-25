@@ -25,6 +25,7 @@ from forze_vault import (
     VaultTransitTenantProvisioner,
 )
 from forze_vault.kernel.client import VaultClient
+from tests.support.retirement_proof import LifecycleProof
 
 # ----------------------- #
 
@@ -54,8 +55,7 @@ def _directory() -> TenantTemplateKeyDirectory:
     )
 
 
-async def _retirement_proof(key_ref: KeyRef) -> bool:
-    return True
+_retirement_proof = LifecycleProof()
 
 
 # ....................... #
