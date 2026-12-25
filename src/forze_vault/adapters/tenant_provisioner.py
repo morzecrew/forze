@@ -164,6 +164,21 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
             return None
 
         async def _destroy() -> None:
+            current = await self.client.transit_read_key_metadata(key_ref.key_id)
+
+            if current is None:
+                return
+
+            current_versions = ",".join(str(version) for version, _ in sorted(current.versions))
+            current_instance = f"vault:{current.creation_time.isoformat()}:{current_versions}"
+
+            if current_instance != key_instance:
+                raise exc.precondition(
+                    "Vault transit key changed after retirement approval; refusing to "
+                    "delete a successor instance",
+                    code="core.crypto.retirement_instance_changed",
+                )
+
             await self.client.transit_delete_key(key_ref.key_id)
 
         await run_retirement_operation(proof, KeyRef(key_id=key_ref.key_id), _destroy)

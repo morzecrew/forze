@@ -14,7 +14,6 @@ import pytest
 pytest.importorskip("google.cloud.kms")
 
 from google.api_core.exceptions import AlreadyExists, NotFound
-from google.cloud.kms_v1.types import CryptoKeyVersion
 from pydantic import BaseModel
 
 from forze.application.execution import Exempt, ProductionPosture, build_runtime
@@ -42,10 +41,6 @@ def _client_with(inner: MagicMock, *, timeout: float | None = None) -> GcpKmsCli
     client._GcpKmsClient__request_timeout = timeout  # type: ignore[attr-defined]
 
     return client
-
-
-def _version(state: Any, name: str) -> SimpleNamespace:
-    return SimpleNamespace(state=state, name=name)
 
 
 async def _aiter(items: list[Any]) -> Any:
@@ -340,30 +335,26 @@ class TestKeyAdministration:
 
         assert await _client_with(inner).ensure_crypto_key(_RING, "k") == _KEY
 
-    async def test_destroy_versions_skips_already_destroyed_ones(self) -> None:
-        """GCP cannot delete a CryptoKey, so teardown destroys the versions holding
-        material — and must not re-destroy the ones already gone."""
+    async def test_destroy_versions_destroys_only_the_approved_set_without_relisting(
+        self,
+    ) -> None:
+        """GCP cannot delete a CryptoKey; teardown destroys the approved version names
+        captured at approval and never re-lists, so a rotated successor is untouched."""
 
-        enabled = _version(CryptoKeyVersion.CryptoKeyVersionState.ENABLED, f"{_KEY}/1")
-        disabled = _version(CryptoKeyVersion.CryptoKeyVersionState.DISABLED, f"{_KEY}/2")
-        destroyed = _version(
-            CryptoKeyVersion.CryptoKeyVersionState.DESTROYED, f"{_KEY}/3"
-        )
-
+        approved = (f"{_KEY}/1", f"{_KEY}/2")
         inner = _gcp()
-        inner.list_crypto_key_versions = AsyncMock(
-            return_value=await _aiter([enabled, disabled, destroyed])
-        )
+        inner.list_crypto_key_versions = AsyncMock(side_effect=AssertionError("re-listed"))
         inner.destroy_crypto_key_version = AsyncMock()
 
-        count = await _client_with(inner).destroy_crypto_key_versions(_KEY)
+        count = await _client_with(inner).destroy_crypto_key_versions(_KEY, approved)
 
         assert count == 2
         destroyed_names = [
             call.kwargs["name"]
             for call in inner.destroy_crypto_key_version.await_args_list
         ]
-        assert destroyed_names == [f"{_KEY}/1", f"{_KEY}/2"]
+        assert destroyed_names == list(approved)
+        inner.list_crypto_key_versions.assert_not_awaited()
 
 
 def test_gcp_kms_client_emulator_opt_in_cannot_change_after_construction() -> None:

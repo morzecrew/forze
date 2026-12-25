@@ -184,7 +184,9 @@ async def test_gcp_and_yc_proofs_are_keyed_by_the_deleted_target() -> None:
     await gcp.deprovision(_TENANT)
     target_gcp = f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}"
     assert [key_ref.key_id for key_ref in seen_gcp] == [target_gcp]
-    gcp_client.destroy_crypto_key_versions.assert_awaited_once_with(target_gcp)
+    gcp_client.destroy_crypto_key_versions.assert_awaited_once_with(
+        target_gcp, (f"{target_gcp}/cryptoKeyVersions/1",)
+    )
 
     seen_yc: list[KeyRef] = []
 
@@ -293,7 +295,27 @@ async def test_gcp_deprovision_destroys_the_versions() -> None:
     await provisioner.deprovision(_TENANT)
 
     client.destroy_crypto_key_versions.assert_awaited_once_with(
-        f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}"
+        f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}",
+        (f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}/cryptoKeyVersions/1",),
+    )
+
+
+async def test_gcp_deprovision_destroys_only_the_approved_versions_after_rotation() -> None:
+    """A version rotated in after approval is not in the captured set and survives."""
+
+    client, provisioner = _gcp(allow_deletion=True, retirement_proof=_proof_ok)
+    key_name = f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}"
+    approved = ((f"{key_name}/cryptoKeyVersions/1", datetime(2025, 1, 1, tzinfo=UTC)),)
+    rotated = (
+        *approved,
+        (f"{key_name}/cryptoKeyVersions/2", datetime(2025, 1, 2, tzinfo=UTC)),
+    )
+    client.list_crypto_key_versions = AsyncMock(side_effect=[approved, rotated])
+
+    await provisioner.deprovision(_TENANT)
+
+    client.destroy_crypto_key_versions.assert_awaited_once_with(
+        key_name, (f"{key_name}/cryptoKeyVersions/1",)
     )
 
 

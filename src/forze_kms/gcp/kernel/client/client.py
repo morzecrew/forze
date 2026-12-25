@@ -7,7 +7,7 @@ require_kms_gcp()
 # ....................... #
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from ipaddress import ip_address
@@ -25,7 +25,7 @@ from google.cloud.kms_v1.services.key_management_service import (
 from google.cloud.kms_v1.services.key_management_service.transports import (
     KeyManagementServiceGrpcAsyncIOTransport,
 )
-from google.cloud.kms_v1.types import CryptoKey, CryptoKeyVersion
+from google.cloud.kms_v1.types import CryptoKey
 
 from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
@@ -48,14 +48,6 @@ from .value_objects import GcpKmsConfig
 # emulator connection bypass an ambient ``http_proxy`` instead of being routed
 # through it (which fails against a local emulator).
 _EMULATOR_CHANNEL_OPTS = [("grpc.enable_http_proxy", 0)]
-
-_DESTROYABLE_STATES = frozenset(
-    {
-        CryptoKeyVersion.CryptoKeyVersionState.ENABLED,
-        CryptoKeyVersion.CryptoKeyVersionState.DISABLED,
-    }
-)
-"""Versions that still hold key material — the ones a teardown must destroy."""
 
 INSECURE_EMULATOR_FINDING: Final = WiringFinding(
     source="forze_kms",
@@ -358,24 +350,18 @@ class GcpKmsClient(GcpKmsClientPort):
     # ....................... #
 
     @exc_interceptor.coroutine("gcpkms.destroy_crypto_key_versions")
-    async def destroy_crypto_key_versions(self, key_name: str) -> int:
-        """Schedule every non-destroyed version of *key_name* for destruction."""
+    async def destroy_crypto_key_versions(self, key_name: str, version_names: Sequence[str]) -> int:
+        """Schedule the approved *version_names* of *key_name* for destruction."""
 
         c = self.__require_client()
         destroyed = 0
 
-        versions = await c.list_crypto_key_versions(  # pyright: ignore[reportUnknownMemberType]
-            parent=key_name,
-            **self.__timeout_kwargs(),
-        )
-
-        async for version in versions:
-            if version.state in _DESTROYABLE_STATES:
-                await c.destroy_crypto_key_version(  # pyright: ignore[reportUnknownMemberType]
-                    name=version.name,
-                    **self.__timeout_kwargs(),
-                )
-                destroyed += 1
+        for version_name in version_names:
+            await c.destroy_crypto_key_version(  # pyright: ignore[reportUnknownMemberType]
+                name=version_name,
+                **self.__timeout_kwargs(),
+            )
+            destroyed += 1
 
         return destroyed
 

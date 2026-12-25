@@ -212,6 +212,34 @@ async def test_deprovision_deletes_when_allowed() -> None:
     client.transit_delete_key.assert_awaited_once_with(f"tenant-{tenant.tenant_id}")
 
 
+async def test_deprovision_refuses_when_key_versions_rotate_after_approval() -> None:
+    """Vault deletes by name, so a version added after approval must block the delete."""
+
+    client = _client()
+    client.transit_read_key_metadata = AsyncMock(
+        side_effect=[_metadata(versions=(1,)), _metadata(versions=(1, 2))]
+    )
+
+    with pytest.raises(CoreException) as caught:
+        await _provisioner(
+            client, allow_deletion=True, retirement_proof=_proof_ok
+        ).deprovision(_tenant())
+
+    assert caught.value.code == "core.crypto.retirement_instance_changed"
+    client.transit_delete_key.assert_not_awaited()
+
+
+async def test_deprovision_treats_a_key_gone_at_delete_time_as_already_retired() -> None:
+    client = _client()
+    client.transit_read_key_metadata = AsyncMock(side_effect=[_metadata(), None])
+
+    await _provisioner(client, allow_deletion=True, retirement_proof=_proof_ok).deprovision(
+        _tenant()
+    )
+
+    client.transit_delete_key.assert_not_awaited()
+
+
 def test_allow_deletion_without_retirement_proof_refuses_at_construction() -> None:
     with pytest.raises(CoreException) as caught:
         _provisioner(MagicMock(spec=VaultClientPort), allow_deletion=True)

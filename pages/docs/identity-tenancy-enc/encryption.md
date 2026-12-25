@@ -417,7 +417,8 @@ a proof that only accepts `key_ref` fails at runtime. Without a passing record, 
 leaves the key, records a pending retirement and lets teardown continue. Provisioning
 with `allow_deletion=True` requires the proof's `before_provision` fence and refuses a
 supplied proof without it before creating anything; with deletion off, provisioning
-does not consult the proof. The [crypto migration
+does not consult the proof. Vault and GCP destroy only the approved provider key
+instance: a version rotated in after approval is refused or left intact. The [crypto migration
 runbook](../running-in-prod/crypto-migration.md) covers the procedure.
 
 ### Stopping and resuming a sweep

@@ -144,8 +144,8 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
             await proof(KeyRef(key_id=key_name), present=False)
             return None
 
-        version_names = ",".join(sorted(name for name, _ in versions))
-        key_instance = f"gcp:{version_names}"
+        approved_versions = tuple(sorted(name for name, _ in versions))
+        key_instance = f"gcp:{','.join(approved_versions)}"
         created_at = max(created for _, created in versions)
 
         if not await proof(
@@ -164,6 +164,6 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
         key_ref = KeyRef(key_id=key_name)
 
         async def _destroy() -> None:
-            await self.client.destroy_crypto_key_versions(key_name)
+            await self.client.destroy_crypto_key_versions(key_name, approved_versions)
 
         await run_retirement_operation(proof, key_ref, _destroy)

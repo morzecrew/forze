@@ -187,6 +187,16 @@ table migration: drop the old unique index on `(kind, key_id)` and create the in
 declared by `crypto_migration_record_spec` on `(kind, key_id, key_instance)`
 (`skip_null`), or successor rows for a reused name will be rejected by the old index.
 
+Destruction targets exactly the approved instance. GCP KMS destroys only the version
+resource names captured at approval and does not re-list versions at execution, so a
+version rotated in after approval survives. Vault Transit deletes by key name and has no
+per-version delete endpoint (only whole-key delete, or trimming a prefix of oldest
+versions); `deprovision` therefore re-reads metadata immediately before the delete and
+refuses with `core.crypto.retirement_instance_changed` when the observed instance differs
+from the approved one, leaving the key and its pending retirement row for operator
+recovery. A rotation between that re-read and the name-addressed delete remains the
+accepted #1253-class check-then-delete race; no transactional port closes it.
+
 A consumed row (`consumed=True`) is terminal for its instance and never blocks fresh
 evidence for a successor instance. Rows created before instance binding have a
 `key_instance=None` (legacy unbound rows):
