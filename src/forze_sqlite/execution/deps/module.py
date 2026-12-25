@@ -32,6 +32,7 @@ from forze.application.execution.domain import domain_dispatcher_provider
 from forze.application.execution.lifecycle.builtin import ClientShutdownHook
 from forze.application.execution.series import series_engine
 from forze.application.integrations.document import DocumentCache
+from forze.application.integrations.document.cache import shared_fill_registry
 from forze.application.integrations.series import SeriesEngine
 from forze.base.exceptions import exc
 
@@ -190,6 +191,7 @@ class ConfigurableSqliteDocument:
         document_cache = DocumentCache[Any](
             read_model_type=read.model_type,
             document_name=spec.name,
+            fill_registry=shared_fill_registry(context.background_owners, name),
             cache=cache,
             after_commit=context.tx_ctx.run_or_defer if cache is not None else None,
             cache_spec=spec.cache,
