@@ -305,36 +305,51 @@ instance UUID binding.
 
    One `folder_id` per records store is the documented invariant. The helper refuses on
    any evidence of another folder scope: any folder-scoped YC row whose folder differs
-   from the operator-supplied folder conflicts, regardless of the row's key name (or an
-   unmapped YC row); use `row_assignments={row_id: new_key_id}` for an explicit per-row
-   override, never a provider guess. Bound rows must have a `yc:<uuid>` `key_instance`;
-   rows with another provider shape are a conflict and are never touched (Vault/AWS/GCP
-   isolation). `key_instance=None` rows require `allow_unbound=True`, which asserts the
-   store is YC-only. Optionally verify present keys with the existing
-   `client.find_key_identity(folder_id, name)` and assert the observed UUID matches
-   `row.key_instance` before applying.
+   from the operator-supplied folder conflicts, regardless of the row's key name; with no
+   operator-supplied folder, any folder-scoped row conflicts. Assignment mappings are
+   one-step source-to-final-target: chains and cycles (`chained_mapping`) are refused
+   before any write, never resolved. Use `row_assignments={row_id: new_key_id}` for an
+   explicit per-row override, never a provider guess; an override target is final for
+   that row and cannot repair an assignment chain. Bound rows must have a `yc:<uuid>`
+   `key_instance`; rows with another provider shape are a conflict and are never touched
+   (Vault/AWS/GCP isolation). `key_instance=None` rows require `allow_unbound=True`,
+   which asserts the store is YC-only; the same qualification applies to rows already at
+   a final target, so retries pass the same flag. Optionally verify present keys with the
+   existing `client.find_key_identity(folder_id, name)` and assert the observed UUID
+   matches `row.key_instance` before applying.
 3. **Dry run.** The default `dry_run=True` writes nothing. It reports
-   `scanned` / `matched` / `rekeyed` / `skipped`, conflicts with per-row reasons
-   (existing target row, duplicate mapping, count mismatch, ambiguous provider instance,
-   other folder scope, unbound not allowed, unmapped YC row, unknown row, identity
-   mapping, invalid or empty assignment), per-source/per-target key counts, and
-   before/after checksums over every model field except `rev` and `last_update_at`
-   (including `key_id`), plus the preserved checksum over every model field except
-   `rev`, `last_update_at` and `key_id`. Pass `expected={old_key_id: count}` to assert
-   the inventory counts; re-running with the same counts after a partial or full apply
-   counts rows already at each mapped target, so it converges without `count_mismatch`.
+   `scanned` / `matched` / `rekeyed` / `skipped` (`skipped` is the converged count),
+   conflicts with per-row reasons (existing target row, duplicate mapping, chained
+   mapping, count mismatch, ambiguous provider instance, other folder scope, unbound not
+   allowed, unmapped YC row, unknown row, identity assignment, invalid or empty
+   assignment), per-source/per-target key counts of the plan, and before/after checksums
+   over every model field except `rev` and `last_update_at` (including `key_id`), plus
+   the preserved checksum over every model field except `rev`, `last_update_at` and
+   `key_id`. Pass `expected={assignment_source: count}` to assert the inventory counts:
+   each assignment source counts rows at its source or its target (including already
+   migrated rows), and `row_assignments` override rows are excluded from every bucket
+   (use report counts/checksums for override-only work). Re-running with the same counts
+   after a partial or full apply passes; a changed inventory conflicts with
+   `count_mismatch` and writes nothing.
 4. **Apply.** Re-run with `dry_run=False`. All rows are preflighted before the first write;
    any conflict refuses the whole run. Apply uses the existing CAS patch retry, so
-   re-running after a partial or full apply converges with zero conflicts (already-mapped
-   rows count as `skipped`). Check the applied report equals the dry-run report and the
-   preserved checksum is unchanged.
+   re-running after a partial or full apply converges with zero conflicts: rows already
+   at a final target count as `skipped` (converged), not `identity_mapping`, including
+   rows at a bare down-migration target (not `unmapped_yc_row`); an override row already
+   at its override target is a no-op. A re-run revalidates every preflight check
+   (expected inventory, target collisions, foreign folder evidence, unmapped rows), not a
+   blind "already done" fast path. On a conflict the report keeps `rekeyed=0` and
+   unchanged before/after checksums and writes nothing. Check the applied report equals
+   the dry-run report and the preserved checksum is unchanged.
 
 **Down-migration.** Stop every new-build writer first (the old build does not read
 folder-scoped rows), snapshot/backup the record store, then call the same helper with the
 reverse mapping `{yc:{folder_id}:{name}: name}` (only for rows whose keys exist) using
-`dry_run=True` then `dry_run=False`. The helper refuses when two folders map to the same
-name or another folder scope remains, and restores the pre-upgrade fields. Keep this
-separate from the manual `(kind, key_id)` index downgrade below (#1255 procedure).
+`dry_run=True` then `dry_run=False`. Rows at a bare-name target are converged skips, so a
+partial or full down-migration can be retried safely. The helper refuses when two folders
+map to the same name (`duplicate_mapping`) or any other folder-scoped row remains
+(`other_folder_scope`), and restores the pre-upgrade fields. Keep this separate from the
+manual `(kind, key_id)` index downgrade below (#1255 procedure).
 
 ### Accepted residual: fence check and record write are not atomic
 

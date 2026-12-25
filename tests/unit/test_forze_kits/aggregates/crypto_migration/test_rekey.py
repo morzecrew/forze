@@ -69,6 +69,35 @@ async def _all(store: MigrationRecordStore) -> list[CryptoMigrationRecord]:
     return await store.find_all_retirement_rows()
 
 
+class _RecordingStore:
+    def __init__(self, inner: MigrationRecordStore, *, fail_after: int | None = None) -> None:
+        self.inner = inner
+        self.fail_after = fail_after
+        self.calls: list[tuple[str, str]] = []
+
+    async def find_all_retirement_rows(self) -> list[CryptoMigrationRecord]:
+        return await self.inner.find_all_retirement_rows()
+
+    async def rekey_retirement_row(
+        self,
+        row_id: Any,
+        *,
+        expected_key_id: str | None,
+        new_key_id: str,
+        attempts: int = 8,
+    ) -> CryptoMigrationRecord:
+        if self.fail_after is not None and len(self.calls) >= self.fail_after:
+            raise RuntimeError("simulated interrupted apply")
+        updated = await self.inner.rekey_retirement_row(
+            row_id,
+            expected_key_id=expected_key_id,
+            new_key_id=new_key_id,
+            attempts=attempts,
+        )
+        self.calls.append((str(row_id), new_key_id))
+        return updated
+
+
 A = "fldr-1"
 TARGET_A = f"yc:{A}:nameA"
 TARGET_B = f"yc:{A}:nameB"
@@ -222,15 +251,23 @@ async def test_rekey_conflicts_refuse_before_any_write() -> None:
     report = await assert_refused(assignments={"": TARGET_A})
     assert "invalid_assignment" in {item.reason for item in report.conflicts}
 
+    report = await assert_refused(assignments={"nameA": ""})
+    assert "invalid_assignment" in {item.reason for item in report.conflicts}
+
     report = await assert_refused(
         assignments=MAPPING, row_assignments={str(uuid4()): TARGET_A}
     )
     assert "unknown_row" in {item.reason for item in report.conflicts}
 
-    report = await assert_refused(
-        assignments=MAPPING, row_assignments={str(before[0].id): before[0].key_id}
+    report = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        row_assignments={str(before[0].id): before[0].key_id},
     )
-    assert "identity_mapping" in {item.reason for item in report.conflicts}
+    assert report.conflicts == ()
+    assert report.matched == 0
+    assert report.rekeyed == 0
+    assert report.skipped == 1
 
 
 async def test_rekey_conflicts_on_target_collision_provider_instance_and_other_folder() -> None:
@@ -327,17 +364,47 @@ async def test_rekey_row_assignments_override_and_unbound_per_row() -> None:
     rows = {str(row.id): row for row in await _all(store)}
     assert rows[str(first.id)].key_id == TARGET_A
     assert rows[str(second.id)].key_id == target_other
+    after_apply = await _all(store)
+    after_dump = {str(row.id): row.model_dump(mode="json") for row in after_apply}
+    overrides = {
+        str(first.id): TARGET_A,
+        str(second.id): target_other,
+    }
+    rerun_dry = await rekey_retirement_rows(
+        store, assignments={}, row_assignments=overrides, dry_run=True
+    )
+    rerun_apply = await rekey_retirement_rows(
+        store, assignments={}, row_assignments=overrides, dry_run=False
+    )
+    assert rerun_dry == rerun_apply
+    assert rerun_apply.conflicts == ()
+    assert rerun_apply.matched == 0
+    assert rerun_apply.rekeyed == 0
+    assert rerun_apply.skipped == 2
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == after_dump
 
     store, _ = _store()
     unbound = await _create(store, key_id="nameC", key_instance=None)
+    unbound_target = f"yc:{A}:nameC"
     report = await rekey_retirement_rows(
         store,
         assignments={},
-        row_assignments={str(unbound.id): f"yc:{A}:nameC"},
+        row_assignments={str(unbound.id): unbound_target},
         allow_unbound=True,
         dry_run=False,
     )
     assert report.conflicts == () and report.rekeyed == 1
+    rerun = await rekey_retirement_rows(
+        store,
+        assignments={},
+        row_assignments={str(unbound.id): unbound_target},
+        allow_unbound=True,
+        dry_run=False,
+    )
+    assert rerun.conflicts == ()
+    assert rerun.matched == 0 and rerun.rekeyed == 0 and rerun.skipped == 1
 
 
 async def test_rekey_handles_missing_source_key_and_row_override_edge_cases() -> None:
@@ -413,6 +480,7 @@ async def test_rekey_rerun_after_partial_and_full_apply_converges() -> None:
     assert full_rerun.matched == 0
     assert full_rerun.rekeyed == 0
     assert full_rerun.skipped == 6
+    assert full_rerun.converged == 6
 
     dry_rerun = await rekey_retirement_rows(
         store,
@@ -591,6 +659,588 @@ async def test_rekey_other_folder_scope_conflicts_regardless_of_name() -> None:
     )
     assert {item.reason for item in report.conflicts} == {"other_folder_scope"}
     assert report.rekeyed == 0
+
+    store, _ = _store()
+    row = await _create(store, key_id=TARGET_A, key_instance="yc:aa1")
+    down = await rekey_retirement_rows(
+        store,
+        assignments={},
+        row_assignments={str(row.id): "nameA"},
+        dry_run=False,
+    )
+    assert down.conflicts == () and down.rekeyed == 1
+    await _create(store, key_id="yc:fldr-2:nameZ", key_instance="yc:zz1")
+    report = await rekey_retirement_rows(
+        store,
+        assignments={},
+        row_assignments={str(row.id): "nameA"},
+        dry_run=False,
+    )
+    assert {item.reason for item in report.conflicts} == {"other_folder_scope"}
+    assert report.rekeyed == 0
+
+
+async def test_rekey_override_rerun_is_converged_skip() -> None:
+    store, _ = _store()
+    first = await _create(store, key_id="nameA", key_instance="yc:aa1")
+    second = await _create(store, key_id="nameA", key_instance="yc:aa2")
+    second_target = f"yc:{A}:nameA-2"
+    overrides = {str(first.id): TARGET_A, str(second.id): second_target}
+    await store.rekey_retirement_row(
+        first.id, expected_key_id="nameA", new_key_id=TARGET_A
+    )
+
+    partial_dry = await rekey_retirement_rows(
+        store, assignments={}, row_assignments=overrides, dry_run=True
+    )
+    partial_apply = await rekey_retirement_rows(
+        store, assignments={}, row_assignments=overrides, dry_run=False
+    )
+    assert partial_dry == partial_apply
+    assert partial_apply.conflicts == ()
+    assert partial_apply.matched == 1
+    assert partial_apply.rekeyed == 1
+    assert partial_apply.skipped == 1
+
+    after = await _all(store)
+    after_dump = {str(row.id): row.model_dump(mode="json") for row in after}
+    full_dry = await rekey_retirement_rows(
+        store, assignments={}, row_assignments=overrides, dry_run=True
+    )
+    full_apply = await rekey_retirement_rows(
+        store, assignments={}, row_assignments=overrides, dry_run=False
+    )
+    assert full_dry == full_apply
+    assert full_apply.conflicts == ()
+    assert full_apply.matched == 0
+    assert full_apply.rekeyed == 0
+    assert full_apply.skipped == 2
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == after_dump
+
+
+async def test_rekey_mixed_override_and_assignment_converges() -> None:
+    store, _ = _store()
+    first = await _create(store, key_id="nameA", key_instance="yc:aa1")
+    second = await _create(store, key_id="nameB", key_instance="yc:bb1")
+    override_target = f"yc:{A}:nameA-override"
+    overrides = {str(first.id): override_target}
+    expected = {"nameA": 0, "nameB": 1}
+
+    dry = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        row_assignments=overrides,
+        expected=expected,
+        dry_run=True,
+    )
+    applied = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        row_assignments=overrides,
+        expected=expected,
+        dry_run=False,
+    )
+    assert dry == applied
+    assert applied.conflicts == ()
+    assert applied.rekeyed == 2
+    rows = {str(row.id): row for row in await _all(store)}
+    assert rows[str(first.id)].key_id == override_target
+    assert rows[str(second.id)].key_id == TARGET_B
+
+    bad = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        row_assignments=overrides,
+        expected={"nameA": 1, "nameB": 1},
+        dry_run=True,
+    )
+    assert {item.reason for item in bad.conflicts} == {"count_mismatch"}
+
+    after_dump = {str(row.id): row.model_dump(mode="json") for row in await _all(store)}
+    rerun_dry = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        row_assignments=overrides,
+        expected=expected,
+        dry_run=True,
+    )
+    rerun_apply = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        row_assignments=overrides,
+        expected=expected,
+        dry_run=False,
+    )
+    assert rerun_dry == rerun_apply
+    assert rerun_apply.conflicts == ()
+    assert rerun_apply.matched == 0
+    assert rerun_apply.rekeyed == 0
+    assert rerun_apply.skipped == 2
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == after_dump
+
+
+async def test_rekey_override_target_at_mapping_source_converges() -> None:
+    store, _ = _store()
+    first = await _create(store, key_id="nameA", key_instance="yc:aa1")
+    second = await _create(store, key_id="nameB", key_instance="yc:bb1")
+    overrides = {str(second.id): "nameA"}
+
+    dry = await rekey_retirement_rows(
+        store,
+        assignments={"nameA": TARGET_A},
+        row_assignments=overrides,
+        dry_run=True,
+    )
+    applied = await rekey_retirement_rows(
+        store,
+        assignments={"nameA": TARGET_A},
+        row_assignments=overrides,
+        dry_run=False,
+    )
+    assert dry == applied
+    assert applied.conflicts == ()
+    rows = {str(row.id): row for row in await _all(store)}
+    assert rows[str(first.id)].key_id == TARGET_A
+    assert rows[str(second.id)].key_id == "nameA"
+
+    rerun_dry = await rekey_retirement_rows(
+        store,
+        assignments={"nameA": TARGET_A},
+        row_assignments=overrides,
+        dry_run=True,
+    )
+    rerun_apply = await rekey_retirement_rows(
+        store,
+        assignments={"nameA": TARGET_A},
+        row_assignments=overrides,
+        dry_run=False,
+    )
+    assert rerun_dry == rerun_apply
+    assert rerun_apply.conflicts == ()
+    assert rerun_apply.matched == 0
+    assert rerun_apply.rekeyed == 0
+    assert rerun_apply.skipped == 2
+
+
+async def test_rekey_chained_and_cyclic_mappings_refused_before_write() -> None:
+    cases = [
+        (
+            {"nameA": TARGET_A, TARGET_A: TARGET_B},
+            [("nameA", "yc:aa1")],
+        ),
+        (
+            {"nameA": TARGET_A, TARGET_A: "nameA"},
+            [("nameA", "yc:aa1"), (TARGET_A, "yc:aa2")],
+        ),
+        (
+            {"nameA": "nameB", "nameB": "nameA"},
+            [("nameA", "yc:aa1"), ("nameB", "yc:bb1")],
+        ),
+    ]
+    for mapping, row_specs in cases:
+        store, _ = _store()
+        for key_id, key_instance in row_specs:
+            await _create(store, key_id=key_id, key_instance=key_instance)
+        before_dump = {
+            str(row.id): row.model_dump(mode="json") for row in await _all(store)
+        }
+        dry = await rekey_retirement_rows(store, assignments=mapping, dry_run=True)
+        applied = await rekey_retirement_rows(store, assignments=mapping, dry_run=False)
+        assert dry == applied
+        assert {item.reason for item in applied.conflicts} == {"chained_mapping"}
+        assert applied.rekeyed == 0
+        assert {
+            str(row.id): row.model_dump(mode="json") for row in await _all(store)
+        } == before_dump
+
+
+async def test_rekey_down_rerun_skips_converged_targets() -> None:
+    store, _ = _store()
+    first = await _create(store, key_id=TARGET_A, key_instance="yc:aa1")
+    await _create(store, key_id=TARGET_B, key_instance="yc:aa2")
+    mapping = {TARGET_A: "nameA", TARGET_B: "nameB"}
+    expected = {TARGET_A: 1, TARGET_B: 1}
+    await store.rekey_retirement_row(
+        first.id, expected_key_id=TARGET_A, new_key_id="nameA"
+    )
+
+    partial_dry = await rekey_retirement_rows(
+        store, assignments=mapping, expected=expected, dry_run=True
+    )
+    partial_apply = await rekey_retirement_rows(
+        store, assignments=mapping, expected=expected, dry_run=False
+    )
+    assert partial_dry == partial_apply
+    assert partial_apply.conflicts == ()
+    assert partial_apply.matched == 1
+    assert partial_apply.rekeyed == 1
+    assert partial_apply.skipped == 1
+
+    after_dump = {str(row.id): row.model_dump(mode="json") for row in await _all(store)}
+    full_dry = await rekey_retirement_rows(
+        store, assignments=mapping, expected=expected, dry_run=True
+    )
+    full_apply = await rekey_retirement_rows(
+        store, assignments=mapping, expected=expected, dry_run=False
+    )
+    assert full_dry == full_apply
+    assert full_apply.conflicts == ()
+    assert full_apply.matched == 0
+    assert full_apply.rekeyed == 0
+    assert full_apply.skipped == 2
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == after_dump
+
+
+async def test_rekey_converged_rows_require_same_unbound_qualification() -> None:
+    store, _ = _store()
+    await _create(store, key_id="nameA", key_instance=None)
+    applied = await rekey_retirement_rows(
+        store,
+        assignments={"nameA": TARGET_A},
+        allow_unbound=True,
+        dry_run=False,
+    )
+    assert applied.conflicts == () and applied.rekeyed == 1
+    before_dump = {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    }
+
+    refused = await rekey_retirement_rows(
+        store,
+        assignments={"nameA": TARGET_A},
+        allow_unbound=False,
+        dry_run=False,
+    )
+    assert {item.reason for item in refused.conflicts} == {"unbound_row_not_allowed"}
+    assert refused.rekeyed == 0
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == before_dump
+
+    converged = await rekey_retirement_rows(
+        store,
+        assignments={"nameA": TARGET_A},
+        allow_unbound=True,
+        dry_run=False,
+    )
+    assert converged.conflicts == ()
+    assert converged.matched == 0
+    assert converged.rekeyed == 0
+    assert converged.skipped == 1
+
+
+@pytest.mark.parametrize("operation", ["insert", "delete", "move"])
+async def test_rekey_rerun_revalidates_expected_inventory(operation: str) -> None:
+    store, _ = _store()
+    first = await _create(store, key_id="nameA", key_instance="yc:aa1")
+    second = await _create(store, key_id="nameB", key_instance="yc:bb2")
+    override_target = f"yc:{A}:nameB-override"
+    overrides = {str(second.id): override_target}
+    expected = {"nameA": 1, "nameB": 0}
+    mapping = {"nameA": TARGET_A, "nameB": TARGET_B}
+    applied = await rekey_retirement_rows(
+        store,
+        assignments=mapping,
+        row_assignments=overrides,
+        expected=expected,
+        dry_run=False,
+    )
+    assert applied.conflicts == () and applied.rekeyed == 2
+
+    if operation == "insert":
+        await _create(store, key_id=TARGET_A, key_instance="yc:extra")
+    else:
+        rows = await _all(store)
+        current = next(row for row in rows if str(row.id) == str(first.id))
+        if operation == "delete":
+            await store.command.kill(current.id)
+        else:
+            await store.rekey_retirement_row(
+                current.id,
+                expected_key_id=TARGET_A,
+                new_key_id=f"yc:{A}:orphan",
+            )
+    after_external = {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    }
+    dry = await rekey_retirement_rows(
+        store,
+        assignments=mapping,
+        row_assignments=overrides,
+        expected=expected,
+        dry_run=True,
+    )
+    apply = await rekey_retirement_rows(
+        store,
+        assignments=mapping,
+        row_assignments=overrides,
+        expected=expected,
+        dry_run=False,
+    )
+    assert dry == apply
+    assert {item.reason for item in apply.conflicts} == {"count_mismatch"}
+    assert apply.rekeyed == 0
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == after_external
+
+
+async def _run_sweep_case(case: dict[str, Any]) -> None:
+    async def build() -> tuple[
+        MigrationRecordStore, list[CryptoMigrationRecord], dict[str, Any]
+    ]:
+        store, _ = _store()
+        created: list[CryptoMigrationRecord] = []
+        for index, spec in enumerate(case["rows"]):
+            created.append(
+                await _create(
+                    store,
+                    key_id=spec[0],
+                    key_instance=spec[1],
+                    consumed=index % 2 == 0,
+                    claimed=index % 3 == 0,
+                    pending_retirement=index % 2 == 1,
+                )
+            )
+        mapping = dict(case["mapping"])
+        override_ids = {str(created[index].id) for index in case.get("override_rows", [])}
+        override_targets = list(case.get("override_targets", []))
+        overrides = {
+            str(created[index].id): override_targets[pos]
+            for pos, index in enumerate(case.get("override_rows", []))
+        }
+        expected = None
+        if case.get("with_expected"):
+            expected = {
+                source: sum(
+                    1
+                    for row in created
+                    if str(row.id) not in override_ids
+                    and row.key_id in {source, target}
+                )
+                for source, target in mapping.items()
+            }
+        invocation: dict[str, Any] = {
+            "assignments": mapping,
+            "row_assignments": overrides,
+            "allow_unbound": case.get("allow_unbound", False),
+            "expected": expected,
+        }
+        return store, created, invocation
+
+    def final_target(row: CryptoMigrationRecord, invocation: dict[str, Any]) -> str | None:
+        override = invocation["row_assignments"].get(str(row.id))
+        if override is not None:
+            return override
+        return invocation["assignments"].get(row.key_id)
+
+    store, created, invocation = await build()
+    initial_rows = await _all(store)
+    initial_preserved = _preserved(initial_rows)
+    planned_ids = {str(row.id) for row in created}
+    plan_count = len(planned_ids)
+    target_by_id = {
+        str(row.id): final_target(row, invocation) for row in initial_rows
+    }
+
+    dry = await rekey_retirement_rows(store, dry_run=True, **invocation)
+    assert dry.conflicts == ()
+    assert dry.matched == plan_count
+    assert dry.rekeyed == plan_count
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == {str(row.id): row.model_dump(mode="json") for row in initial_rows}
+    apply = await rekey_retirement_rows(store, dry_run=False, **invocation)
+    assert apply == dry
+    applied_rows = await _all(store)
+    assert _preserved(applied_rows) == initial_preserved
+    assert all(
+        row.key_id == target_by_id[str(row.id)] for row in applied_rows
+    )
+    after_dump = {str(row.id): row.model_dump(mode="json") for row in applied_rows}
+    rerun_dry = await rekey_retirement_rows(store, dry_run=True, **invocation)
+    rerun_apply = await rekey_retirement_rows(store, dry_run=False, **invocation)
+    assert rerun_dry == rerun_apply
+    assert rerun_apply.conflicts == ()
+    assert rerun_apply.matched == 0
+    assert rerun_apply.rekeyed == 0
+    assert rerun_apply.skipped == len(applied_rows)
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == after_dump
+
+    store, partial_created, invocation = await build()
+    partial_plan_count = len(partial_created)
+    partial_planned_ids = {str(row.id) for row in partial_created}
+    partial_target_by_id = {
+        str(row.id): final_target(row, invocation) for row in partial_created
+    }
+    partial_cut = max(partial_plan_count - 1, 1)
+    first_store = _RecordingStore(store, fail_after=partial_cut)
+    with pytest.raises(RuntimeError):
+        await rekey_retirement_rows(first_store, dry_run=False, **invocation)
+    assert len(first_store.calls) == partial_cut
+    assert len({row_id for row_id, _ in first_store.calls}) == partial_cut
+    remaining_store = _RecordingStore(store)
+    partial_dry = await rekey_retirement_rows(store, dry_run=True, **invocation)
+    partial_apply = await rekey_retirement_rows(
+        remaining_store, dry_run=False, **invocation
+    )
+    assert partial_dry == partial_apply
+    assert partial_apply.conflicts == ()
+    assert partial_apply.matched == partial_plan_count - partial_cut
+    assert partial_apply.rekeyed == partial_plan_count - partial_cut
+    assert partial_apply.skipped == partial_cut
+    first_ids = {row_id for row_id, _ in first_store.calls}
+    second_ids = {row_id for row_id, _ in remaining_store.calls}
+    assert first_ids.isdisjoint(second_ids)
+    assert first_ids | second_ids == partial_planned_ids
+    assert all(
+        partial_target_by_id[row_id] == target
+        for row_id, target in first_store.calls + remaining_store.calls
+    )
+    assert all(
+        row.key_id == partial_target_by_id[str(row.id)] for row in await _all(store)
+    )
+    final_rerun = await rekey_retirement_rows(store, dry_run=False, **invocation)
+    assert final_rerun.conflicts == ()
+    assert final_rerun.matched == 0
+    assert final_rerun.rekeyed == 0
+
+    if invocation["expected"] is None or not invocation["assignments"]:
+        return
+
+    source, target = next(iter(invocation["assignments"].items()))
+    for operation in ("insert", "delete", "move"):
+        store, created, invocation = await build()
+        applied = await rekey_retirement_rows(store, dry_run=False, **invocation)
+        assert applied.conflicts == ()
+        override_ids = set(invocation["row_assignments"])
+        if operation == "insert":
+            await _create(store, key_id=target, key_instance="yc:inserted")
+        else:
+            rows = await _all(store)
+            candidates = [
+                row
+                for row in rows
+                if str(row.id) not in override_ids
+                and str(row.id) in {str(item.id) for item in created}
+            ]
+            current = candidates[0]
+            if operation == "delete":
+                await store.command.kill(current.id)
+            else:
+                await store.rekey_retirement_row(
+                    current.id,
+                    expected_key_id=current.key_id,
+                    new_key_id=f"yc:{A}:orphan-{current.id}",
+                )
+        after_external = {
+            str(row.id): row.model_dump(mode="json") for row in await _all(store)
+        }
+        changed_dry = await rekey_retirement_rows(store, dry_run=True, **invocation)
+        changed_apply = await rekey_retirement_rows(
+            store, dry_run=False, **invocation
+        )
+        assert changed_dry == changed_apply
+        assert "count_mismatch" in {
+            item.reason for item in changed_apply.conflicts
+        }
+        assert changed_apply.rekeyed == 0
+        assert {
+            str(row.id): row.model_dump(mode="json") for row in await _all(store)
+        } == after_external
+        assert source in invocation["assignments"]
+
+
+async def test_rekey_invocation_sequence_sweep_converges() -> None:
+    cases: list[dict[str, Any]] = [
+        {
+            "rows": [
+                ("nameA", "yc:s0"),
+                ("nameA", "yc:s1"),
+                ("nameB", "yc:s2"),
+            ],
+            "mapping": MAPPING,
+            "with_expected": True,
+        },
+        {
+            "rows": [
+                ("nameA", "yc:s0"),
+                ("nameB", None),
+            ],
+            "mapping": MAPPING,
+            "allow_unbound": True,
+            "with_expected": True,
+        },
+        {
+            "rows": [
+                (TARGET_A, "yc:s0"),
+                (TARGET_A, "yc:s1"),
+                (TARGET_B, "yc:s2"),
+            ],
+            "mapping": {TARGET_A: "nameA", TARGET_B: "nameB"},
+            "with_expected": True,
+        },
+        {
+            "rows": [
+                (TARGET_A, "yc:s0"),
+                (TARGET_B, None),
+            ],
+            "mapping": {TARGET_A: "nameA", TARGET_B: "nameB"},
+            "allow_unbound": True,
+            "with_expected": True,
+        },
+        {
+            "rows": [
+                ("nameA", "yc:s0"),
+                ("nameB", "yc:s1"),
+            ],
+            "mapping": {},
+            "override_rows": [0, 1],
+            "override_targets": [TARGET_A, TARGET_B],
+        },
+        {
+            "rows": [
+                ("nameA", "yc:s0"),
+                ("nameB", None),
+            ],
+            "mapping": {},
+            "override_rows": [0, 1],
+            "override_targets": [TARGET_A, TARGET_B],
+            "allow_unbound": True,
+        },
+        {
+            "rows": [
+                ("nameA", "yc:s0"),
+                ("nameA", "yc:s1"),
+                ("nameB", "yc:s2"),
+            ],
+            "mapping": MAPPING,
+            "override_rows": [1],
+            "override_targets": [f"yc:{A}:altA"],
+            "allow_unbound": False,
+            "with_expected": True,
+        },
+        {
+            "rows": [
+                (TARGET_A, "yc:s0"),
+                (TARGET_B, None),
+            ],
+            "mapping": {},
+            "override_rows": [0, 1],
+            "override_targets": ["nameA", "nameB"],
+            "allow_unbound": True,
+        },
+    ]
+    for case in cases:
+        await _run_sweep_case(case)
 
 
 async def test_down_migration_restores_pre_upgrade_rows_and_refuses_two_folders() -> None:

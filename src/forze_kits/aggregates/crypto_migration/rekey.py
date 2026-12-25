@@ -71,6 +71,12 @@ class RekeyReport:
     def __str__(self) -> str:
         return str(self.as_dict())
 
+    @property
+    def converged(self) -> int:
+        """Rows already at a declared final target (same as ``skipped``)."""
+
+        return self.skipped
+
 
 # ----------------------- #
 
@@ -115,34 +121,13 @@ def _add_conflict(
         conflicts.append(conflict)
 
 
-async def rekey_retirement_rows(
-    store: MigrationRecordStore,
-    *,
-    assignments: Mapping[str, str],
-    row_assignments: Mapping[str, str] | None = None,
-    dry_run: bool = True,
-    allow_unbound: bool = False,
-    expected: Mapping[str, int] | None = None,
-) -> RekeyReport:
-    """Rekey ``kind="retirement"`` rows in place by ``old key_id -> new key_id``.
-
-    :param assignments: Explicit old ``key_id`` to new ``key_id`` mapping. Targets must be
-        unique, so two folders can never collapse onto one old identity.
-    :param row_assignments: Optional per-row override (``row id -> new key_id``) taking
-        precedence over :paramref:`assignments`.
-    :param dry_run: Report the plan without writing (the default).
-    :param allow_unbound: Permit rows whose ``key_instance`` is ``None``; the caller
-        asserts the store is YC-only. Bound rows must have a ``yc:<uuid>`` instance.
-    :param expected: Optional expected matched-row count per old ``key_id``.
-    :returns: Counts, conflicts, per-key counts, and before/after checksums. Any conflict
-        refuses before the first write.
-    """
-
-    rows = await store.find_all_retirement_rows()
-    by_id = {str(row.id): row for row in rows}
-    overrides = dict(row_assignments or {})
-    mapping = dict(assignments)
-    conflicts: list[RekeyConflict] = []
+def _validate_rule_graph(
+    mapping: Mapping[str, str],
+    overrides: Mapping[str, str],
+    by_id: Mapping[str, CryptoMigrationRecord],
+    conflicts: list[RekeyConflict],
+) -> None:
+    sources = {source for source in mapping if source}
 
     for old_key_id, new_key_id in sorted(mapping.items()):
         if not old_key_id or not new_key_id:
@@ -152,12 +137,23 @@ async def rekey_retirement_rows(
                 key_id=old_key_id or None,
                 reason="invalid_assignment",
             )
-        elif old_key_id == new_key_id:
+            continue
+
+        if old_key_id == new_key_id:
             _add_conflict(
                 conflicts,
                 row_id=None,
                 key_id=old_key_id,
                 reason="identity_mapping",
+            )
+            continue
+
+        if new_key_id in sources:
+            _add_conflict(
+                conflicts,
+                row_id=None,
+                key_id=old_key_id,
+                reason="chained_mapping",
             )
 
     for row_id, new_key_id in sorted(overrides.items()):
@@ -168,13 +164,6 @@ async def rekey_retirement_rows(
                 key_id=None,
                 reason="invalid_assignment",
             )
-
-    targets_by_source: dict[str, set[str]] = defaultdict(set)
-
-    for old_key_id, new_key_id in mapping.items():
-        targets_by_source[old_key_id].add(new_key_id)
-
-    for row_id in overrides:
         if row_id not in by_id:
             _add_conflict(
                 conflicts,
@@ -183,77 +172,103 @@ async def rekey_retirement_rows(
                 reason="unknown_row",
             )
 
-    def _target_for(row: CryptoMigrationRecord) -> str | None:
-        override = overrides.get(str(row.id))
 
-        if override is not None:
-            return override
+def _qualify_row(
+    row: CryptoMigrationRecord,
+    *,
+    allow_unbound: bool,
+    conflicts: list[RekeyConflict],
+) -> None:
+    row_id = str(row.id)
 
-        if row.key_id is not None:
-            return mapping.get(row.key_id)
+    if row.key_instance is None:
+        if not allow_unbound:
+            _add_conflict(
+                conflicts,
+                row_id=row_id,
+                key_id=row.key_id,
+                reason="unbound_row_not_allowed",
+            )
+    elif not (row.key_instance.startswith("yc:") and len(row.key_instance) > 3):
+        _add_conflict(
+            conflicts,
+            row_id=row_id,
+            key_id=row.key_id,
+            reason="ambiguous_provider_instance",
+        )
 
-        return None
 
-    matched: list[CryptoMigrationRecord] = []
+def _yc_bound(row: CryptoMigrationRecord, *, allow_unbound: bool) -> bool:
+    if row.key_instance is not None:
+        return row.key_instance.startswith("yc:")
+    return allow_unbound
+
+
+def _classify_rows(
+    rows: list[CryptoMigrationRecord],
+    mapping: Mapping[str, str],
+    overrides: Mapping[str, str],
+    *,
+    allow_unbound: bool,
+    conflicts: list[RekeyConflict],
+) -> tuple[
+    list[tuple[CryptoMigrationRecord, str]],
+    list[CryptoMigrationRecord],
+    dict[str, str],
+]:
+    declared_targets = {target for target in mapping.values() if target} | set(overrides.values())
+    plan: list[tuple[CryptoMigrationRecord, str]] = []
+    converged: list[CryptoMigrationRecord] = []
     target_for_id: dict[str, str] = {}
 
     for row in rows:
-        target = _target_for(row)
         row_id = str(row.id)
+        override_present = row_id in overrides
+        target = (
+            overrides[row_id]
+            if override_present
+            else (mapping.get(row.key_id) if row.key_id is not None else None)
+        )
+        selected = False
 
-        if target is None:
-            if (
-                row.key_id is not None
-                and row.key_id not in mapping
-                and _parse_yc_key_id(row.key_id) is None
-                and (
-                    (row.key_instance is not None and row.key_instance.startswith("yc:"))
-                    or (allow_unbound and row.key_instance is None)
-                )
-            ):
+        if target is not None and target != row.key_id:
+            plan.append((row, target))
+            target_for_id[row_id] = target
+            selected = True
+        elif row.key_id in declared_targets:
+            converged.append(row)
+            selected = True
+        else:
+            parsed = _parse_yc_key_id(row.key_id)
+            if parsed is None and _yc_bound(row, allow_unbound=allow_unbound):
                 _add_conflict(
                     conflicts,
                     row_id=row_id,
                     key_id=row.key_id,
                     reason="unmapped_yc_row",
                 )
-            continue
+            selected = parsed is not None
 
-        matched.append(row)
-        target_for_id[row_id] = target
+        if selected:
+            _qualify_row(row, allow_unbound=allow_unbound, conflicts=conflicts)
 
-        if row.key_id is not None:
-            targets_by_source[row.key_id].add(target)
+    return plan, converged, target_for_id
 
-        if target == row.key_id:
-            _add_conflict(
-                conflicts,
-                row_id=row_id,
-                key_id=row.key_id,
-                reason="identity_mapping",
-            )
 
-        if row.key_instance is None:
-            if not allow_unbound:
-                _add_conflict(
-                    conflicts,
-                    row_id=row_id,
-                    key_id=row.key_id,
-                    reason="unbound_row_not_allowed",
-                )
-        elif not (row.key_instance.startswith("yc:") and len(row.key_instance) > 3):
-            _add_conflict(
-                conflicts,
-                row_id=row_id,
-                key_id=row.key_id,
-                reason="ambiguous_provider_instance",
-            )
-
+def _check_duplicate_targets(
+    mapping: Mapping[str, str],
+    plan: list[tuple[CryptoMigrationRecord, str]],
+    conflicts: list[RekeyConflict],
+) -> None:
     target_sources: dict[str, set[str]] = defaultdict(set)
 
-    for source_key_id, targets in targets_by_source.items():
-        for target in targets:
+    for source_key_id, target in mapping.items():
+        if target:
             target_sources[target].add(source_key_id)
+
+    for row, target in plan:
+        if target:
+            target_sources[target].add(row.key_id or "")
 
     for _target, sources in sorted(target_sources.items()):
         if len(sources) > 1:
@@ -265,47 +280,51 @@ async def rekey_retirement_rows(
                     reason="duplicate_mapping",
                 )
 
-    source_counts: dict[str, int] = defaultdict(int)
-    target_counts: dict[str, int] = defaultdict(int)
-    matched_ids = set(target_for_id)
 
-    for row in matched:
-        target = target_for_id[str(row.id)]
-        source_counts[row.key_id or ""] += 1
-        target_counts[target] += 1
+def _expected_inventory(
+    rows: list[CryptoMigrationRecord],
+    mapping: Mapping[str, str],
+    overrides: Mapping[str, str],
+    expected: Mapping[str, int] | None,
+    conflicts: list[RekeyConflict],
+) -> None:
+    if expected is None:
+        return
 
-    expected_counts = defaultdict(int, source_counts)
+    override_ids = set(overrides)
+    counts = {
+        source: sum(
+            1 for row in rows if str(row.id) not in override_ids and row.key_id in {source, target}
+        )
+        for source, target in mapping.items()
+    }
 
-    for old_key_id, targets in targets_by_source.items():
-        for target in targets:
-            expected_counts[old_key_id] += sum(
-                1 for row in rows if str(row.id) not in matched_ids and row.key_id == target
+    for key_id in sorted(set(counts) | set(expected)):
+        if counts.get(key_id, 0) != expected.get(key_id, 0):
+            _add_conflict(
+                conflicts,
+                row_id=None,
+                key_id=key_id or None,
+                reason="count_mismatch",
             )
 
-    if expected is not None:
-        for key_id in sorted(set(expected_counts) | set(expected)):
-            if expected_counts.get(key_id, 0) != expected.get(key_id, 0):
-                _add_conflict(
-                    conflicts,
-                    row_id=None,
-                    key_id=key_id,
-                    reason="count_mismatch",
-                )
 
+def _check_target_collisions(
+    rows: list[CryptoMigrationRecord],
+    plan: list[tuple[CryptoMigrationRecord, str]],
+    conflicts: list[RekeyConflict],
+) -> None:
     current_identities: dict[tuple[str, str | None], list[str]] = defaultdict(list)
 
     for row in rows:
-        if row.key_id is None:
-            continue
-        current_identities[(row.key_id, row.key_instance)].append(str(row.id))
+        if row.key_id is not None:
+            current_identities[(row.key_id, row.key_instance)].append(str(row.id))
 
     planned_targets: dict[tuple[str, str | None], list[str]] = defaultdict(list)
 
-    for row in matched:
+    for row, target in plan:
         row_id = str(row.id)
-        target = target_for_id[str(row.id)]
         planned_targets[(target, row.key_instance)].append(row_id)
-
         if any(
             other_id != row_id
             for other_id in current_identities.get((target, row.key_instance), [])
@@ -327,6 +346,13 @@ async def rekey_retirement_rows(
                     reason="target_row_exists",
                 )
 
+
+def _collect_operator_folders(
+    mapping: Mapping[str, str],
+    overrides: Mapping[str, str],
+    plan: list[tuple[CryptoMigrationRecord, str]],
+    converged: list[CryptoMigrationRecord],
+) -> set[str]:
     operator_folders: set[str] = set()
 
     for old_key_id, new_key_id in mapping.items():
@@ -343,12 +369,32 @@ async def rekey_retirement_rows(
         if target_folder is not None:
             operator_folders.add(target_folder)
 
-    for row in matched:
-        if _yc_folder(target_for_id[str(row.id)]) is None:
+    for row, target in plan:
+        if _yc_folder(target) is None:
             folder = _yc_folder(row.key_id)
             if folder is not None:
                 operator_folders.add(folder)
 
+    for row in converged:
+        row_id = str(row.id)
+        effective_target = (
+            overrides[row_id]
+            if row_id in overrides
+            else (mapping.get(row.key_id) if row.key_id is not None else None)
+        )
+        if _yc_folder(effective_target) is None:
+            folder = _yc_folder(row.key_id)
+            if folder is not None:
+                operator_folders.add(folder)
+
+    return operator_folders
+
+
+def _check_folder_scope(
+    rows: list[CryptoMigrationRecord],
+    operator_folders: set[str],
+    conflicts: list[RekeyConflict],
+) -> None:
     if len(operator_folders) > 1 and not any(
         item.reason == "duplicate_mapping" for item in conflicts
     ):
@@ -359,28 +405,75 @@ async def rekey_retirement_rows(
             reason="other_folder_scope",
         )
 
-    if operator_folders:
-        for row in rows:
-            parsed = _parse_yc_key_id(row.key_id)
-            if parsed is not None and parsed[0] not in operator_folders:
-                _add_conflict(
-                    conflicts,
-                    row_id=str(row.id),
-                    key_id=row.key_id,
-                    reason="other_folder_scope",
-                )
+    for row in rows:
+        parsed = _parse_yc_key_id(row.key_id)
+        if parsed is not None and parsed[0] not in operator_folders:
+            _add_conflict(
+                conflicts,
+                row_id=str(row.id),
+                key_id=row.key_id,
+                reason="other_folder_scope",
+            )
 
-    target_values = set(mapping.values()) | set(overrides.values())
-    skipped = sum(
-        1 for row in rows if str(row.id) not in matched_ids and row.key_id in target_values
+
+async def rekey_retirement_rows(
+    store: MigrationRecordStore,
+    *,
+    assignments: Mapping[str, str],
+    row_assignments: Mapping[str, str] | None = None,
+    dry_run: bool = True,
+    allow_unbound: bool = False,
+    expected: Mapping[str, int] | None = None,
+) -> RekeyReport:
+    """Rekey ``kind="retirement"`` rows in place by ``old key_id -> new key_id``.
+
+    :param assignments: Explicit old ``key_id`` to new ``key_id`` mapping. Targets must be
+        unique, so two folders can never collapse onto one old identity.
+    :param row_assignments: Optional per-row override (``row id -> new key_id``) taking
+        precedence over :paramref:`assignments`.
+    :param dry_run: Report the plan without writing (the default).
+    :param allow_unbound: Permit rows whose ``key_instance`` is ``None``; the caller
+        asserts the store is YC-only. Bound rows must have a ``yc:<uuid>`` instance.
+    :param expected: Optional expected inventory count per assignment source.
+    :returns: Counts, conflicts, per-key counts, and before/after checksums. Any conflict
+        refuses before the first write.
+    """
+
+    rows = await store.find_all_retirement_rows()
+    by_id = {str(row.id): row for row in rows}
+    overrides = dict(row_assignments or {})
+    mapping = dict(assignments)
+    conflicts: list[RekeyConflict] = []
+
+    _validate_rule_graph(mapping, overrides, by_id, conflicts)
+    plan, converged, target_for_id = _classify_rows(
+        rows,
+        mapping,
+        overrides,
+        allow_unbound=allow_unbound,
+        conflicts=conflicts,
     )
+    _check_duplicate_targets(mapping, plan, conflicts)
+    _expected_inventory(rows, mapping, overrides, expected, conflicts)
+    _check_target_collisions(rows, plan, conflicts)
+    operator_folders = _collect_operator_folders(mapping, overrides, plan, converged)
+    _check_folder_scope(rows, operator_folders, conflicts)
+
+    source_counts: dict[str, int] = defaultdict(int)
+    target_counts: dict[str, int] = defaultdict(int)
+
+    for row, target in plan:
+        source_counts[row.key_id or ""] += 1
+        target_counts[target] += 1
+
+    skipped = len(converged)
     checksum_before = _checksum(rows, include_key_id=True)
     preserved_before = _checksum(rows, include_key_id=False)
 
     if conflicts:
         return RekeyReport(
             scanned=len(rows),
-            matched=len(matched),
+            matched=len(plan),
             rekeyed=0,
             skipped=skipped,
             conflicts=tuple(conflicts),
@@ -392,7 +485,7 @@ async def rekey_retirement_rows(
             preserved_checksum_after=preserved_before,
         )
 
-    plan = [(row, target_for_id[str(row.id)]) for row in rows if str(row.id) in target_for_id]
+    ordered_plan = sorted(plan, key=lambda item: str(item[0].id))
 
     if dry_run:
         planned_rows = [
@@ -406,7 +499,7 @@ async def rekey_retirement_rows(
     else:
         updated_by_id: dict[str, CryptoMigrationRecord] = {}
 
-        for row, target in plan:
+        for row, target in ordered_plan:
             updated = await store.rekey_retirement_row(
                 row.id,
                 expected_key_id=row.key_id,
@@ -420,7 +513,7 @@ async def rekey_retirement_rows(
 
     return RekeyReport(
         scanned=len(rows),
-        matched=len(matched),
+        matched=len(plan),
         rekeyed=len(plan),
         skipped=skipped,
         conflicts=(),
