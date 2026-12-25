@@ -313,6 +313,41 @@ async def test_different_instance_consumes_old_row_and_opens_pending_successor()
     assert new is not None and new.pending_retirement is True and new.consumed is False
 
 
+async def test_different_instance_consumes_legacy_and_bound_siblings() -> None:
+    """Every unconsumed old row, legacy and bound, is consumed.
+
+    The legacy predate guard authorizes deletion only; it must not short-circuit
+    reconciliation of the sibling rows. Exactly one pending row is opened for the
+    observed successor instance.
+    """
+
+    store, _ = _store()
+    proof = build_retirement_proof(store)
+    approved_at = datetime(2026, 6, 1, tzinfo=UTC)
+    await _approved(store, "legacy-and-bound", operator_action_at=approved_at)
+    await _approved(store, "legacy-and-bound", "instance-1")
+
+    assert (
+        await proof(
+            KeyRef(key_id="legacy-and-bound"),
+            key_instance="instance-2",
+            provider_created_at=datetime(2027, 1, 1, tzinfo=UTC),
+            present=True,
+        )
+        is False
+    )
+    rows = await store.find_retirement_rows("legacy-and-bound")
+    by_instance = {row.key_instance: row for row in rows}
+    assert set(by_instance) == {None, "instance-1", "instance-2"}
+    legacy = by_instance[None]
+    old_bound = by_instance["instance-1"]
+    successor = by_instance["instance-2"]
+    assert legacy.consumed is True and legacy.pending_retirement is False
+    assert old_bound.consumed is True and old_bound.pending_retirement is False
+    assert successor.consumed is False and successor.pending_retirement is True
+    assert [row.key_instance for row in rows if row.pending_retirement] == ["instance-2"]
+
+
 async def test_unbound_provider_evidence_does_not_consume_bound_approvals() -> None:
     store, _ = _store()
     proof = build_retirement_proof(store)

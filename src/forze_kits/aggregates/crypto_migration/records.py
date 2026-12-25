@@ -626,12 +626,6 @@ class MigrationRecordStore:
                             if not _is_conflict(error):
                                 raise
                             continue
-                    else:
-                        await self._consume_row(legacy)
-                        await self.create_retirement(
-                            key_id, pending=True, key_instance=key_instance
-                        )
-                        return False, None
 
                 if target is None:
                     for row in rows:
