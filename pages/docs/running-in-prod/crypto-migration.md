@@ -239,7 +239,9 @@ provable branches:
 - **Approved instance is absent** (`present=False`): the approved row is consumed and no
   pending retirement is recorded.
 - **A different instance is present under the name**: every unconsumed old row for the
-  name is consumed and one pending row bound to the observed instance is recorded.
+  name that does not hold a started claim is consumed and one pending row bound to the
+  observed instance is recorded. A started sibling keeps its claim, token and started
+  marker for operator commit or release; reconciliation never consumes it.
 - **The approved instance is present and its operation already started**: fail-closed.
   The claim is never auto-released; the row stays claimed with `pending_retirement=True`.
 - **The approved instance is present with only a claim (operation not started)**: the

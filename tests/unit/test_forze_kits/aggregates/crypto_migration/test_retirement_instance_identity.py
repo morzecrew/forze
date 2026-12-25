@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -14,7 +14,9 @@ from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.testing import context_from_deps
 from forze_kits.aggregates.crypto_migration import (
+    CryptoMigrationRecord,
     CryptoMigrationRecordCreate,
+    CryptoMigrationRecordUpdate,
     MigrationRecordStore,
     build_retirement_proof,
     crypto_migration_record_spec,
@@ -124,6 +126,28 @@ async def _approved(
     fresh = await store.find_retirement(key_id, key_instance)
     assert fresh is not None
     return fresh
+
+
+async def _started(
+    store: MigrationRecordStore, key_id: str, key_instance: str
+) -> tuple[CryptoMigrationRecord, str]:
+    await _approved(store, key_id, key_instance)
+    proof = build_retirement_proof(store)
+    assert (
+        await proof(
+            KeyRef(key_id=key_id),
+            key_instance=key_instance,
+            provider_created_at=datetime(2025, 1, 1, tzinfo=UTC),
+        )
+        is True
+    )
+    row = await store.find_retirement(key_id, key_instance)
+    assert row is not None and row.claim_token
+    token = row.claim_token
+    assert await store.begin_retirement(key_id, token, key_instance=key_instance) is True
+    fresh = await store.find_retirement(key_id, key_instance)
+    assert fresh is not None
+    return fresh, token
 
 
 async def test_successor_instances_each_need_and_consume_their_own_row() -> None:
@@ -348,6 +372,107 @@ async def test_different_instance_consumes_legacy_and_bound_siblings() -> None:
     assert [row.key_instance for row in rows if row.pending_retirement] == ["instance-2"]
 
 
+async def test_successor_reconciliation_preserves_started_sibling() -> None:
+    """A started sibling keeps its claim, token and marker when another instance appears."""
+
+    store, _ = _store()
+    sibling, token = await _started(store, "started-sibling", "instance-1")
+
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id="started-sibling"),
+            key_instance="instance-2",
+            provider_created_at=datetime(2027, 1, 1, tzinfo=UTC),
+            present=True,
+        )
+        is False
+    )
+    still = await store.find_retirement("started-sibling", "instance-1")
+    assert still is not None and still.id == sibling.id
+    assert still.consumed is False
+    assert still.claimed is True
+    assert still.claim_token == token
+    assert still.operation_started is True
+    successor = await store.find_retirement("started-sibling", "instance-2")
+    assert successor is not None
+    assert successor.consumed is False and successor.pending_retirement is True
+
+
+async def test_claiming_observed_instance_preserves_started_sibling() -> None:
+    """Claiming the observed instance does not consume a started sibling."""
+
+    store, _ = _store()
+    sibling, token = await _started(store, "started-sibling-target", "instance-1")
+    await _approved(store, "started-sibling-target", "instance-2")
+
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id="started-sibling-target"),
+            key_instance="instance-2",
+            provider_created_at=datetime(2027, 1, 1, tzinfo=UTC),
+            present=True,
+        )
+        is True
+    )
+    still = await store.find_retirement("started-sibling-target", "instance-1")
+    assert still is not None and still.id == sibling.id
+    assert still.consumed is False
+    assert still.claimed is True
+    assert still.claim_token == token
+    assert still.operation_started is True
+    target = await store.find_retirement("started-sibling-target", "instance-2")
+    assert target is not None and target.claimed is True and target.consumed is False
+
+
+async def test_started_sibling_survives_a_begin_racing_reconciliation() -> None:
+    """A begin committed before a conflicting consume keeps the started claim owned."""
+
+    store, _ = _store()
+    await _approved(store, "racing-start", "instance-1")
+    real = store.command
+    conflicts = 0
+
+    class _BeginBeforeConsume:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real, name)
+
+        async def update(self, row_id: str, rev: Any, update: Any, merge: bool = False) -> Any:
+            nonlocal conflicts
+            if getattr(update, "consumed", None) is True and conflicts == 0:
+                conflicts += 1
+                await real.update(
+                    row_id,
+                    rev,
+                    CryptoMigrationRecordUpdate(
+                        claimed=True,
+                        claim_token="racing-token",
+                        operation_started=True,
+                        updated_at=datetime.now(UTC),
+                    ),
+                    merge=False,
+                )
+                raise exc.concurrency("race", code="revision_mismatch")
+            return await real.update(row_id, rev, update, merge=merge)
+
+    raced = MigrationRecordStore(query=store.query, command=_BeginBeforeConsume())
+    assert (
+        await build_retirement_proof(raced)(
+            KeyRef(key_id="racing-start"),
+            key_instance="instance-2",
+            provider_created_at=datetime(2027, 1, 1, tzinfo=UTC),
+            present=True,
+        )
+        is False
+    )
+    assert conflicts == 1
+    sibling = await store.find_retirement("racing-start", "instance-1")
+    assert sibling is not None
+    assert sibling.consumed is False
+    assert sibling.claimed is True
+    assert sibling.claim_token == "racing-token"
+    assert sibling.operation_started is True
+
+
 async def test_unbound_provider_evidence_does_not_consume_bound_approvals() -> None:
     store, _ = _store()
     proof = build_retirement_proof(store)
@@ -483,6 +608,52 @@ async def test_provision_fence_blocks_while_any_row_is_non_terminal() -> None:
     with pytest.raises(CoreException) as fenced_successor:
         await store.assert_provisionable("fenced")
     assert fenced_successor.value.code == "crypto_migration.provision_fenced"
+
+
+async def test_retirement_lookups_read_every_page() -> None:
+    """A pending claimed row beyond the first page still fences and resolves."""
+
+    store, ctx = _store()
+    command = ctx.document.command(crypto_migration_record_spec())
+    now = datetime.now(UTC)
+
+    for index in range(1000):
+        await command.create(
+            CryptoMigrationRecordCreate(
+                kind="retirement",
+                key_id="paged",
+                key_instance=f"consumed-{index}",
+                consumed=True,
+                pending_retirement=False,
+                updated_at=now,
+            ),
+            id=UUID(int=index + 1),
+        )
+
+    token = "off-page-token"
+    claimed = await command.create(
+        CryptoMigrationRecordCreate(
+            kind="retirement",
+            key_id="paged",
+            key_instance="claimed",
+            consumed=False,
+            claimed=True,
+            claim_token=token,
+            pending_retirement=True,
+            updated_at=now,
+        ),
+        id=UUID(int=1001),
+    )
+
+    with pytest.raises(CoreException) as fenced:
+        await store.assert_provisionable("paged")
+    assert fenced.value.code == "crypto_migration.provision_fenced"
+
+    assert await store.commit_retirement("paged", token, key_instance="claimed") is True
+    consumed = await store.find_retirement("paged", "claimed")
+    assert consumed is not None and consumed.id == claimed.id
+    assert consumed.consumed is True
+    await store.assert_provisionable("paged")
 
 
 async def test_vault_delayed_delete_cannot_hit_successor_instance() -> None:

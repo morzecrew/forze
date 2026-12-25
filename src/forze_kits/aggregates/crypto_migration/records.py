@@ -298,11 +298,22 @@ class MigrationRecordStore:
     async def find_retirement_rows(self, key_id: str) -> list[CryptoMigrationRecord]:
         """Every retirement row for *key_id*, across provider key instances."""
 
-        page = await self.query.find_many(
-            {"$values": {"kind": "retirement", "key_id": key_id}},
-            pagination={"limit": 1000},
-        )
-        return list(page.hits)
+        rows: list[CryptoMigrationRecord] = []
+        filters: dict[str, Any] = {"kind": "retirement", "key_id": key_id}
+        after: Any | None = None
+
+        while True:
+            page = await self.query.find_many(
+                {"$values": (filters if after is None else {**filters, "id": {"$gt": after}})},
+                pagination={"limit": 1000},
+                sorts={"id": "asc"},
+            )
+            rows.extend(page.hits)
+
+            if len(page.hits) < 1000:
+                return rows
+
+            after = page.hits[-1].id
 
     # ....................... #
 
@@ -516,19 +527,45 @@ class MigrationRecordStore:
             claim_tokens.set(tokens)
         return passed
 
-    async def _consume_row(self, row: CryptoMigrationRecord) -> None:
-        if row.consumed:
-            return
-        await self.patch(
-            row,
-            {
-                "consumed": True,
-                "claimed": False,
-                "claim_token": None,  # nosec B105 - clears a claim token, not a password
-                "operation_started": False,
-                "pending_retirement": False,
-                "updated_at": utcnow(),
-            },
+    async def _consume_row(self, row: CryptoMigrationRecord) -> bool:
+        """Consume *row* unless it is already terminal or holds a started claim."""
+
+        current = row
+
+        for _ in range(_CAS_ATTEMPTS):
+            if current.consumed:
+                return True
+            if current.operation_started:
+                return False
+
+            try:
+                await self.patch(
+                    current,
+                    {
+                        "consumed": True,
+                        "claimed": False,
+                        "claim_token": None,  # nosec B105 - clears a claim token, not a password
+                        "operation_started": False,
+                        "pending_retirement": False,
+                        "updated_at": utcnow(),
+                    },
+                    attempts=1,
+                )
+                return True
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+                fresh = await self.query.get(current.id, skip_cache=True)
+
+                if fresh is None:
+                    raise
+
+                current = fresh
+
+        raise exc.internal(
+            f"Retirement row {current.id} did not converge after {_CAS_ATTEMPTS} CAS attempts",
+            code="crypto_migration.record_cas_stalled",
         )
 
     async def assert_provisionable(self, key_id: str) -> None:
