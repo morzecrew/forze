@@ -134,6 +134,7 @@ class CryptoMigrationRecordUpdate(BaseDTO):
 
     status: str | None = None
     reason: str | None = None
+    key_id: str | None = None
     key_instance: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
@@ -315,6 +316,26 @@ class MigrationRecordStore:
 
             after = page.hits[-1].id
 
+    async def find_all_retirement_rows(self) -> list[CryptoMigrationRecord]:
+        """Every retirement row, across key ids and provider key instances."""
+
+        rows: list[CryptoMigrationRecord] = []
+        filters: dict[str, Any] = {"kind": "retirement"}
+        after: Any | None = None
+
+        while True:
+            page = await self.query.find_many(
+                {"$values": (filters if after is None else {**filters, "id": {"$gt": after}})},
+                pagination={"limit": 1000},
+                sorts={"id": "asc"},
+            )
+            rows.extend(page.hits)
+
+            if len(page.hits) < 1000:
+                return rows
+
+            after = page.hits[-1].id
+
     # ....................... #
 
     async def create_migration(
@@ -416,6 +437,61 @@ class MigrationRecordStore:
 
         raise exc.internal(
             f"Migration record {current.id} did not converge after {attempts} CAS attempts",
+            code="crypto_migration.record_cas_stalled",
+        )
+
+    async def rekey_retirement_row(
+        self,
+        row_id: Any,
+        *,
+        expected_key_id: str | None,
+        new_key_id: str,
+        attempts: int = _CAS_ATTEMPTS,
+    ) -> CryptoMigrationRecord:
+        """Re-key one retirement row by CAS, refusing a concurrent key change."""
+
+        current = await self.query.get(row_id, skip_cache=True)
+
+        if current is None or current.kind != "retirement":
+            raise exc.not_found(
+                f"Retirement record {row_id} not found",
+                code="crypto_migration.not_found",
+            )
+
+        for _ in range(attempts):
+            if current.key_id == new_key_id:
+                return current
+
+            if current.key_id != expected_key_id:
+                raise exc.conflict(
+                    f"Retirement record {row_id} key id changed concurrently",
+                    code="crypto_migration.rekey_conflict",
+                )
+
+            try:
+                await self._check_fence()
+                return await self.command.update(
+                    current.id,
+                    current.rev,
+                    CryptoMigrationRecordUpdate(key_id=new_key_id),
+                    merge=False,
+                )
+            except CoreException as error:
+                if (
+                    error.code != "revision_mismatch"
+                    and error.kind is not ExceptionKind.CONCURRENCY
+                ):
+                    raise
+
+                fresh = await self.query.get(current.id, skip_cache=True)
+
+                if fresh is None:
+                    raise
+
+                current = fresh
+
+        raise exc.internal(
+            f"Retirement record {row_id} did not converge after {attempts} CAS attempts",
             code="crypto_migration.record_cas_stalled",
         )
 

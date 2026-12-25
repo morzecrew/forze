@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **YC KMS retirement key identity is folder-scoped.** The YC provisioner now keys retirement rows by `yc:{folder_id}:{name}` (physical `key_instance` stays `yc:{uuid}`), so a same-named key in another folder cannot consume, fence or authorize deletion against another folder's row; existing name-keyed rows migrate in place through the kit's `rekey_retirement_rows` helper with operator-supplied folder mapping, fail-closed preflight and dry-run report (#1257).
+
 - **GCP KMS `destroy_crypto_key_versions` now rejects version names that do not belong to the selected CryptoKey (or are malformed) before issuing any destroy RPC.**
 
 ## [0.29.0] - 2026-12-23

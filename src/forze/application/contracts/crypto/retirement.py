@@ -19,8 +19,9 @@ class RetirementProof(Protocol):
 
     Implemented in core so tenant provisioners in ``forze_kms`` and ``forze_vault`` can
     consult the kit-owned record without importing any kit. The kit builds one over its
-    migration record; when the record does not pass, the callable records the pending
-    retirement itself and returns ``False``.
+    migration record; when the record does not pass on a present key, the callable records
+    the pending retirement itself and returns ``False``. An absent key is fail-closed: the
+    callable returns ``False`` and leaves existing rows untouched.
     """
 
     async def __call__(

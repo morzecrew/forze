@@ -33,6 +33,12 @@ from .key_directory import YcKmsKeyDirectory
 logger = get_logger("forze_kms.yc.adapters")
 
 
+def yc_retirement_key_id(folder_id: str, name: str) -> str:
+    """The folder-scoped retirement identity for a YC KMS key name."""
+
+    return f"yc:{folder_id}:{name}"
+
+
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class YcKmsTenantProvisioner(TenantProvisionerPort):
@@ -89,6 +95,7 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
     async def provision(self, tenant: TenantIdentity) -> None:
         folder_id = self.directory.folder_id
         name = self.directory.key_name_for(tenant)
+        key_ref = KeyRef(key_id=yc_retirement_key_id(folder_id, name))
         proof = self.retirement_proof
 
         if self.allow_deletion and proof is not None and not isinstance(proof, RetirementProof):
@@ -101,7 +108,7 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
             return None  # already provisioned
 
         if self.allow_deletion and proof is not None:
-            await proof.before_provision(KeyRef(key_id=name))
+            await proof.before_provision(key_ref)
 
         await self.client.create_key(
             folder_id,
@@ -118,6 +125,7 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
 
         folder_id = self.directory.folder_id
         name = self.directory.key_name_for(tenant)
+        key_ref = KeyRef(key_id=yc_retirement_key_id(folder_id, name))
         proof = self.retirement_proof
 
         if proof is None:
@@ -129,14 +137,14 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
         identity = await self.client.find_key_identity(folder_id, name)
 
         if identity is None:
-            await proof(KeyRef(key_id=name), present=False)
+            await proof(key_ref, present=False)
             return None  # already gone
 
         key_id, created = identity
         key_instance = f"yc:{key_id}"
 
         if not await proof(
-            KeyRef(key_id=name),
+            key_ref,
             key_instance=key_instance,
             provider_created_at=created,
             present=True,
@@ -147,8 +155,6 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
                 key_id=key_id,
             )
             return None
-
-        key_ref = KeyRef(key_id=name)
 
         async def _destroy() -> None:
             await self.client.delete_key(key_id)

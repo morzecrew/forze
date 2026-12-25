@@ -28,6 +28,7 @@ from forze.base.exceptions import CoreException, ExceptionKind
 from forze_kms.aws import AwsKmsClientPort, AwsKmsTenantProvisioner
 from forze_kms.gcp import GcpKmsClientPort, GcpKmsTenantProvisioner
 from forze_kms.yc import YcKmsClientPort, YcKmsKeyDirectory, YcKmsTenantProvisioner
+from forze_kms.yc.adapters.tenant_provisioner import yc_retirement_key_id
 from tests.support.retirement_proof import LifecycleProof, UnfencedLifecycleProof
 
 # ----------------------- #
@@ -201,7 +202,9 @@ async def test_gcp_and_yc_proofs_are_keyed_by_the_deleted_target() -> None:
         return_value=_yc_identity("abj-physical")
     )
     await yc.deprovision(_TENANT)
-    assert [key_ref.key_id for key_ref in seen_yc] == [f"tenant-{_TENANT.tenant_id}"]
+    assert [key_ref.key_id for key_ref in seen_yc] == [
+        yc_retirement_key_id("fldr-1", f"tenant-{_TENANT.tenant_id}")
+    ]
     yc_client.delete_key.assert_awaited_once_with("abj-physical")
 
 
@@ -360,14 +363,16 @@ async def test_gcp_rejects_a_directory_that_is_not_a_crypto_key() -> None:
 # Yandex Cloud — key id is minted by the service, so the directory looks it up by name
 
 
-def _yc(**kwargs: object) -> tuple[MagicMock, YcKmsKeyDirectory, YcKmsTenantProvisioner]:
+def _yc(
+    folder_id: str = "fldr-1", **kwargs: object
+) -> tuple[MagicMock, YcKmsKeyDirectory, YcKmsTenantProvisioner]:
     client = MagicMock(spec=YcKmsClientPort)
     client.find_key_id_by_name = AsyncMock(return_value=None)
     client.find_key_identity = AsyncMock(return_value=None)
     client.create_key = AsyncMock(return_value="abj-new")
     client.delete_key = AsyncMock()
 
-    directory = YcKmsKeyDirectory(client=client, folder_id="fldr-1")
+    directory = YcKmsKeyDirectory(client=client, folder_id=folder_id)
     provisioner = YcKmsTenantProvisioner(
         client=client,
         directory=directory,
@@ -859,7 +864,7 @@ async def test_kms_proofs_receive_provider_instance_evidence() -> None:
     _, yc_created = _yc_identity("abj-identity")
     assert yc_proof.calls == [
         (
-            KeyRef(key_id=f"tenant-{_TENANT.tenant_id}"),
+            KeyRef(key_id=yc_retirement_key_id("fldr-1", f"tenant-{_TENANT.tenant_id}")),
             {
                 "key_instance": "yc:abj-identity",
                 "provider_created_at": yc_created,
@@ -910,7 +915,222 @@ async def test_kms_deprovision_reports_absent_provider_as_present_false() -> Non
     await yc.deprovision(_TENANT)
     assert yc_proof.calls == [
         (
-            KeyRef(key_id=f"tenant-{_TENANT.tenant_id}"),
+            KeyRef(key_id=yc_retirement_key_id("fldr-1", f"tenant-{_TENANT.tenant_id}")),
             {"key_instance": None, "provider_created_at": None, "present": False},
         )
     ]
+
+
+# ....................... #
+# Foldered YC retirement identity (#1257)
+
+
+async def test_yc_four_retirement_proof_sites_are_folder_scoped() -> None:
+    folder_id = "fldr-42"
+    name = f"tenant-{_TENANT.tenant_id}"
+    expected = yc_retirement_key_id(folder_id, name)
+
+    fence_keys: list[str] = []
+
+    async def record_fence(key_ref: KeyRef) -> None:
+        fence_keys.append(key_ref.key_id)
+
+    client, _, provisioner = _yc(
+        folder_id,
+        allow_deletion=True,
+        retirement_proof=LifecycleProof(before_provision=record_fence),
+    )
+    await provisioner.provision(_TENANT)
+    assert fence_keys == [expected]
+
+    absent = LifecycleProof()
+    client, _, provisioner = _yc(
+        folder_id, allow_deletion=True, retirement_proof=absent
+    )
+    client.find_key_identity = AsyncMock(return_value=None)
+    await provisioner.deprovision(_TENANT)
+    assert [key_ref.key_id for key_ref, _ in absent.calls] == [expected]
+    assert absent.calls[0][1] == {
+        "key_instance": None,
+        "provider_created_at": None,
+        "present": False,
+    }
+
+    present = LifecycleProof(False)
+    client, _, provisioner = _yc(
+        folder_id, allow_deletion=True, retirement_proof=present
+    )
+    client.find_key_identity = AsyncMock(return_value=_yc_identity("uuid-present"))
+    await provisioner.deprovision(_TENANT)
+    assert [key_ref.key_id for key_ref, _ in present.calls] == [expected]
+    assert present.calls[0][1] == {
+        "key_instance": "yc:uuid-present",
+        "provider_created_at": _yc_identity("uuid-present")[1],
+        "present": True,
+    }
+    client.delete_key.assert_not_awaited()
+
+    operation = LifecycleProof()
+    client, _, provisioner = _yc(
+        folder_id, allow_deletion=True, retirement_proof=operation
+    )
+    client.find_key_identity = AsyncMock(return_value=_yc_identity("uuid-delete"))
+    await provisioner.deprovision(_TENANT)
+    assert [key_ref.key_id for key_ref, _ in operation.calls] == [expected]
+    assert [key_ref.key_id for key_ref in operation.begun] == [expected]
+    assert [key_ref.key_id for key_ref in operation.committed] == [expected]
+    client.delete_key.assert_awaited_once_with("uuid-delete")
+
+
+async def _yc_record_store():
+    from forze.testing import context_from_deps
+    from forze_kits.aggregates.crypto_migration import (
+        MigrationRecordStore,
+        build_retirement_proof,
+        crypto_migration_record_spec,
+    )
+    from forze_mock import MockDepsModule, MockState
+
+    state = MockState()
+    ctx = context_from_deps(MockDepsModule(state=state)())
+    spec = crypto_migration_record_spec()
+    store = MigrationRecordStore(
+        query=ctx.document.query(spec), command=ctx.document.command(spec)
+    )
+    return store, build_retirement_proof(store)
+
+
+async def _yc_approve(
+    store: object,
+    key_id: str,
+    key_instance: str | None,
+    *,
+    operator_action_at: datetime = datetime(2026, 1, 1, tzinfo=UTC),
+):
+    row = await store.create_retirement(key_id, pending=False, key_instance=key_instance)  # type: ignore[attr-defined]
+    await store.patch(  # type: ignore[attr-defined]
+        row,
+        {
+            "live_verified": True,
+            "restore_verified": True,
+            "retention_approved": True,
+            "retained_backups": ["b1"],
+            "accounted_backups": ["b1"],
+            "open_no_path_exceptions": [],
+            "operator_action_at": operator_action_at,
+            "updated_at": datetime(2026, 2, 1, tzinfo=UTC),
+        },
+    )
+    return await store.find_retirement(key_id, key_instance)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("legacy_unbound", [False, True])
+async def test_yc_cross_folder_same_name_never_touches_other_folder(
+    legacy_unbound: bool,
+) -> None:
+    store, proof = await _yc_record_store()
+    name = f"tenant-{_TENANT.tenant_id}"
+    key_a = yc_retirement_key_id("fldr-a", name)
+    key_b = yc_retirement_key_id("fldr-b", name)
+    row_a = await _yc_approve(store, key_a, None if legacy_unbound else "yc:key-a")
+    assert row_a is not None
+    snapshot_a = row_a.model_dump(mode="json")
+
+    # B provision is not fenced by A's non-terminal row.
+    client_b_provision, _, provisioner_b_provision = _yc(
+        "fldr-b", allow_deletion=True, retirement_proof=proof
+    )
+    await provisioner_b_provision.provision(_TENANT)
+    client_b_provision.create_key.assert_awaited_once()
+
+    # B present observation of an older key must not promote or consume A's row.
+    client_b, _, provisioner_b = _yc(
+        "fldr-b", allow_deletion=True, retirement_proof=proof
+    )
+    client_b.find_key_identity = AsyncMock(return_value=_yc_identity("key-b"))
+    await provisioner_b.deprovision(_TENANT)
+    client_b.delete_key.assert_not_awaited()
+    b_rows = await store.find_retirement_rows(key_b)
+    assert len(b_rows) == 1
+    assert b_rows[0].key_instance == "yc:key-b"
+    assert b_rows[0].pending_retirement is True and b_rows[0].consumed is False
+    b_snapshot = b_rows[0].model_dump(mode="json")
+    assert (await store.find_retirement(key_a, row_a.key_instance)) == row_a  # type: ignore[union-attr]
+
+    # B absent observation leaves A untouched too.
+    client_b_absent, _, provisioner_b_absent = _yc(
+        "fldr-b", allow_deletion=True, retirement_proof=proof
+    )
+    client_b_absent.find_key_identity = AsyncMock(return_value=None)
+    await provisioner_b_absent.deprovision(_TENANT)
+    client_b_absent.delete_key.assert_not_awaited()
+    fresh_a = await store.find_retirement(key_a, row_a.key_instance)
+    assert fresh_a is not None and fresh_a.model_dump(mode="json") == snapshot_a
+    fresh_b = await store.find_retirement(key_b, "yc:key-b")
+    assert fresh_b is not None and fresh_b.model_dump(mode="json") == b_snapshot
+
+    # A's own provision is still fenced by A's non-terminal row.
+    client_a, _, provisioner_a = _yc(
+        "fldr-a", allow_deletion=True, retirement_proof=proof
+    )
+    with pytest.raises(CoreException) as fenced:
+        await provisioner_a.provision(_TENANT)
+    assert fenced.value.code == "crypto_migration.provision_fenced"
+    client_a.create_key.assert_not_awaited()
+
+    # A's approval still authorizes A's own deprovision.
+    client_a_delete, _, provisioner_a_delete = _yc(
+        "fldr-a", allow_deletion=True, retirement_proof=proof
+    )
+    client_a_delete.find_key_identity = AsyncMock(return_value=_yc_identity("key-a"))
+    await provisioner_a_delete.deprovision(_TENANT)
+    client_a_delete.delete_key.assert_awaited_once_with("key-a")
+    consumed_a = await store.find_retirement(key_a, "yc:key-a")
+    assert consumed_a is not None and consumed_a.consumed is True
+
+
+async def test_yc_old_name_keyed_row_is_inert_to_new_workers() -> None:
+    store, proof = await _yc_record_store()
+    name = f"tenant-{_TENANT.tenant_id}"
+    old = await _yc_approve(store, name, None)
+    assert old is not None
+    old_snapshot = old.model_dump(mode="json")
+
+    client, _, provisioner = _yc("fldr-a", allow_deletion=True, retirement_proof=proof)
+    await provisioner.provision(_TENANT)
+    client.create_key.assert_awaited_once()
+    client.find_key_identity = AsyncMock(return_value=_yc_identity("key-a"))
+    await provisioner.deprovision(_TENANT)
+    client.delete_key.assert_not_awaited()
+
+    still_old = await store.find_retirement(name)
+    assert still_old is not None and still_old.model_dump(mode="json") == old_snapshot
+
+
+async def test_yc_runtime_smoke_provision_approve_deprovision_scopes_by_folder() -> None:
+    store, proof = await _yc_record_store()
+    name = f"tenant-{_TENANT.tenant_id}"
+    key_a = yc_retirement_key_id("fldr-a", name)
+    key_b = yc_retirement_key_id("fldr-b", name)
+
+    client_a, _, provisioner_a = _yc(
+        "fldr-a", allow_deletion=True, retirement_proof=proof
+    )
+    client_a.create_key = AsyncMock(return_value="uuid-a")
+    await provisioner_a.provision(_TENANT)
+    client_a.create_key.assert_awaited_once_with(
+        "fldr-a", name, algorithm="AES_256", description=None
+    )
+
+    await _yc_approve(store, key_a, "yc:uuid-a")
+    row_b = await _yc_approve(store, key_b, "yc:uuid-b")
+    assert row_b is not None
+    snapshot_b = row_b.model_dump(mode="json")
+
+    client_a.find_key_identity = AsyncMock(return_value=_yc_identity("uuid-a"))
+    await provisioner_a.deprovision(_TENANT)
+    client_a.delete_key.assert_awaited_once_with("uuid-a")
+    consumed_a = await store.find_retirement(key_a, "yc:uuid-a")
+    assert consumed_a is not None and consumed_a.consumed is True
+    still_b = await store.find_retirement(key_b, "yc:uuid-b")
+    assert still_b is not None and still_b.model_dump(mode="json") == snapshot_b
