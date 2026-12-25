@@ -240,6 +240,7 @@ class KafkaClient(KafkaClientPort):
 
         try:
             guard.admit(self.__leg, owner=id(self), context=self.__ssl_context)
+            self.__admission_epoch += 1
 
             return
 
@@ -261,6 +262,7 @@ class KafkaClient(KafkaClientPort):
             anchored=anchored,
             skip={(self.__leg.host or "", self.__leg.port)},
         )
+        self.__admission_epoch += 1
 
     # ....................... #
 

@@ -154,7 +154,7 @@ class RabbitMQClient(RabbitMQClientPort):
     __retired_guards: list[TransportGuard] = attrs.field(factory=list, init=False)
     __admission_epoch: int = attrs.field(default=0, init=False)
     __guard_forgotten_epoch: int | None = attrs.field(default=None, init=False)
-    __deferred_guard_forget: tuple[TransportGuard, int] | None = attrs.field(
+    __deferred_guard_forget: tuple[TransportGuard, int, asyncio.Task[bool]] | None = attrs.field(
         default=None, init=False
     )
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
@@ -316,13 +316,7 @@ class RabbitMQClient(RabbitMQClientPort):
         if deferred is None:
             return
 
-        guard, epoch = deferred
-        retained = self.__connection_close
-
-        if retained is None:
-            return
-
-        task = retained[1]
+        guard, epoch, task = deferred
 
         if not (
             task.done() and not task.cancelled() and task.exception() is None and task.result()
@@ -395,10 +389,17 @@ class RabbitMQClient(RabbitMQClientPort):
 
     # ....................... #
 
+    async def __clear_pending_confirmed(self) -> bool:
+        await self.__clear_pending()
+        return True
+
+    # ....................... #
+
     async def __teardown(self) -> None:
         cancelled: asyncio.CancelledError | None = None
         forget = False
         failed = False
+        clear_task: asyncio.Task[bool] | None = None
         try:
             # Return unacked deliveries to the broker *before* tearing the
             # channel down: nack(requeue=True) makes them redeliverable
@@ -465,9 +466,24 @@ class RabbitMQClient(RabbitMQClientPort):
                             failed = True
                         else:
                             self.__connection = None
-                            await asyncio.shield(self.__clear_pending())
-                            logger.trace("RabbitMQ connection closed")
-                            forget = True
+                            clear_task = asyncio.create_task(self.__clear_pending_confirmed())
+                            try:
+                                await asyncio.shield(clear_task)
+                            except asyncio.CancelledError as error:
+                                cancelled = error
+
+                                if self.__guard_forgotten_epoch != self.__admission_epoch:
+                                    self.__deferred_guard_forget = (
+                                        self.__guard,
+                                        self.__admission_epoch,
+                                        clear_task,
+                                    )
+                                    clear_task.add_done_callback(
+                                        lambda _task: self.__on_connection_close_done()
+                                    )
+                            else:
+                                logger.trace("RabbitMQ connection closed")
+                                forget = True
 
                 # A fresh connection must re-declare the DLX topology, and a fresh run
                 # should surface the no-poison-sink warning again.
@@ -486,10 +502,19 @@ class RabbitMQClient(RabbitMQClientPort):
                 self.__forget_retired_guards()
             elif (
                 cancelled is not None
-                and self.__connection_close is not None
+                and self.__deferred_guard_forget is None
                 and self.__guard_forgotten_epoch != self.__admission_epoch
             ):
-                self.__deferred_guard_forget = (self.__guard, self.__admission_epoch)
+                task = (
+                    self.__connection_close[1]
+                    if self.__connection_close is not None
+                    else clear_task
+                )
+
+                if task is not None:
+                    self.__deferred_guard_forget = (self.__guard, self.__admission_epoch, task)
+
+            if cancelled is not None:
                 self.__forget_deferred_guard()
 
         if cancelled is not None:
@@ -1612,32 +1637,43 @@ class RabbitMQClient(RabbitMQClientPort):
                 )
 
         else:
-            # return_exceptions mirrors ack(): one failed nack must not strand the rest in
-            # the pending map. Only confirmed dispositions are dropped and counted.
-            results = await asyncio.gather(
-                *(message.nack(requeue=requeue) for _, message in messages),
-                return_exceptions=True,
-            )
+            recorded_entries = [
+                (message_id, message)
+                for message_id, message in messages
+                if self.__close_requeued.get(id(message)) is message
+            ]
+            unrecorded_entries = [
+                (message_id, message)
+                for message_id, message in messages
+                if self.__close_requeued.get(id(message)) is not message
+            ]
+            disposed_entries = await self.__ack_recorded(queue, recorded_entries)
 
-            disposed_entries = []
+            if unrecorded_entries:
+                # return_exceptions mirrors ack(): one failed nack must not strand the rest in
+                # the pending map. Only confirmed dispositions are dropped and counted.
+                results = await asyncio.gather(
+                    *(message.nack(requeue=requeue) for _, message in unrecorded_entries),
+                    return_exceptions=True,
+                )
 
-            for (message_id, message), result in zip(messages, results, strict=True):
-                if isinstance(result, BaseException):
-                    # Neither counted nor dropped: with requeue=False the caller is parking
-                    # poison, and reporting — or forgetting — a park that did not happen
-                    # would hide the broker requeuing the still-unacked message. The entry
-                    # stays for a retry; the reopen purge clears it if the channel is dead.
-                    logger.warning(
-                        "RabbitMQ nack: failed to nack message %s on queue %s (requeue=%s); "
-                        "keeping it pending for retry: %s",
-                        message_id,
-                        queue,
-                        requeue,
-                        result,
-                    )
+                for (message_id, message), result in zip(unrecorded_entries, results, strict=True):
+                    if isinstance(result, BaseException):
+                        # Neither counted nor dropped: with requeue=False the caller is parking
+                        # poison, and reporting — or forgetting — a park that did not happen
+                        # would hide the broker requeuing the still-unacked message. The entry
+                        # stays for a retry; the reopen purge clears it if the channel is dead.
+                        logger.warning(
+                            "RabbitMQ nack: failed to nack message %s on queue %s (requeue=%s); "
+                            "keeping it pending for retry: %s",
+                            message_id,
+                            queue,
+                            requeue,
+                            result,
+                        )
 
-                else:
-                    disposed_entries.append((message_id, message))
+                    else:
+                        disposed_entries.append((message_id, message))
 
         await self.__drop_pending_entries(disposed_entries)
 

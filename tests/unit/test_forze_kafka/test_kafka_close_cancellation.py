@@ -676,6 +676,16 @@ class _EvidenceGuard:
         self.forgotten.append(owner)
 
 
+class _AdmittingGuard(_EvidenceGuard):
+    def __init__(self, evidence: object) -> None:
+        super().__init__(evidence)
+        self.admits = 0
+
+    def admit(self, leg: object, *, owner: int, context: object) -> None:
+        del leg, owner, context
+        self.admits += 1
+
+
 @pytest.mark.asyncio
 async def test_retired_guard_cleanup_keeps_active_evidence() -> None:
     evidence = object()
@@ -737,3 +747,33 @@ async def test_background_shutdown_completion_forgets_both_active_guards() -> No
 
     assert guard.forgotten == [id(client)]
     assert other.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_consumer_admission_protects_background_guard_cleanup() -> None:
+    admin = _ClosedBeforeCleanupAdmin()
+    guard = _AdmittingGuard(object())
+    client, _ = _client(admin=admin, guard=guard)  # type: ignore[arg-type]
+    client._KafkaClient__leg = object()  # type: ignore[attr-defined]
+
+    await _cancel_close(client, admin.started)
+
+    assert guard.forgotten == []
+
+    client._KafkaClient__admit_consumer()  # type: ignore[attr-defined]
+
+    assert guard.admits == 1
+
+    admin.release.set()
+
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if admin.completed and not client._KafkaClient__shutdowns:  # type: ignore[attr-defined]
+            break
+
+    await asyncio.sleep(0)
+
+    assert admin.completed is True
+    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert guard.forgotten == []

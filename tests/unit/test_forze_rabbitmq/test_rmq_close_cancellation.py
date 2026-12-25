@@ -1066,12 +1066,133 @@ async def test_background_connection_close_completion_forgets_active_guard() -> 
 
 
 @pytest.mark.asyncio
-async def test_deferred_guard_cleanup_requires_retained_connection_close() -> None:
+async def test_cancelled_pending_clear_keeps_then_releases_guard() -> None:
     client = RabbitMQClient()
     guard = _Guard()
     client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
-    client._RabbitMQClient__deferred_guard_forget = (guard, 0)  # type: ignore[attr-defined]
+    connection = _Connection()
+    client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
+    lock = client._RabbitMQClient__pending_channel_lock  # type: ignore[attr-defined]
+    await lock.acquire()
 
-    client._RabbitMQClient__forget_deferred_guard()  # type: ignore[attr-defined]
+    try:
+        closing = asyncio.create_task(client.close())
+
+        for _ in range(50):
+            await asyncio.sleep(0)
+
+            if client._RabbitMQClient__connection is None:  # type: ignore[attr-defined]
+                break
+
+        assert connection.is_closed is True
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert guard.forgotten == []
+        assert (
+            client._RabbitMQClient__deferred_guard_forget is not None  # type: ignore[attr-defined]
+        )
+    finally:
+        lock.release()
+
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if guard.forgotten:
+            break
+
+    assert guard.forgotten == [id(client)]
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_pending_clear_after_guard_forgotten_does_not_defer() -> None:
+    client = RabbitMQClient()
+    guard = _Guard()
+    client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
+    client._RabbitMQClient__guard_forgotten_epoch = 0  # type: ignore[attr-defined]
+    connection = _Connection()
+    client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
+    lock = client._RabbitMQClient__pending_channel_lock  # type: ignore[attr-defined]
+    await lock.acquire()
+
+    try:
+        closing = asyncio.create_task(client.close())
+
+        for _ in range(50):
+            await asyncio.sleep(0)
+
+            if client._RabbitMQClient__connection is None:  # type: ignore[attr-defined]
+                break
+
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+
+        assert client._RabbitMQClient__deferred_guard_forget is None  # type: ignore[attr-defined]
+    finally:
+        lock.release()
+
+    for _ in range(10):
+        await asyncio.sleep(0)
 
     assert guard.forgotten == []
+
+
+@pytest.mark.asyncio
+async def test_deferred_guard_cleanup_waits_for_confirmation_task() -> None:
+    client = RabbitMQClient()
+    guard = _Guard()
+    client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def confirm() -> bool:
+        started.set()
+        await release.wait()
+        return True
+
+    task = asyncio.create_task(confirm())
+    await started.wait()
+    client._RabbitMQClient__deferred_guard_forget = (guard, 0, task)  # type: ignore[attr-defined]
+    client._RabbitMQClient__forget_deferred_guard()  # type: ignore[attr-defined]
+    assert guard.forgotten == []
+
+    release.set()
+    await task
+    client._RabbitMQClient__forget_deferred_guard()  # type: ignore[attr-defined]
+
+    assert guard.forgotten == [id(client)]
+
+
+class _NackTrackingRaw(_CloseRaw):
+    def __init__(self, message_id: str) -> None:
+        super().__init__(message_id)
+        self.nack_calls: list[bool] = []
+
+    async def nack(self, requeue: bool = True) -> None:
+        self.nack_calls.append(requeue)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("requeue", "count"),
+    [(False, True), (True, False)],
+    ids=["terminal", "uncounted"],
+)
+async def test_plain_nack_does_not_touch_delivery_recorded_by_interrupted_close(
+    requeue: bool,
+    count: bool,
+) -> None:
+    client = RabbitMQClient()
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    raw = _NackTrackingRaw("a")
+    client._RabbitMQClient__pending["a"] = ("q", raw)  # type: ignore[attr-defined]
+    client._RabbitMQClient__close_requeued[id(raw)] = raw  # type: ignore[attr-defined]
+
+    assert await client.nack("q", ["a"], requeue=requeue, count=count) == 1
+    assert raw.nack_calls == []
+    assert raw.acked is True
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+    assert client._RabbitMQClient__close_requeued == {}  # type: ignore[attr-defined]
