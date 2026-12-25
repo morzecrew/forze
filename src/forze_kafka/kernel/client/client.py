@@ -276,7 +276,7 @@ class KafkaClient(KafkaClientPort):
             except asyncio.CancelledError:
                 logger.warning("%s was interrupted", record.description)
                 return False
-            except Exception:  # pragma: no cover - close must never raise
+            except BaseException:  # pragma: no cover - close must never raise
                 logger.warning("%s failed", record.description, exc_info=True)
                 return False
 

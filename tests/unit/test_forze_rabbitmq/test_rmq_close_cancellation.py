@@ -720,3 +720,57 @@ async def test_failed_old_connection_close_is_retried_before_replacement() -> No
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
     assert client._RabbitMQClient__connection_close is None  # type: ignore[attr-defined]
     assert guard.forgotten == [id(client)]
+
+
+class _FailOnceChannel:
+    is_closed = False
+
+    def __init__(self, failure: BaseException) -> None:
+        self.failure = failure
+        self.calls = 0
+
+    async def close(self) -> None:
+        self.calls += 1
+
+        if self.calls == 1:
+            raise self.failure
+
+        self.is_closed = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "raises"),
+    [
+        (lambda: asyncio.CancelledError(), True),
+        (lambda: RuntimeError("channel close failed"), False),
+    ],
+    ids=["cancelled", "error"],
+)
+async def test_failed_pending_channel_close_is_retried_without_connection(
+    failure: Any,
+    raises: bool,
+) -> None:
+    client = RabbitMQClient()
+    guard = _Guard()
+    client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
+    channel = _FailOnceChannel(failure())
+    client._RabbitMQClient__pending_channel = channel  # type: ignore[attr-defined]
+
+    if raises:
+        with pytest.raises(asyncio.CancelledError):
+            await client.close()
+    else:
+        await client.close()
+
+    assert channel.calls == 1
+    assert channel.is_closed is False
+    assert client._RabbitMQClient__pending_channel is channel  # type: ignore[attr-defined]
+    assert guard.forgotten == []
+
+    await client.close()
+
+    assert channel.calls == 2
+    assert channel.is_closed is True
+    assert client._RabbitMQClient__pending_channel is None  # type: ignore[attr-defined]
+    assert guard.forgotten == [id(client)]

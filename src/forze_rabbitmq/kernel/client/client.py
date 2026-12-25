@@ -301,7 +301,7 @@ class RabbitMQClient(RabbitMQClientPort):
             except asyncio.CancelledError:
                 logger.warning("RabbitMQ close: connection close was interrupted")
                 return False
-            except Exception as e:  # pragma: no cover - close must never raise
+            except BaseException as e:  # pragma: no cover - close must never raise
                 logger.warning("RabbitMQ close: connection close failed: %s", e)
                 return False
 
@@ -329,6 +329,8 @@ class RabbitMQClient(RabbitMQClientPort):
             except asyncio.CancelledError as error:
                 cancelled = error
 
+            pending_channel_failed = False
+
             if cancelled is None:
                 try:
                     if self.__pending_channel is not None and not self.__pending_channel.is_closed:
@@ -336,10 +338,12 @@ class RabbitMQClient(RabbitMQClientPort):
                 except asyncio.CancelledError as error:
                     cancelled = error
                 except Exception as e:
+                    pending_channel_failed = True
                     logger.warning("RabbitMQ close: pending channel close failed: %s", e)
+                else:
+                    self.__pending_channel = None
 
             if cancelled is None:
-                self.__pending_channel = None
                 connection = self.__connection
                 retained = self.__connection_close
 
@@ -377,10 +381,14 @@ class RabbitMQClient(RabbitMQClientPort):
                                 failed = True
 
                     if cancelled is None and not failed:
-                        self.__connection = None
-                        self.__close_requeued.clear()
-                        logger.trace("RabbitMQ connection closed")
-                        forget = True
+                        if connection is None and pending_channel_failed:
+                            failed = True
+                        else:
+                            self.__connection = None
+                            self.__pending_channel = None
+                            self.__close_requeued.clear()
+                            logger.trace("RabbitMQ connection closed")
+                            forget = True
 
                 # A fresh connection must re-declare the DLX topology, and a fresh run
                 # should surface the no-poison-sink warning again.
