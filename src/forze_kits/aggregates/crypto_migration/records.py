@@ -530,17 +530,15 @@ class MigrationRecordStore:
     async def _consume_row(
         self,
         row: CryptoMigrationRecord,
-        *,
-        allow_started: bool = False,
     ) -> bool:
-        """Consume *row* unless terminal or, by default, started."""
+        """Consume *row* unless terminal or started."""
 
         current = row
 
         for _ in range(_CAS_ATTEMPTS):
             if current.consumed:
                 return True
-            if current.operation_started and not allow_started:
+            if current.operation_started:
                 return False
 
             try:
@@ -602,22 +600,21 @@ class MigrationRecordStore:
         has a normal retry path.
 
         The claim reconciles provider instance evidence with the row identity: an absent
-        key consumes the approved row; a different instance consumes the old row and opens
-        a pending row for the successor; a legacy unbound row authorizes deletion only when
-        the provider key and its versions predate the operator action.
+        key leaves every unconsumed or started row pending and fail-closed (an operator or
+        a later present observation consumes it); a different instance consumes the old row
+        and opens a pending row for the successor; a legacy unbound row authorizes deletion
+        only when the provider key and its versions predate the operator action.
         """
 
         token = str(current_entropy_source().uuid4())
 
         for _ in range(_CAS_ATTEMPTS):
             now = utcnow()
-            rows = await self.find_retirement_rows(key_id)
 
             if not present:
-                for row in rows:
-                    if not row.consumed:
-                        await self._consume_row(row, allow_started=True)
                 return False, None
+
+            rows = await self.find_retirement_rows(key_id)
 
             target: CryptoMigrationRecord | None
 
