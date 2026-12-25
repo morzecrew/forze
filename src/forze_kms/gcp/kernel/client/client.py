@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import attrs
 import grpc
 from google.api_core.client_options import ClientOptions
-from google.api_core.exceptions import AlreadyExists, NotFound
+from google.api_core.exceptions import AlreadyExists, FailedPrecondition, NotFound
 from google.auth.credentials import Credentials
 from google.cloud.kms_v1.services.key_management_service import (
     KeyManagementServiceAsyncClient,
@@ -38,7 +38,7 @@ from forze.base.validators import require_bool_flags
 
 from .._logger import logger
 from ..transport import leg as transport_leg
-from .errors import exc_interceptor
+from .errors import _is_dead_key_version, exc_interceptor
 from .port import GcpKmsClientPort
 from .value_objects import GcpKmsConfig
 
@@ -357,10 +357,15 @@ class GcpKmsClient(GcpKmsClientPort):
         destroyed = 0
 
         for version_name in version_names:
-            await c.destroy_crypto_key_version(  # pyright: ignore[reportUnknownMemberType]
-                name=version_name,
-                **self.__timeout_kwargs(),
-            )
+            try:
+                await c.destroy_crypto_key_version(  # pyright: ignore[reportUnknownMemberType]
+                    name=version_name,
+                    **self.__timeout_kwargs(),
+                )
+            except FailedPrecondition as error:
+                if _is_dead_key_version(error):
+                    continue
+                raise
             destroyed += 1
 
         return destroyed

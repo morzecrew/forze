@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("google.cloud.kms")
 
-from google.api_core.exceptions import AlreadyExists, NotFound
+from google.api_core.exceptions import AlreadyExists, FailedPrecondition, NotFound
 from pydantic import BaseModel
 
 from forze.application.execution import Exempt, ProductionPosture, build_runtime
@@ -344,17 +344,30 @@ class TestKeyAdministration:
         approved = (f"{_KEY}/1", f"{_KEY}/2")
         inner = _gcp()
         inner.list_crypto_key_versions = AsyncMock(side_effect=AssertionError("re-listed"))
-        inner.destroy_crypto_key_version = AsyncMock()
+        inner.destroy_crypto_key_version = AsyncMock(
+            side_effect=[None, FailedPrecondition("crypto_key_version.state is DESTROYED")]
+        )
 
         count = await _client_with(inner).destroy_crypto_key_versions(_KEY, approved)
 
-        assert count == 2
+        assert count == 1
         destroyed_names = [
             call.kwargs["name"]
             for call in inner.destroy_crypto_key_version.await_args_list
         ]
         assert destroyed_names == list(approved)
         inner.list_crypto_key_versions.assert_not_awaited()
+
+    async def test_destroy_versions_reraises_other_preconditions(self) -> None:
+        inner = _gcp()
+        inner.destroy_crypto_key_version = AsyncMock(
+            side_effect=FailedPrecondition("external key manager unavailable")
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await _client_with(inner).destroy_crypto_key_versions(_KEY, (f"{_KEY}/1",))
+
+        assert caught.value.kind is ExceptionKind.INFRASTRUCTURE
 
 
 def test_gcp_kms_client_emulator_opt_in_cannot_change_after_construction() -> None:
