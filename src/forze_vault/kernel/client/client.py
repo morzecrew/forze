@@ -999,6 +999,12 @@ class VaultClient(VaultClientPort):
                 return datetime.fromtimestamp(float(value), UTC)
             except ValueError:
                 pass
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+            else:
+                return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
         raise exc.infrastructure(
             f"Vault transit key {key_name!r} metadata has no usable {field}",
@@ -1046,11 +1052,16 @@ class VaultClient(VaultClientPort):
                     version = int(raw_version)
                 except (TypeError, ValueError):
                     continue
+                raw_timestamp = (
+                    raw_created.get("creation_time")
+                    if isinstance(raw_created, dict)
+                    else raw_created
+                )
                 versions.append(
                     (
                         version,
                         self._transit_timestamp(
-                            raw_created,
+                            raw_timestamp,
                             key_name=key_name,
                             field=f"keys[{raw_version!r}]",
                         ),

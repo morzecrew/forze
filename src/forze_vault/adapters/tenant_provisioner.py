@@ -113,7 +113,7 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
         key_ref = await self.directory.resolve(tenant)
         proof = self.retirement_proof
 
-        if proof is not None:
+        if self.allow_deletion and proof is not None:
             if not isinstance(proof, RetirementProof):
                 raise exc.configuration(
                     "Vault tenant provision requires retirement_proof.before_provision",

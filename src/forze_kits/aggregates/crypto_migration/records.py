@@ -577,57 +577,76 @@ class MigrationRecordStore:
                         await self._consume_row(row)
                 return False, None
 
-            target = next(
-                (row for row in rows if row.key_instance == key_instance),
-                None,
-            )
-            legacy = next(
-                (row for row in rows if row.key_instance is None and not row.consumed),
-                None,
-            )
+            target: CryptoMigrationRecord | None
 
-            if target is None and key_instance is not None and legacy is not None:
-                approved_at = legacy.operator_action_at
+            if key_instance is None:
+                legacy = next(
+                    (row for row in rows if row.key_instance is None and not row.consumed),
+                    None,
+                )
+                approved_at = legacy.operator_action_at if legacy is not None else None
 
                 if (
-                    provider_created_at is not None
-                    and approved_at is not None
-                    and provider_created_at < approved_at
+                    legacy is None
+                    or provider_created_at is None
+                    or approved_at is None
+                    or provider_created_at >= approved_at
                 ):
-                    try:
-                        await self._check_fence()
-                        target = await self.command.update(
-                            legacy.id,
-                            legacy.rev,
-                            CryptoMigrationRecordUpdate(key_instance=key_instance),
-                            merge=False,
-                        )
-                    except CoreException as error:
-                        if not _is_conflict(error):
-                            raise
-                        continue
-                else:
-                    await self._consume_row(legacy)
-                    await self.create_retirement(key_id, pending=True, key_instance=key_instance)
+                    await self.record_pending_retirement(key_id)
                     return False, None
 
-            if key_instance is None and target is None:
-                await self.record_pending_retirement(key_id)
-                return False, None
+                target = legacy
+            else:
+                target = next(
+                    (row for row in rows if row.key_instance == key_instance),
+                    None,
+                )
+                legacy = next(
+                    (row for row in rows if row.key_instance is None and not row.consumed),
+                    None,
+                )
 
-            if target is None:
-                for row in rows:
-                    if not row.consumed:
-                        await self._consume_row(row)
-                await self.create_retirement(key_id, pending=True, key_instance=key_instance)
-                return False, None
+                if target is None and legacy is not None:
+                    approved_at = legacy.operator_action_at
+
+                    if (
+                        provider_created_at is not None
+                        and approved_at is not None
+                        and provider_created_at < approved_at
+                    ):
+                        try:
+                            await self._check_fence()
+                            target = await self.command.update(
+                                legacy.id,
+                                legacy.rev,
+                                CryptoMigrationRecordUpdate(key_instance=key_instance),
+                                merge=False,
+                            )
+                        except CoreException as error:
+                            if not _is_conflict(error):
+                                raise
+                            continue
+                    else:
+                        await self._consume_row(legacy)
+                        await self.create_retirement(
+                            key_id, pending=True, key_instance=key_instance
+                        )
+                        return False, None
+
+                if target is None:
+                    for row in rows:
+                        if not row.consumed:
+                            await self._consume_row(row)
+                    await self.create_retirement(key_id, pending=True, key_instance=key_instance)
+                    return False, None
 
             if target.consumed:
                 return False, None
 
-            for row in rows:
-                if row.id != target.id and not row.consumed:
-                    await self._consume_row(row)
+            if key_instance is not None:
+                for row in rows:
+                    if row.id != target.id and not row.consumed:
+                        await self._consume_row(row)
 
             # A started non-terminal provider op is fail-closed: only claim-only
             # claims (op never started) may auto-reclaim after the lease.

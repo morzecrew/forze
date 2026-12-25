@@ -109,7 +109,7 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
 
         proof = self.retirement_proof
 
-        if proof is not None:
+        if self.allow_deletion and proof is not None:
             if not isinstance(proof, RetirementProof):
                 raise exc.configuration(
                     "GCP KMS tenant provision requires retirement_proof.before_provision",

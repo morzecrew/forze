@@ -1048,6 +1048,22 @@ def test_plain_callable_proof_is_refused_with_deletion_and_accepted_without() ->
     assert built.retirement_proof is plain
 
 
+async def test_provision_accepts_a_plain_callable_when_deletion_is_off() -> None:
+    async def plain(key_ref: KeyRef) -> bool:
+        return True
+
+    client = _client()
+    tenant = _tenant()
+
+    await _provisioner(
+        client, allow_deletion=False, retirement_proof=plain
+    ).provision(tenant)
+
+    client.transit_create_key.assert_awaited_once_with(
+        f"tenant-{tenant.tenant_id}", key_type="aes256-gcm96"
+    )
+
+
 async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal() -> None:
     from forze.base.exceptions import exc as _exc
 
@@ -1060,6 +1076,7 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
     client = _client()
     provisioner = _provisioner(
         client,
+        allow_deletion=True,
         retirement_proof=LifecycleProof(before_provision=fence),
     )
     await provisioner.provision(tenant)
@@ -1072,6 +1089,7 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
     client2 = _client()
     provisioner2 = _provisioner(
         client2,
+        allow_deletion=True,
         retirement_proof=LifecycleProof(before_provision=refuse),
     )
     with pytest.raises(CoreException) as blocked:
@@ -1193,6 +1211,31 @@ async def test_client_read_key_metadata_absent_is_none() -> None:
     assert await client.transit_read_key_metadata("gone") is None
 
 
+async def test_client_read_key_metadata_parses_asymmetric_version_objects() -> None:
+    client = VaultClient(config=_config())
+    mock = MagicMock()
+    mock.secrets.transit.read_key.return_value = {
+        "data": {
+            "keys": {
+                "1": {
+                    "creation_time": "2021-05-05T01:55:20.177039982Z",
+                    "name": "P-256",
+                    "public_key": "pk",
+                },
+            },
+        }
+    }
+    client._client = mock
+
+    metadata = await client.transit_read_key_metadata("tenant-1")
+
+    assert metadata is not None
+    assert metadata.creation_time == datetime(
+        2021, 5, 5, 1, 55, 20, 177039, tzinfo=UTC
+    )
+    assert metadata.versions == ((1, metadata.creation_time),)
+
+
 async def test_client_read_key_metadata_without_usable_versions_fails() -> None:
     client = VaultClient(config=_config())
     mock = MagicMock()
@@ -1266,5 +1309,8 @@ def test_vault_transit_timestamp_accepts_datetime_int_float_and_str() -> None:
     assert _VaultClient._transit_timestamp("1700000000", key_name="k", field="f") == (
         datetime.fromtimestamp(1700000000, UTC)
     )
+    assert _VaultClient._transit_timestamp(
+        "2021-05-05T01:55:20.177039982Z", key_name="k", field="f"
+    ) == datetime(2021, 5, 5, 1, 55, 20, 177039, tzinfo=UTC)
     with pytest.raises(CoreException):
         _VaultClient._transit_timestamp(None, key_name="k", field="f")

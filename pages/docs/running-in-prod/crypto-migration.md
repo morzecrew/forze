@@ -144,9 +144,8 @@ record read through the core `retirement_proof` (`RetirementProof`, over the cor
 leaves the key, records a pending retirement and lets the rest of the teardown run.
 `allow_deletion=True` with no `retirement_proof`, or with a plain callable that has no
 `begin`/`renew`/`commit`/`release` lifecycle hooks, refuses at construction
-(`core.crypto.retirement_proof_invalid`). A plain callable is still accepted while
-`allow_deletion=False`, where it is never called; supplying it to `provision` is refused
-as described under the provision fence.
+(`core.crypto.retirement_proof_invalid`). While `allow_deletion=False`, any callable
+proof — including a plain callable — stays accepted, and `provision` does not consult it.
 
 `deprovision` calls the proof with `key_instance`, `provider_created_at` and `present`
 keywords (the provider evidence). A lifecycle proof's call signature must accept them:
@@ -201,15 +200,17 @@ evidence for a successor instance. Rows created before instance binding have a
 
 ### Provision fence
 
-`provision` consults the proof's `before_provision` hook (the kit's
+The fence applies when `allow_deletion=True`, where a proof can authorize destruction.
+`provision` then consults the proof's `before_provision` hook (the kit's
 `build_retirement_proof` implements it as `MigrationRecordStore.assert_provisionable`).
 If any retirement row for the name is non-terminal (`consumed=False`), creation of a
 successor key under that name is refused with
 `crypto_migration.provision_fenced`, so a delayed delete-by-name cannot reach a
-replacement. The fence is fail-closed: a supplied proof object without a callable
-`before_provision` hook (including a plain callable used with `allow_deletion=False`)
-is refused at `provision` with `core.crypto.retirement_proof_invalid` before any key is
-created, because the provisioner cannot prove that no non-terminal row exists.
+replacement. With deletion enabled the fence is fail-closed: a supplied proof object
+without a callable `before_provision` hook is refused at `provision` with
+`core.crypto.retirement_proof_invalid` before any key is created, because the
+provisioner cannot prove that no non-terminal row exists. With `allow_deletion=False`,
+`provision` does not consult the proof, so a plain callable is accepted unchanged.
 
 ### Recover an interrupted retirement
 

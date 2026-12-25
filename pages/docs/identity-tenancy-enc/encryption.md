@@ -415,8 +415,9 @@ with the old key absent, retention approval accounting every retained backup, no
 instance and calls the proof with `key_instance`, `provider_created_at` and `present`, so
 a proof that only accepts `key_ref` fails at runtime. Without a passing record, `deprovision`
 leaves the key, records a pending retirement and lets teardown continue. Provisioning
-requires the proof's `before_provision` fence and refuses a supplied proof without it
-before creating anything. The [crypto migration
+with `allow_deletion=True` requires the proof's `before_provision` fence and refuses a
+supplied proof without it before creating anything; with deletion off, provisioning
+does not consult the proof. The [crypto migration
 runbook](../running-in-prod/crypto-migration.md) covers the procedure.
 
 ### Stopping and resuming a sweep

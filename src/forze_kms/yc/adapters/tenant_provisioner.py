@@ -91,7 +91,7 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
         name = self.directory.key_name_for(tenant)
         proof = self.retirement_proof
 
-        if proof is not None and not isinstance(proof, RetirementProof):
+        if self.allow_deletion and proof is not None and not isinstance(proof, RetirementProof):
             raise exc.configuration(
                 "YC KMS tenant provision requires retirement_proof.before_provision",
                 code="core.crypto.retirement_proof_invalid",
@@ -100,7 +100,7 @@ class YcKmsTenantProvisioner(TenantProvisionerPort):
         if await self.client.find_key_id_by_name(folder_id, name) is not None:
             return None  # already provisioned
 
-        if proof is not None:
+        if self.allow_deletion and proof is not None:
             await proof.before_provision(KeyRef(key_id=name))
 
         await self.client.create_key(

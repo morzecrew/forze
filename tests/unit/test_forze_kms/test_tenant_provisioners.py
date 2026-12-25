@@ -667,6 +667,23 @@ def test_plain_callable_proof_is_refused_with_deletion_and_accepted_without() ->
         assert built.retirement_proof is plain
 
 
+async def test_provision_accepts_a_plain_callable_when_deletion_is_off() -> None:
+    async def plain(key_ref: KeyRef) -> bool:
+        return True
+
+    aws_client, aws = _aws(retirement_proof=plain)
+    await aws.provision(_TENANT)
+    aws_client.create_key_with_alias.assert_awaited_once()
+
+    gcp_client, gcp = _gcp(retirement_proof=plain)
+    await gcp.provision(_TENANT)
+    gcp_client.ensure_crypto_key.assert_awaited_once()
+
+    yc_client, _, yc = _yc(retirement_proof=plain)
+    await yc.provision(_TENANT)
+    yc_client.create_key.assert_awaited_once()
+
+
 async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal() -> None:
     from forze.base.exceptions import exc as _exc
 
@@ -678,16 +695,19 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
     for name in ("aws", "gcp", "yc"):
         if name == "aws":
             client, provisioner = _aws(
+                allow_deletion=True,
                 retirement_proof=LifecycleProof(before_provision=fence)
             )
             created = client.create_key_with_alias
         elif name == "gcp":
             client, provisioner = _gcp(
+                allow_deletion=True,
                 retirement_proof=LifecycleProof(before_provision=fence)
             )
             created = client.ensure_crypto_key
         else:
             client, _, provisioner = _yc(
+                allow_deletion=True,
                 retirement_proof=LifecycleProof(before_provision=fence)
             )
             created = client.create_key
@@ -700,16 +720,19 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
 
         if name == "aws":
             client2, provisioner2 = _aws(
+                allow_deletion=True,
                 retirement_proof=LifecycleProof(before_provision=refuse)
             )
             created2 = client2.create_key_with_alias
         elif name == "gcp":
             client2, provisioner2 = _gcp(
+                allow_deletion=True,
                 retirement_proof=LifecycleProof(before_provision=refuse)
             )
             created2 = client2.ensure_crypto_key
         else:
             client2, _, provisioner2 = _yc(
+                allow_deletion=True,
                 retirement_proof=LifecycleProof(before_provision=refuse)
             )
             created2 = client2.create_key

@@ -332,6 +332,46 @@ async def test_unbound_provider_evidence_does_not_consume_bound_approvals() -> N
     rows = await store.find_retirement_rows("unbound-evidence")
     pending = [row for row in rows if row.key_instance is None]
     assert len(pending) == 1 and pending[0].pending_retirement is True
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id="unbound-evidence"),
+            key_instance=None,
+            present=True,
+        )
+        is False
+    )
+    still = await store.find_retirement("unbound-evidence", "instance-1")
+    assert still is not None and still.consumed is False
+
+
+async def test_legacy_unbound_row_refuses_the_old_call_form_without_evidence() -> None:
+    store, _ = _store()
+    await _approved(store, "legacy")
+
+    assert await build_retirement_proof(store)(KeyRef(key_id="legacy")) is False
+
+    row = await store.find_retirement("legacy")
+    assert row is not None
+    assert row.consumed is False
+    assert row.pending_retirement is True
+
+
+async def test_legacy_unbound_row_old_call_form_requires_predating_created_at() -> None:
+    store, _ = _store()
+    proof = build_retirement_proof(store)
+    approved_at = datetime(2026, 6, 1, tzinfo=UTC)
+    await _approved(store, "legacy-old-evidence", operator_action_at=approved_at)
+
+    assert (
+        await proof(
+            KeyRef(key_id="legacy-old-evidence"),
+            provider_created_at=datetime(2025, 1, 1, tzinfo=UTC),
+            present=True,
+        )
+        is True
+    )
+    row = await store.find_retirement("legacy-old-evidence")
+    assert row is not None and row.claimed is True and row.consumed is False
 
 
 async def test_consumed_target_does_not_consume_or_clear_sibling_rows() -> None:
