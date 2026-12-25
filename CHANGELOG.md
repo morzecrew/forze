@@ -39,6 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Cached authn token verifications reflect the current policy and security floor.** A policy tightening, withdrawn verification suite or expired grant is enforced on a cache hit as well as a miss, without waiting for the cache entry to expire.
 
+- **Crypto migration: a competing resume that loses the CAS race now revalidates the fresh record and aborts instead of overwriting the winner's status/target.**
+
+- **Retirement reconciliation on an absent key is fail-closed: present=False no longer auto-consumes unconsumed or started retirement rows; rows stay pending for an operator or a later present observation (supersedes #1255 A6 auto-consume-on-absent).**
+
+- **Existing-key crypto tenant provision retries are no-ops for GCP KMS and Vault Transit while a non-terminal retirement row is pending; GCP keys with zero versions remain fenced.**
+
+### Security
+
+- **GCP KMS `destroy_crypto_key_versions` now rejects version names that do not belong to the selected CryptoKey (or are malformed) before issuing any destroy RPC.**
+
 ## [0.29.0] - 2026-12-23
 
 ### Added
