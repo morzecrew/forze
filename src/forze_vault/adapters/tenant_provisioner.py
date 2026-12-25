@@ -113,13 +113,18 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
         key_ref = await self.directory.resolve(tenant)
         proof = self.retirement_proof
 
-        if self.allow_deletion and proof is not None:
-            if not isinstance(proof, RetirementProof):
-                raise exc.configuration(
-                    "Vault tenant provision requires retirement_proof.before_provision",
-                    code="core.crypto.retirement_proof_invalid",
-                )
+        if self.allow_deletion and proof is not None and not isinstance(proof, RetirementProof):
+            raise exc.configuration(
+                "Vault tenant provision requires retirement_proof.before_provision",
+                code="core.crypto.retirement_proof_invalid",
+            )
 
+        # An existing key is a no-op retry even under a provision fence; the fence
+        # guards creation, not returning an already-provisioned tenant.
+        if await self.client.transit_read_key_metadata(key_ref.key_id) is not None:
+            return None
+
+        if self.allow_deletion and proof is not None:
             await proof.before_provision(key_ref)
 
         await self.client.transit_create_key(key_ref.key_id, key_type=self.key_type)

@@ -695,13 +695,14 @@ async def test_vault_delayed_delete_cannot_hit_successor_instance() -> None:
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
 
-    with pytest.raises(CoreException) as fenced:
-        await provisioner.provision(tenant)
-    assert fenced.value.code == "crypto_migration.provision_fenced"
+    # While the delete is in flight the key still exists, so provision is an early-return
+    # no-op: it never creates under a pending deletion (no successor to hit).
+    await provisioner.provision(tenant)
     client.transit_create_key.assert_not_awaited()
 
     release.set()
     await task
+    client.transit_read_key_metadata = AsyncMock(return_value=None)
     await provisioner.provision(tenant)
     client.transit_create_key.assert_awaited_once_with(key_name, key_type="aes256-gcm96")
 
