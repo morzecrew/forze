@@ -63,8 +63,9 @@ date.
    The record persists a canonical fingerprint of the full target configuration (target
    suites, key reference and version, every surface's configuration). Every kit-owned record
    write — checkpoint, counter, status — is conditioned on the durable run's current attempt
-   / fence: a worker whose lease was reclaimed cannot land a record write, and is refused
-   with `crypto_migration.durable_run_fence_lost`.
+   / fence: a worker whose lease was reclaimed is refused with
+   `crypto_migration.durable_run_fence_lost`. The fence check and the record write are not
+   atomic; see Accepted residual below.
 4. **Resume.** After a crash or a store outage, recover the durable run. A resume compares the
    recorded target fingerprint (the full target configuration: suites, key reference and
    version, every surface's configuration) with the configured target and refuses any delta
@@ -208,6 +209,28 @@ evidence for a successor instance. Rows created before instance binding have a
   after `operator_action_at`), the unbound row is consumed and a pending row for the
   observed instance is recorded. No deletion happens.
 
+Rows written before #1255 by the AWS KMS and Yandex Cloud provisioners are keyed by
+physical key ID — the AWS CMK id or the Yandex Cloud key UUID — not by the reusable name.
+Name-based lookup and the provision fence do not find them, so they are **inert**: they
+authorize nothing and do not fence a successor. Operators reconcile them manually; no
+runtime compatibility shim, migration tooling or new client method reads them.
+
+### Manual downgrade from instance-bound rows
+
+Downgrading to a build that reads name-only rows is a supported manual procedure:
+
+1. Stop every writer.
+2. Reconcile the record table to at most one row per `(kind, key_id)`: terminal duplicate
+   instance rows must be physically deleted (consuming them only sets `consumed=True` and
+   leaves the rows in place to block the old unique index). Fail closed — refuse the
+   downgrade — if any `(kind, key_id)` still has more than one non-terminal row or any
+   started claim remains. Resolve those rows through the recovery procedure first.
+3. Drop the new unique index on `(kind, key_id, key_instance)` and recreate the old unique
+   index on `(kind, key_id)`.
+
+The downgrade is not supported while duplicate non-terminal rows or a started claim remain:
+the name-only reader has no single-row guarantee.
+
 ### Provision fence
 
 The fence applies when `allow_deletion=True`, where a proof can authorize destruction.
@@ -221,6 +244,21 @@ without a callable `before_provision` hook is refused at `provision` with
 `core.crypto.retirement_proof_invalid` before any key is created, because the
 provisioner cannot prove that no non-terminal row exists. With `allow_deletion=False`,
 `provision` does not consult the proof, so a plain callable is accepted unchanged.
+
+The GCP KMS and Vault Transit provisioners check whether the key already exists before
+consulting the provision fence. An existing key is a no-op retry even while a non-terminal
+retirement row is pending, with one exception: an existing GCP key with zero versions
+remains fenced, because `list_crypto_key_versions` returns `()` for both an absent key and
+an existing key with no versions.
+
+### Accepted residual: fence check and record write are not atomic
+
+Every kit-owned record write checks the durable run's current attempt / fence and then
+issues the write as a separate command. The check and the write are not atomic: a reclaim
+between them is not excluded, so the fence is best-effort read-then-write. This is a
+**permanent accepted residual** under D4, not a pending fix — no transaction spans the run
+store and the record store, and no fence token is carried in the record row. The provision
+fence read and the successor key create that follows it have the same best-effort property.
 
 ### Recover an interrupted retirement
 
@@ -236,8 +274,11 @@ always means a key was left behind with a recorded recovery path; a fully consum
 At claim time the proof reconciles the provider evidence automatically, taking only
 provable branches:
 
-- **Approved instance is absent** (`present=False`): the approved row is consumed and no
-  pending retirement is recorded.
+- **Approved instance is absent** (`present=False`): fail-closed. The proof consumes
+  nothing: unconsumed and started retirement rows stay pending for an operator or a later
+  present observation. A row created after the absence observation is never consumed by
+  that earlier absence check. This supersedes the earlier approved-absent auto-consume
+  behavior.
 - **A different instance is present under the name**: every unconsumed old row for the
   name that does not hold a started claim is consumed and one pending row bound to the
   observed instance is recorded. A started sibling keeps its claim, token and started
@@ -261,9 +302,11 @@ the provider key state and the rows for the record's `(key_id, key_instance)`
   then re-run the retirement once the proof gate still passes; the next `deprovision` can
   claim and delete the key. Passing `key_instance` is required when the row is bound so
   the wrong instance cannot be committed or released.
-- **Provider key was replaced** before recovery: consume the old row by releasing it and
-  record a pending row for the new instance; a fresh passing approval is required before
-  the successor can be deleted.
+- **Provider key was replaced** before recovery: release is not consume. `release` clears
+  `claimed`, `claim_token` and `operation_started` but leaves `consumed=False`, so the row
+  still fences. For a replaced key, `deprovision` on the new instance reconciles the old
+  unstarted row; for a started claim, read `claim_token` from the row and commit or
+  release it. A fresh passing approval is required before the successor can be deleted.
 
 Operator proof-entry operations that capture the instance at approval time are deferred
 to the R20 work; the reconciler above covers the provable recovery branches in the
