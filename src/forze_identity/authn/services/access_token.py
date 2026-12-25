@@ -393,10 +393,11 @@ class AccessTokenService:
     ``configuration`` at construction."""
 
     policy: CryptoPolicy | None = None
-    """Crypto policy whose ``verify`` suite set is checked on every cache miss."""
+    """Crypto policy whose ``verify`` suite set is checked on every verification."""
 
     floor: SecurityFloorState | None = None
-    """Security floor whose revision keys the cache and whose withdrawals refuse on a miss."""
+    """Security floor whose revision keys the cache and whose withdrawals refuse every
+    verification."""
 
     # Cumulative observability counters (sampled by ``instrument_signing``).
     _n_signed: int = attrs.field(default=0, init=False)
@@ -595,19 +596,17 @@ class AccessTokenService:
         token's SHA-256, is reused only while the token's ``kid`` still selects a verifier
         whose suite and key, with the configured issuer and audience and the floor revision,
         equal those it was verified with, and for at most :attr:`AccessTokenConfig.verify_cache_ttl`
-        after the verification began. On a miss the verifier's suite must be permitted for
-        ``verify`` by the policy and the floor. The time claims are checked on every call, and
-        only a token that passed every check is stored.
+        after the verification began. The policy and floor are resolved and the floor's
+        expired grants dropped and revision sampled after the verifier's key lookup, and the
+        verifier's suite must be permitted for ``verify`` by them on every call, cached or
+        not. The time claims are checked on every call, and only a token that passed every
+        check is stored.
         """
 
         _check_size(token, self.config.max_token_bytes)
 
         ttl = self.config.verify_cache_ttl.total_seconds()
         began = monotonic()
-        if floor is not None:
-            floor.drop_expired()
-
-        revision = floor.revision if floor is not None else 0
         digest = hashlib.sha256(token.encode()).digest() if ttl else b""
         hit = self._recall(digest, now=began) if ttl else None
         parsed: _Parsed | None = None
@@ -621,6 +620,15 @@ class AccessTokenService:
 
         verifier = self._verifier_for(kid)
         key = await verifier.verification_key()
+
+        # Authorization is judged on state after the key lookup: a refresh or grant expiry
+        # that landed while it awaited must reach this verification, cached or not.
+        effective_policy = self.policy if policy is None else policy
+        effective_floor = self.floor if floor is None else floor
+        if effective_floor is not None:
+            effective_floor.drop_expired()
+
+        revision = effective_floor.revision if effective_floor is not None else 0
         inputs = (
             kid,
             verifier.algorithm,
@@ -631,7 +639,12 @@ class AccessTokenService:
         )
 
         # The deadline again: ``verification_key()`` may have awaited past it.
-        if hit is not None and hit[1] == inputs and monotonic() < hit[0]:
+        if (
+            hit is not None
+            and hit[1] == inputs
+            and monotonic() < hit[0]
+            and _verify_allowed(verifier.algorithm, policy=effective_policy, floor=effective_floor)
+        ):
             res = _thawed(hit[2])
 
         else:
@@ -642,7 +655,11 @@ class AccessTokenService:
             if parsed.header["alg"] != verifier.algorithm:
                 raise jwt.InvalidAlgorithmError("The token's alg is not its verifier's")
 
-            if not _verify_allowed(verifier.algorithm, policy=policy, floor=floor):
+            if not _verify_allowed(
+                verifier.algorithm,
+                policy=effective_policy,
+                floor=effective_floor,
+            ):
                 raise jwt.InvalidAlgorithmError("The verifier's suite is not permitted for verify")
 
             # Dispatched on the verifier's algorithm, never the header's.
@@ -727,15 +744,12 @@ class AccessTokenService:
         policy: CryptoPolicy | None = None,
         floor: SecurityFloorState | None = None,
     ) -> AccessTokenClaims:
-        effective_policy = self.policy if policy is None else policy
-        effective_floor = self.floor if floor is None else floor
-
         try:
             res = await self._decode(
                 token,
                 leeway=leeway,
-                policy=effective_policy,
-                floor=effective_floor,
+                policy=policy,
+                floor=floor,
             )
 
             self._n_verified += 1
