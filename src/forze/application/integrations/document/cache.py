@@ -73,10 +73,11 @@ def _require_mapping(value: object) -> JsonDict:
 class _QueuedFill:
     """Ticket for a post-commit cache fill; a hard delete supersedes it."""
 
-    __slots__ = ("__weakref__", "key", "superseded")
+    __slots__ = ("__weakref__", "key", "pk", "superseded")
 
-    def __init__(self, key: str) -> None:
+    def __init__(self, key: str, pk: str) -> None:
         self.key = key
+        self.pk = pk
         self.superseded = False
 
 
@@ -92,12 +93,20 @@ class QueuedFillRegistry:
     back (and whose callback was dropped) is collected with its closure.
     """
 
-    __slots__ = ("__weakref__", "_tickets")
+    __slots__ = ("__weakref__", "_sequence", "_tickets")
 
     def __init__(self) -> None:
         self._tickets: weakref.WeakSet[_QueuedFill] = weakref.WeakSet()
+        self._sequence = 0
+
+    @property
+    def sequence(self) -> int:
+        """Monotonic count of queued fills, used to detect fills begun during a delete."""
+
+        return self._sequence
 
     def add(self, ticket: _QueuedFill) -> None:
+        self._sequence += 1
         self._tickets.add(ticket)
 
     def mark_superseded(self, keys: set[str]) -> None:
@@ -914,13 +923,20 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
+    def fill_sequence(self) -> int:
+        """Monotonic count of queued fills across all keys of this spec."""
+
+        return self.fill_registry.sequence
+
+    # ....................... #
+
     def _mark_fills_superseded(self, keys: set[str]) -> None:
         self.fill_registry.mark_superseded(keys)
 
     # ....................... #
 
-    def _begin_fill(self, key: str) -> _QueuedFill:
-        ticket = _QueuedFill(key)
+    def _begin_fill(self, pk: UUID | str) -> _QueuedFill:
+        ticket = _QueuedFill(self._fill_key(pk), str(pk))
         self.fill_registry.add(ticket)
         return ticket
 
@@ -942,7 +958,22 @@ class DocumentCache[R: BaseModel]:
                 )
                 return
 
-            await fill(kept)
+            try:
+                await fill(kept)
+
+            finally:
+                # A delete can supersede a fill after its initial check while the write is
+                # already in flight; re-check now and evict what the fill just wrote.
+                kept_indices = set(kept)
+                late = {tickets[i].pk for i in kept_indices if tickets[i].superseded}
+
+                if late:
+                    logger.debug(
+                        "Evicting %s '%s' document(s) filled after a delete superseded the fill",
+                        len(late),
+                        self.document_name,
+                    )
+                    await self.clear(*late)
 
         await self.after_commit_or_now(_guarded)
 
@@ -961,7 +992,7 @@ class DocumentCache[R: BaseModel]:
         *fill* receives the indices of keys not superseded by a delete.
         """
 
-        tickets = [self._begin_fill(self._fill_key(key)) for key in keys]
+        tickets = [self._begin_fill(key) for key in keys]
         await self._defer_fill_tickets(tickets, fill)
 
     # ....................... #
@@ -1057,7 +1088,7 @@ class DocumentCache[R: BaseModel]:
 
     # ....................... #
 
-    async def clear(self, *pks: UUID) -> None:
+    async def clear(self, *pks: UUID | str) -> None:
         """Hard-delete cache keys for ``pks``."""
 
         if self.cache is None:
@@ -1140,7 +1171,7 @@ class DocumentCache[R: BaseModel]:
 
         # Register the fill ticket before the cache/fetch awaits so a delete that
         # completes while this read is in flight still supersedes its queued fill.
-        miss_ticket = self._begin_fill(self._fill_key(pk))
+        miss_ticket = self._begin_fill(pk)
 
         if self._l1 is not None and not self._l1_push:
             await self._subscribe_invalidation_push()
@@ -1220,7 +1251,7 @@ class DocumentCache[R: BaseModel]:
         desynchronization is the early-refresh election's job.
         """
 
-        fill_ticket = ticket if ticket is not None else self._begin_fill(self._fill_key(key))
+        fill_ticket = ticket if ticket is not None else self._begin_fill(key)
         timing: dict[str, float] = {}
 
         async def _load() -> R:
@@ -1264,7 +1295,7 @@ class DocumentCache[R: BaseModel]:
 
         # Register fill tickets before the cache/fetch awaits so a delete completing
         # while this read is in flight still supersedes its queued fill.
-        fill_tickets = {str(pk): self._begin_fill(self._fill_key(pk)) for pk in pks}
+        fill_tickets = {str(pk): self._begin_fill(pk) for pk in pks}
 
         l1_docs: dict[UUID, R] = {}
 
@@ -1343,7 +1374,7 @@ class DocumentCache[R: BaseModel]:
 
             for x in miss_res:
                 key = str(cast(_ReadModelWithIdAndRev, x).id)
-                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(self._fill_key(key)))
+                miss_tickets.append(fill_tickets.get(key) or self._begin_fill(key))
 
             await self._defer_fill_tickets(
                 miss_tickets,

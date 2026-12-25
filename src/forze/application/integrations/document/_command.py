@@ -62,6 +62,7 @@ async def _write_with_invalidation(
     cache: DocumentCache[Any],
     keys: Sequence[UUID],
     document_name: str,
+    hard_delete: bool = False,
 ) -> _WriteResult:
     """Await *write* in the caller's task while invalidating *keys* concurrently.
 
@@ -71,6 +72,8 @@ async def _write_with_invalidation(
     :data:`_INVALIDATE_WAIT_SECONDS` without ever being cancelled.
     """
 
+    fill_sequence = getattr(cache, "fill_sequence", None)
+    fill_since = fill_sequence() if hard_delete and fill_sequence is not None else None
     invalidate = asyncio.create_task(cache.invalidate_keys_now(*keys))
     track_eviction = getattr(cache, "track_eviction", None)
 
@@ -79,34 +82,94 @@ async def _write_with_invalidation(
     else:
         cache.track_invalidation(invalidate)
 
-    write_succeeded = False
+    write_failed = False
 
     try:
         result = await write
-        write_succeeded = True
         return result
+
+    except BaseException:
+        write_failed = True
+        raise
 
     finally:
         # Track from the start so shutdown cannot miss an eviction whose write is still
         # in flight; a failed write is demoted back to a generic invalidation (cancelled
         # at close) before this command returns.
-        if not write_succeeded:
+        if write_failed:
             demote_eviction = getattr(cache, "demote_eviction", None)
 
             if demote_eviction is not None:
                 demote_eviction(invalidate)
 
-        # Keep invalidation concurrent with the write, but bound the wait so a cancelled
-        # or overrun deadline does not hold transaction locks; never cancel it, as a write
-        # that still commits needs its keys cleared.
         try:
-            await asyncio.wait({invalidate}, timeout=_INVALIDATE_WAIT_SECONDS)
+            if hard_delete and fill_since is not None and not write_failed:
+                await _re_evict_after_commit(
+                    cache,
+                    keys,
+                    fill_since=fill_since,
+                    document_name=document_name,
+                )
+
+        finally:
+            # Keep invalidation concurrent with the write, but bound the wait so a cancelled
+            # or overrun deadline does not hold transaction locks; never cancel it, as a write
+            # that still commits needs its keys cleared.
+            try:
+                await asyncio.wait({invalidate}, timeout=_INVALIDATE_WAIT_SECONDS)
+            except asyncio.CancelledError:
+                _detach_invalidation(invalidate, document_name)
+                raise
+
+            if invalidate.done():
+                _log_invalidation(invalidate, document_name)
+            else:
+                logger.error(
+                    "Cache invalidation for document '%s' still running after %.1fs; "
+                    "leaving it to complete",
+                    document_name,
+                    _INVALIDATE_WAIT_SECONDS,
+                )
+                _detach_invalidation(invalidate, document_name)
+
+
+async def _re_evict_after_commit(
+    cache: DocumentCache[Any],
+    keys: Sequence[UUID],
+    *,
+    fill_since: int,
+    document_name: str,
+) -> None:
+    """Evict a hard delete's keys again after commit if a fill began in the meantime.
+
+    A reader starting after the concurrent eviction and before the commit can still see the
+    old row and fill it. Once the write commits, any fill queued since this delete began is
+    superseded and the keys are evicted again; fills that already wrote are removed, and
+    fills still writing re-check their ticket after the write and evict themselves.
+    """
+
+    async def _evict_if_fills_began() -> None:
+        current_sequence = getattr(cache, "fill_sequence", None)
+
+        if current_sequence is None or current_sequence() == fill_since:
+            return
+
+        task = asyncio.create_task(cache.invalidate_keys_now(*keys))
+        track_eviction = getattr(cache, "track_eviction", None)
+
+        if track_eviction is not None:
+            track_eviction(task)
+        else:
+            cache.track_invalidation(task)
+
+        try:
+            await asyncio.wait({task}, timeout=_INVALIDATE_WAIT_SECONDS)
         except asyncio.CancelledError:
-            _detach_invalidation(invalidate, document_name)
+            _detach_invalidation(task, document_name)
             raise
 
-        if invalidate.done():
-            _log_invalidation(invalidate, document_name)
+        if task.done():
+            _log_invalidation(task, document_name)
         else:
             logger.error(
                 "Cache invalidation for document '%s' still running after %.1fs; "
@@ -114,7 +177,9 @@ async def _write_with_invalidation(
                 document_name,
                 _INVALIDATE_WAIT_SECONDS,
             )
-            _detach_invalidation(invalidate, document_name)
+            _detach_invalidation(task, document_name)
+
+    await cache.after_commit_or_now(_evict_if_fills_began)
 
 
 # ....................... #
@@ -919,6 +984,7 @@ class DocumentCommandMixin(
             cache=self.document_cache,
             keys=(pk,),
             document_name=self.spec.name,
+            hard_delete=True,
         )
 
     # ....................... #
@@ -943,4 +1009,5 @@ class DocumentCommandMixin(
             cache=self.document_cache,
             keys=pks,
             document_name=self.spec.name,
+            hard_delete=True,
         )
