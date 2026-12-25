@@ -169,7 +169,8 @@ A proof that only accepts `key_ref` is a **breaking** mismatch: `deprovision` ra
 
 An approval row is keyed by `(kind, key_id, key_instance)`: `key_id` is the reusable
 name a directory resolves (Vault Transit key name, GCP CryptoKey resource name, AWS
-alias, Yandex Cloud key name), and `key_instance` is the provider-observed identity of
+alias, Yandex Cloud folder-scoped `yc:{folder_id}:{name}` — see below), and
+`key_instance` is the provider-observed identity of
 the key the name currently addresses. `deprovision` reads that identity before asking
 the proof, so a fresh approval is needed for each instance:
 
@@ -250,6 +251,86 @@ consulting the provision fence. An existing key is a no-op retry even while a no
 retirement row is pending, with one exception: an existing GCP key with zero versions
 remains fenced, because `list_crypto_key_versions` returns `()` for both an absent key and
 an existing key with no versions.
+
+### Yandex Cloud KMS retirement identities are folder-scoped
+
+The Yandex Cloud provisioner builds the retirement identity through
+`yc_retirement_key_id(folder_id, name)` in
+`forze_kms.yc.adapters.tenant_provisioner`: `key_id` is `yc:{folder_id}:{name}`, while the
+physical `key_instance` remains `yc:{uuid}`. The encryption path is unchanged: the key
+directory still resolves a tenant to the provider-minted UUID, and only retirement rows
+use the folder-scoped identity. A same-named key in another folder can no longer consume,
+fence or authorize deletion against a row in this folder.
+
+Existing name-keyed YC retirement rows migrate **in place** (only `key_id` changes; row
+id, instance binding, approval fields, claim fields and state are preserved). The kit
+exposes `rekey_retirement_rows(store, ...)` from
+`forze_kits.aggregates.crypto_migration`; there is no CLI, HTTP or MCP operation, and
+folder assignment is operator input — it is never derived from the row or the provider.
+
+**Prerequisite — drain old workers.** Deploy the new build everywhere and wait until no
+pre-#1257 worker remains before migrating. Old and new identities are disjoint keyspaces:
+old-format rows are inert to new workers and new-format rows are invisible to old ones, so
+new workers need no downtime, but old workers keep the original cross-folder flaw until
+gone. During the overlap the provision fence/visibility gap is accepted and bounded by
+that no-old-workers check: an old build's `assert_provisionable(name)` misses new-format
+rows, and the new build misses old-format rows. Deletion safety still rests on the
+instance UUID binding.
+
+**Migration steps**
+
+1. **Inventory.** List the old name-keyed YC rows in the migration selection (`kind="retirement"`,
+   across all states including consumed/terminal). Cover every key name that may exist:
+   the directory's current `template`, its `previous_template` while set, and any
+   historically used template.
+2. **Map.** Build explicit assignments from the deployed directory:
+
+   ```python
+   from forze_kms.yc.adapters.tenant_provisioner import yc_retirement_key_id
+   from forze_kits.aggregates.crypto_migration import rekey_retirement_rows
+
+   templates = {directory.template, *legacy_templates}
+   if directory.previous_template is not None:
+       templates.add(directory.previous_template)
+   names = {
+       template.format(tenant_id=tenant_id)
+       for template in templates
+       for tenant_id in tenant_ids
+   }
+   assignments = {
+       name: yc_retirement_key_id(directory.folder_id, name) for name in names
+   }
+   report = await rekey_retirement_rows(store, assignments=assignments, dry_run=True)
+   ```
+
+   One `folder_id` per records store is the documented invariant. The helper refuses on
+   any evidence of another folder scope for the same name (or an unmapped YC row); use
+   `row_assignments={row_id: new_key_id}` for an explicit per-row override, never a
+   provider guess. Bound rows must have a `yc:<uuid>` `key_instance`; rows with another
+   provider shape are a conflict and are never touched (Vault/AWS/GCP isolation).
+   `key_instance=None` rows require `allow_unbound=True`, which asserts the store is
+   YC-only. Optionally verify present keys with the existing
+   `client.find_key_identity(folder_id, name)` and assert the observed UUID matches
+   `row.key_instance` before applying.
+3. **Dry run.** The default `dry_run=True` writes nothing. It reports
+   `scanned` / `matched` / `rekeyed` / `skipped`, conflicts with per-row reasons
+   (existing target row, duplicate mapping, count mismatch, ambiguous provider instance,
+   other folder scope, unbound not allowed, unmapped YC row), per-source/per-target key
+   counts, and before/after checksums over `(id, key_id, key_instance, consumed, claimed,
+   status, pending_retirement, updated_at)` plus the preserved non-`key_id` checksum.
+   Pass `expected={old_key_id: count}` to assert the inventory counts.
+4. **Apply.** Re-run with `dry_run=False`. All rows are preflighted before the first write;
+   any conflict refuses the whole run. Apply uses the existing CAS patch retry, so
+   re-running after a partial or full apply converges with zero conflicts (already-mapped
+   rows count as `skipped`). Check the applied report equals the dry-run report and the
+   preserved checksum is unchanged.
+
+**Down-migration.** Stop every new-build writer first (the old build does not read
+folder-scoped rows), snapshot/backup the record store, then call the same helper with the
+reverse mapping `{yc:{folder_id}:{name}: name}` (only for rows whose keys exist) using
+`dry_run=True` then `dry_run=False`. The helper refuses when two folders map to the same
+name or another folder scope remains, and restores the pre-upgrade fields. Keep this
+separate from the manual `(kind, key_id)` index downgrade below (#1255 procedure).
 
 ### Accepted residual: fence check and record write are not atomic
 

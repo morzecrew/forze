@@ -43,6 +43,7 @@ from .records import (
     build_retirement_proof,
     crypto_migration_record_spec,
 )
+from .rekey import RekeyConflict, RekeyReport, rekey_retirement_rows
 from .surfaces import (
     CryptoMigrationSurface,
     DocumentSurface,
@@ -90,6 +91,8 @@ __all__ = [
     "ObjectSurface",
     "SeriesSurface",
     "PlanCryptoMigration",
+    "RekeyConflict",
+    "RekeyReport",
     "StartCryptoMigration",
     "StatusCryptoMigration",
     "SurfaceClass",
@@ -99,4 +102,5 @@ __all__ = [
     "build_crypto_migration_registry",
     "build_retirement_proof",
     "crypto_migration_record_spec",
+    "rekey_retirement_rows",
 ]
