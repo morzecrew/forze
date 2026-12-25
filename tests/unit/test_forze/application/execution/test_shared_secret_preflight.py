@@ -20,6 +20,7 @@ from forze.application.contracts.crypto import (
     CryptoPurpose,
     CryptoRequirement,
     CryptoScope,
+    CryptoSecretUse,
 )
 from forze.application.contracts.deps import DepKey, Deps
 from forze.application.execution import (
@@ -31,6 +32,7 @@ from forze.application.execution import (
     check_wiring,
 )
 from forze.application.execution.deps import FrozenDepsRegistry
+from forze.application.execution.deps.shared_secrets import with_cross_module_secret_sharing
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.base.exceptions import CoreException
 
@@ -256,3 +258,173 @@ def test_resolved_deps_carry_the_crypto_assessment() -> None:
     frozen = _frozen(_SHARED)
 
     assert frozen.resolve().crypto_assessment is not None
+
+
+class _SecretReporter(_Reporter):
+    """A provider that reports evidence and the secrets behind it."""
+
+    def __init__(self, *records: CryptoEvidence, uses: tuple[CryptoSecretUse, ...] = ()) -> None:
+        super().__init__(*records)
+        self.uses = uses
+
+    def crypto_secret_uses(self) -> tuple[CryptoSecretUse, ...]:
+        return self.uses
+
+
+def _secret_frozen(*reporters: _SecretReporter) -> FrozenDepsRegistry:
+    plain: dict[Any, Any] = {
+        DepKey[object](f"app.secret{index}"): reporter for index, reporter in enumerate(reporters)
+    }
+
+    return DepsRegistry.from_deps(Deps.plain(plain)).freeze()
+
+
+def _secret_reporter(component: str, purpose: str, secret: bytes) -> _SecretReporter:
+    record = CryptoEvidence(
+        component=component,
+        purpose=CryptoPurpose.MAC,
+        implementation="app",
+        parameters={"shared_with": "none"},
+    )
+
+    return _SecretReporter(
+        record,
+        uses=(
+            CryptoSecretUse(component=component, purpose=purpose, secret=secret, evidence=record),
+        ),
+    )
+
+
+def test_secrets_are_compared_across_providers() -> None:
+    first = _secret_reporter("first", "purpose-a", b"s")
+    second = _secret_reporter("second", "purpose-b", b"s")
+
+    with pytest.raises(CoreException) as caught:
+        ExecutionRuntime(deps=_secret_frozen(first, second))
+
+    assert caught.value.code == CODE
+    assert "first shares its secret with second" in caught.value.summary
+
+    report = _report(_secret_frozen(first, second), None)
+
+    assert [finding.target for finding in _shared_findings(report)] == [
+        "crypto:shared_secret:first",
+        "crypto:shared_secret:second",
+    ]
+
+
+def test_one_secret_for_one_purpose_across_providers_is_allowed() -> None:
+    first = _secret_reporter("first", "purpose", b"s")
+    second = _secret_reporter("second", "purpose", b"s")
+
+    ExecutionRuntime(deps=_secret_frozen(first, second))
+
+    assert _shared_findings(_report(_secret_frozen(first, second), None)) == []
+
+
+def test_a_record_inherits_only_the_sharing_of_its_own_secret() -> None:
+    shared = CryptoEvidence(
+        component="verify",
+        purpose=CryptoPurpose.MAC,
+        implementation="app",
+        parameters={"shared_with": "none"},
+    )
+    isolated = CryptoEvidence(
+        component="verify",
+        purpose=CryptoPurpose.MAC,
+        implementation="app",
+        parameters={"shared_with": "none"},
+    )
+    other = CryptoEvidence(
+        component="other",
+        purpose=CryptoPurpose.MAC,
+        implementation="app",
+        parameters={"shared_with": "none"},
+    )
+    verify = _SecretReporter(
+        shared,
+        isolated,
+        uses=(
+            CryptoSecretUse(
+                component="verify",
+                purpose="purpose",
+                secret=b"shared",
+                evidence=shared,
+            ),
+            CryptoSecretUse(
+                component="verify",
+                purpose="purpose",
+                secret=b"isolated",
+                evidence=isolated,
+            ),
+        ),
+    )
+    other_reporter = _SecretReporter(
+        other,
+        uses=(
+            CryptoSecretUse(
+                component="other",
+                purpose="other-purpose",
+                secret=b"shared",
+                evidence=other,
+            ),
+        ),
+    )
+    frozen = _secret_frozen(verify, other_reporter)
+    assessment = frozen.resolve().crypto_assessment
+
+    assert assessment is not None
+    assert [
+        record.parameters["shared_with"]
+        for record in assessment.evidence
+        if record.component == "verify"
+    ] == ["other", "none"]
+
+    with pytest.raises(CoreException) as caught:
+        ExecutionRuntime(deps=frozen)
+
+    assert caught.value.code == CODE
+
+
+def test_unattached_secret_uses_pair_with_records_in_order() -> None:
+    def record(component: str) -> CryptoEvidence:
+        return CryptoEvidence(
+            component=component,
+            purpose=CryptoPurpose.MAC,
+            implementation="app",
+            parameters={"shared_with": "none"},
+        )
+
+    evidence = (
+        record("single"),
+        record("paired"),
+        record("paired"),
+        record("many"),
+        record("many"),
+        record("other-single"),
+        record("other-paired"),
+        record("other-many"),
+    )
+    uses = (
+        CryptoSecretUse(component="single", purpose="purpose", secret=b"s1"),
+        CryptoSecretUse(component="single", purpose="purpose", secret=b"s2"),
+        CryptoSecretUse(component="paired", purpose="purpose", secret=b"a"),
+        CryptoSecretUse(component="paired", purpose="purpose", secret=b"b"),
+        CryptoSecretUse(component="many", purpose="purpose", secret=b"m"),
+        CryptoSecretUse(component="other-single", purpose="other", secret=b"s1"),
+        CryptoSecretUse(component="other-paired", purpose="other", secret=b"a"),
+        CryptoSecretUse(component="other-many", purpose="other", secret=b"m"),
+    )
+    shared: dict[str, list[str]] = {}
+
+    for item in with_cross_module_secret_sharing(evidence, uses):
+        shared.setdefault(item.component, []).append(str(item.parameters["shared_with"]))
+
+    assert shared == {
+        "single": ["other-single"],
+        "paired": ["other-paired", "none"],
+        "many": ["none", "none"],
+        "other-single": ["single"],
+        "other-paired": ["paired"],
+        "other-many": ["many"],
+    }
