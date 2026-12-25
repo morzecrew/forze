@@ -11,6 +11,14 @@ from forze_rabbitmq.kernel.client import RabbitMQClient, RabbitMQConfig
 from forze_rabbitmq.kernel.client import client as rmq_module
 
 
+def _live_connection_handles(client: RabbitMQClient) -> list[Any]:
+    return [
+        handle
+        for generation in client._RabbitMQClient__generations  # type: ignore[attr-defined]
+        for handle in generation.ledger.live("connection")
+    ]
+
+
 class _Guard:
     def __init__(self) -> None:
         self.forgotten: list[Any] = []
@@ -189,7 +197,7 @@ async def test_seeded_generation_syncs_connection_and_pending_channel() -> None:
     client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
     generation = client._RabbitMQClient__ensure_seeded_generation(force=True)  # type: ignore[attr-defined]
     assert generation.connection is connection
-    assert client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+    assert _live_connection_handles(client)
 
     channel = _Channel()
     client._RabbitMQClient__pending_channel = channel  # type: ignore[attr-defined]
@@ -201,7 +209,7 @@ async def test_seeded_generation_syncs_connection_and_pending_channel() -> None:
 async def test_connection_handle_task_reuses_running_task() -> None:
     connection = _GateCloseConnection()
     client, guard, generation = _seed(connection=connection)
-    handle = client._RabbitMQClient__connection_handles[0]  # type: ignore[attr-defined]
+    handle = _live_connection_handles(client)[0]
 
     first = generation.ledger.attempt(handle)
     await connection.close_started.wait()
@@ -212,7 +220,7 @@ async def test_connection_handle_task_reuses_running_task() -> None:
     connection.close_release.set()
     assert await first is True
     assert guard.forgotten == [generation]
-    assert handle not in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+    assert handle not in _live_connection_handles(client)
 
 
 @pytest.mark.asyncio
@@ -220,7 +228,7 @@ async def test_connection_handle_skips_observed_closed_and_handles_missing() -> 
     connection = _Connection()
     connection.is_closed = True
     client, guard, generation = _seed(connection=connection)
-    handle = client._RabbitMQClient__connection_handles[0]  # type: ignore[attr-defined]
+    handle = _live_connection_handles(client)[0]
     generation.state = "closing"
     first = generation.ledger.attempt(handle)
     assert await first is True
@@ -243,7 +251,7 @@ async def test_connection_handle_skips_observed_closed_and_handles_missing() -> 
     )
     task = missing_generation.ledger.attempt(missing_handle)
     assert await task is False
-    assert missing_client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+    assert _live_connection_handles(missing_client) == []
 
 
 @pytest.mark.asyncio

@@ -845,5 +845,3 @@ show_command  # unused function (src/forze_cli/crypto_epoch.py:152) — a Typer 
 init_command  # unused function (src/forze_cli/crypto_epoch.py:174) — a Typer command callback
 raise_command  # unused function (src/forze_cli/crypto_epoch.py:184) — a Typer command callback
 grant_command  # unused function (src/forze_cli/crypto_epoch.py:205) — a Typer command callback
-__shutdowns  # unused property (src/forze_kafka/kernel/client/client.py) — compatibility view read by generation tests
-__connection_handles  # unused property (src/forze_rabbitmq/kernel/client/client.py) — compatibility view read by generation tests

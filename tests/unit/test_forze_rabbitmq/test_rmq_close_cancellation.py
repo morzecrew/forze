@@ -17,6 +17,14 @@ from forze_rabbitmq.kernel.client import client as rmq_module
 # ----------------------- #
 
 
+def _live_connection_handles(client: RabbitMQClient) -> list[Any]:
+    return [
+        handle
+        for generation in client._RabbitMQClient__generations  # type: ignore[attr-defined]
+        for handle in generation.ledger.live("connection")
+    ]
+
+
 class _PendingMessage:
     def __init__(self, message_id: str, *, hang_first: bool = False) -> None:
         self.message_id = message_id
@@ -744,7 +752,7 @@ async def test_failed_connection_close_is_retried_by_second_close(failure: Any) 
     assert client._RabbitMQClient__connection is connection  # type: ignore[attr-defined]
     assert any(
         handle.resource is connection
-        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+        for handle in _live_connection_handles(client)
     )
     assert guard.forgotten == []
 
@@ -753,7 +761,7 @@ async def test_failed_connection_close_is_retried_by_second_close(failure: Any) 
     assert connection.calls == 2
     assert connection.is_closed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+    assert _live_connection_handles(client) == []
     assert _forgotten_once(guard.forgotten)
 
 
@@ -787,7 +795,7 @@ async def test_failed_old_connection_close_is_retried_before_replacement() -> No
     assert old.calls == 3
     assert old.is_closed is True
     assert replacement.calls == 1
-    assert client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+    assert _live_connection_handles(client) == []
     assert len(guard.forgotten) == 2
 
 
@@ -1160,7 +1168,7 @@ async def test_cancelled_pending_clear_keeps_then_releases_guard() -> None:
             await closing
 
         assert guard.forgotten == []
-        assert client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+        assert _live_connection_handles(client) == []
         assert generation.ledger.has_live("pending-purge")
     finally:
         lock.release()
@@ -1709,7 +1717,7 @@ async def test_ensure_close_preserves_unfinished_previous_release() -> None:
 
     assert any(
         handle.resource is old
-        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+        for handle in _live_connection_handles(client)
     )
     assert await replacement_close is True
 
@@ -1908,7 +1916,7 @@ async def test_p2_rmq_predecessor_handle_survives_replacement_install(
 
     assert any(
         handle.resource is old
-        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+        for handle in _live_connection_handles(client)
     )
     assert old.completed is False
 
@@ -1919,14 +1927,14 @@ async def test_p2_rmq_predecessor_handle_survives_replacement_install(
 
         if old.completed and not any(
             handle.resource is old
-            for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+            for handle in _live_connection_handles(client)
         ):
             break
 
     assert old.completed is True
     assert not any(
         handle.resource is old
-        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+        for handle in _live_connection_handles(client)
     )
     assert guard.forgotten
     assert all(type(owner).__name__ == "_RMQGeneration" for owner in guard.forgotten)
@@ -1957,13 +1965,13 @@ async def test_p3_rmq_predecessor_failure_still_closes_replacement() -> None:
     assert len(guard.forgotten) == 1
     assert any(
         handle.resource is old
-        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+        for handle in _live_connection_handles(client)
     )
 
     await client.close()
     assert old.calls == 3
     assert old.is_closed is True
-    assert client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+    assert _live_connection_handles(client) == []
     assert len(guard.forgotten) == 2
 
 

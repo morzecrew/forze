@@ -534,16 +534,6 @@ class RabbitMQClient(RabbitMQClientPort):
 
     # ....................... #
 
-    @property
-    def __connection_handles(self) -> list[RetainedHandle]:
-        return [
-            handle
-            for generation in self.__generations
-            for handle in generation.ledger.live("connection")
-        ]
-
-    # ....................... #
-
     def __register_connection_handle(
         self,
         generation: _RMQGeneration,

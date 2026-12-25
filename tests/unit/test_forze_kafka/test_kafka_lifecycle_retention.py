@@ -12,6 +12,14 @@ from forze_kafka.kernel.client import client as kafka_module
 pytest.importorskip("aiokafka")
 
 
+def _live_handles(client: KafkaClient) -> dict[int, Any]:
+    return {
+        id(handle.resource): handle
+        for generation in client._KafkaClient__generations  # type: ignore[attr-defined]
+        for handle in generation.ledger.live()
+    }
+
+
 class _Guard:
     def __init__(self, events: list[tuple[str, Any]] | None = None) -> None:
         self.forgotten: list[Any] = []
@@ -283,7 +291,7 @@ async def test_p18_discard_consumer_from_released_generation_is_noop(
     await client.discard_consumer(old_consumer)  # type: ignore[arg-type]
 
     assert old_consumer.calls == 1
-    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert _live_handles(client) == {}
 
     await client.close()
     assert len(guard.forgotten) == 2
@@ -317,7 +325,7 @@ async def test_p18_discard_after_cancelled_close_release_does_not_restop(
 
     assert consumer.calls == 1
     assert len(guard.forgotten) == 1
-    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert _live_handles(client) == {}
 
 
 @pytest.mark.asyncio

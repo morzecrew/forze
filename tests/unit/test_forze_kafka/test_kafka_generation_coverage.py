@@ -12,6 +12,14 @@ from forze_kafka.kernel.client import client as kafka_module
 from forze_kafka.kernel.rebalance import KafkaCommitRebalanceListener
 
 
+def _live_handles(client: KafkaClient) -> dict[int, Any]:
+    return {
+        id(handle.resource): handle
+        for generation in client._KafkaClient__generations  # type: ignore[attr-defined]
+        for handle in generation.ledger.live()
+    }
+
+
 class _Guard:
     def __init__(self) -> None:
         self.forgotten: list[Any] = []
@@ -204,13 +212,13 @@ async def test_latched_stop_retry_continues_lower_level_release(
     await client.close()
     assert producer.calls == 1
     assert guard.forgotten == []
-    assert client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert _live_handles(client)
 
     await client.close()
     assert producer.calls == 1
     assert sender.closed is True
     assert direct_client.closed is True
-    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert _live_handles(client) == {}
     assert guard.forgotten
 
 

@@ -16,6 +16,14 @@ from forze_kafka.kernel.client import client as kafka_module
 # ----------------------- #
 
 
+def _live_handles(client: KafkaClient) -> dict[int, Any]:
+    return {
+        id(handle.resource): handle
+        for generation in client._KafkaClient__generations  # type: ignore[attr-defined]
+        for handle in generation.ledger.live()
+    }
+
+
 class _StopRecorder:
     def __init__(self, *, hang_first: bool = False) -> None:
         self.calls = 0
@@ -174,7 +182,7 @@ async def test_cancelled_producer_stop_clears_producer_and_second_close_awaits_r
     await _cancel_close(client, producer.started)
 
     assert client._KafkaClient__producer is None  # type: ignore[attr-defined]
-    assert id(producer) in client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert id(producer) in _live_handles(client)
     assert guard.forgotten == []
 
     retry = asyncio.create_task(client.close())
@@ -203,7 +211,7 @@ async def test_cancelled_admin_close_clears_admin_and_second_close_awaits_releas
     await _cancel_close(client, admin.started)
 
     assert client._KafkaClient__admin is None  # type: ignore[attr-defined]
-    assert id(admin) in client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert id(admin) in _live_handles(client)
     assert guard.forgotten == []
 
     retry = asyncio.create_task(client.close())
@@ -489,7 +497,7 @@ async def test_cancelled_close_evicts_interrupted_consumer_from_pool() -> None:
     await _cancel_close(client, consumer.started)
 
     assert key not in client._KafkaClient__consumers  # type: ignore[attr-defined]
-    assert id(consumer) in client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert id(consumer) in _live_handles(client)
     assert guard.forgotten == []
 
     retry = asyncio.create_task(client.close())
@@ -500,7 +508,7 @@ async def test_cancelled_close_evicts_interrupted_consumer_from_pool() -> None:
     await retry
 
     assert consumer.completed is True
-    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert _live_handles(client) == {}
     _forgotten_once(guard.forgotten)
 
 
@@ -640,14 +648,14 @@ async def test_failed_shutdown_task_is_retried_by_second_close(
 
     assert resource.calls == 1
     assert resource.released is False
-    assert client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert _live_handles(client)
     assert guard.forgotten == []
 
     await client.close()
 
     assert resource.calls == 2
     assert resource.released is True
-    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert _live_handles(client) == {}
     _forgotten_once(guard.forgotten)
 
 
@@ -666,14 +674,14 @@ async def test_shutdown_failing_twice_stays_retryable() -> None:
 
     assert resource.calls == 2
     assert resource.released is False
-    assert client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert _live_handles(client)
     assert guard.forgotten == []
 
     await client.close()
 
     assert resource.calls == 3
     assert resource.released is True
-    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert _live_handles(client) == {}
     _forgotten_once(guard.forgotten)
 
 
@@ -784,7 +792,7 @@ async def test_consumer_admission_protects_background_guard_cleanup() -> None:
     await asyncio.sleep(0)
 
     assert admin.completed is True
-    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert _live_handles(client) == {}
     _forgotten_once(guard.forgotten)
 
 
@@ -1142,12 +1150,12 @@ async def test_p2_latched_kafka_stop_never_reports_release_or_forgets_guard() ->
 
     await client.close()
     assert resource.calls == 1
-    assert client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert _live_handles(client)
     assert guard.forgotten == []
 
     await client.close()
     assert resource.calls == 1
-    assert client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert _live_handles(client)
     assert guard.forgotten == []
 
 
@@ -1246,7 +1254,7 @@ async def test_p7_failed_replacement_keeps_old_evidence_and_retained_handles(
     with pytest.raises(asyncio.CancelledError):
         await closing
 
-    retained = set(client._KafkaClient__shutdowns)  # type: ignore[attr-defined]
+    retained = set(_live_handles(client))
     assert id(old_admin) in retained
     assert evidence.owners == {old_token}
 
@@ -1268,9 +1276,9 @@ async def test_p7_failed_replacement_keeps_old_evidence_and_retained_handles(
     assert new_token is not old_token
     assert evidence.owners == {old_token}
     assert new_producer.stopped is True
-    assert id(old_admin) in client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert id(old_admin) in _live_handles(client)
 
     old_admin.close_release.set()
     await client.close()
     assert evidence.owners == set()
-    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert _live_handles(client) == {}

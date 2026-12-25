@@ -389,16 +389,6 @@ class KafkaClient(KafkaClientPort):
 
     # ....................... #
 
-    @property
-    def __shutdowns(self) -> dict[int, RetainedHandle]:
-        return {
-            id(handle.resource): handle
-            for generation in self.__generations
-            for handle in generation.ledger.live()
-        }
-
-    # ....................... #
-
     def __attach_ledger(self, generation: _KafkaGeneration) -> None:
         generation.ledger.on_change = self.__on_handle_change
 
