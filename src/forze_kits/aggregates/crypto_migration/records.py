@@ -600,11 +600,11 @@ class MigrationRecordStore:
         so a key left behind always has a normal retry path.
 
         The claim reconciles provider instance evidence with the row identity: an absent
-        key writes no row and mutates none, leaving every existing unconsumed or started row
-        pending and fail-closed (an operator or a later present observation consumes it); a
-        different instance consumes the old row and opens a pending row for the successor; a
+        key writes no row and mutates none, leaving every existing row unconsumed and
+        fail-closed for an operator or a later present observation to reconcile; a different
+        instance consumes old non-started rows and opens a pending row for the successor; a
         legacy unbound row authorizes deletion only when the provider key and its versions
-        predate the operator action.
+        predate the operator action. Started rows are always preserved and stay fail-closed.
         """
 
         token = str(current_entropy_source().uuid4())
