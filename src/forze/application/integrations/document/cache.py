@@ -391,27 +391,63 @@ class DocumentCache[R: BaseModel]:
                 await asyncio.wait(evictions)
 
         finally:
-            # Cancellation during the eviction wait must still release the subscription.
-            await self._release_subscription()
+            # Cancellation during the eviction wait must still release the subscription,
+            # but a hung unsubscribe cannot be allowed to wedge shutdown forever.
+            await self._release_subscription(timeout=EVICTION_CANCEL_UNWIND_SECONDS)
 
     # ....................... #
 
-    async def _release_subscription(self) -> None:
-        """Release the invalidation-push subscription if present (idempotent)."""
+    def _start_subscription_release(self) -> asyncio.Task[Any] | None:
+        """Return the tracked unsubscribe task, starting it once if needed."""
 
         task = self._l1_push.get("release_task")
 
+        if task is not None:
+            return cast(asyncio.Task[Any], task)
+
+        unsubscribe = self._l1_push.pop("unsubscribe", None)
+
+        if unsubscribe is None:
+            return None
+
+        task = asyncio.ensure_future(unsubscribe())
+        self._l1_push["release_task"] = task
+
+        return task
+
+    # ....................... #
+
+    async def _release_subscription(self, *, timeout: float) -> None:
+        """Release the invalidation-push subscription if present (idempotent).
+
+        Wait at most *timeout* seconds; a release still running is left tracked for a later
+        call instead of hanging shutdown. A zero timeout still lets an already-scheduled
+        release take one turn.
+        """
+
+        task = self._start_subscription_release()
+
         if task is None:
-            unsubscribe = self._l1_push.pop("unsubscribe", None)
+            return
 
-            if unsubscribe is None:
-                return
-
-            task = asyncio.ensure_future(unsubscribe())
-            self._l1_push["release_task"] = task
+        timed_out = False
 
         try:
-            await asyncio.shield(task)
+            if timeout > 0.0:
+                await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+
+            else:
+                if not task.done():
+                    await asyncio.sleep(0)
+
+                if task.done():
+                    await asyncio.shield(task)
+
+                else:
+                    timed_out = True
+
+        except TimeoutError:
+            timed_out = True
 
         except asyncio.CancelledError:
             raise
@@ -427,6 +463,13 @@ class DocumentCache[R: BaseModel]:
             if task.done():
                 self._l1_push.pop("release_task", None)
 
+        if timed_out:
+            logger.error(
+                "L1 invalidation-push unsubscribe for '%s' did not finish within the "
+                "shutdown bound; leaving it tracked before backing-client teardown",
+                self.document_name,
+            )
+
     # ....................... #
 
     async def drain_evictions(self, *, timeout: float) -> bool:
@@ -439,48 +482,60 @@ class DocumentCache[R: BaseModel]:
         against closing clients.
         """
 
-        # Also the fallback path when the grace cancelled aclose before it could release;
-        # the subscription must be gone before backing-client teardown either way.
-        await self._release_subscription()
+        bound = max(0.0, timeout)
+        started_at = asyncio.get_running_loop().time()
 
-        pending = [task for task in self._eviction_tasks if not task.done()]
+        # Start the release now so it can progress alongside the eviction drain, but do
+        # not await it before the timeout/cancel logic below: a slow unsubscribe must not
+        # keep a committed eviction running into backing-client teardown.
+        self._start_subscription_release()
 
-        if not pending:
-            return True
+        try:
+            pending = [task for task in self._eviction_tasks if not task.done()]
 
-        if timeout > 0.0:
-            await asyncio.wait(pending, timeout=timeout)
+            if not pending:
+                return True
 
-        pending = [task for task in pending if not task.done()]
+            if timeout > 0.0:
+                await asyncio.wait(pending, timeout=timeout)
 
-        if not pending:
-            return True
+            pending = [task for task in pending if not task.done()]
 
-        logger.error(
-            "Committed-write eviction for %s still running after the %.1fs drain bound; "
-            "cancelling it before backing-client teardown",
-            self.document_name,
-            timeout,
-        )
+            if not pending:
+                return True
 
-        for task in pending:
-            task.cancel()
-
-        # Cancellation is only requested until the task unwinds; await the unwind within
-        # a bounded allowance so teardown never closes a client underneath a still-
-        # cancelling eviction and a cancellation-suppressing task cannot hang the drain.
-        await asyncio.wait(pending, timeout=EVICTION_CANCEL_UNWIND_SECONDS)
-        unfinished = [task for task in pending if not task.done()]
-
-        if unfinished:
             logger.error(
-                "Committed-write eviction for %s did not unwind after cancellation "
-                "(%d task(s) still running); abandoning before backing-client teardown",
+                "Committed-write eviction for %s still running after the %.1fs drain bound; "
+                "cancelling it before backing-client teardown",
                 self.document_name,
-                len(unfinished),
+                timeout,
             )
 
-        return False
+            for task in pending:
+                task.cancel()
+
+            # Cancellation is only requested until the task unwinds; await the unwind within
+            # a bounded allowance so teardown never closes a client underneath a still-
+            # cancelling eviction and a cancellation-suppressing task cannot hang the drain.
+            await asyncio.wait(pending, timeout=EVICTION_CANCEL_UNWIND_SECONDS)
+            unfinished = [task for task in pending if not task.done()]
+
+            if unfinished:
+                logger.error(
+                    "Committed-write eviction for %s did not unwind after cancellation "
+                    "(%d task(s) still running); abandoning before backing-client teardown",
+                    self.document_name,
+                    len(unfinished),
+                )
+
+            return False
+
+        finally:
+            # Also the fallback path when the grace cancelled aclose before it could release;
+            # the subscription must be gone before backing-client teardown either way. Use
+            # the remaining drain budget so a slow unsubscribe cannot extend the shutdown.
+            remaining = max(0.0, bound - (asyncio.get_running_loop().time() - started_at))
+            await self._release_subscription(timeout=remaining)
 
     # ....................... #
 

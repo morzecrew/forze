@@ -18,6 +18,7 @@ from forze.application.execution.lifecycle import LifecyclePlan
 from forze.application.execution.runtime import ExecutionRuntime
 from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.document import _command as command_mod
+from forze.application.integrations.document import cache as cache_mod
 from tests.unit._gateway_codec_helpers import codec_for
 from tests.unit.test_forze.application.integrations.document.test_command_orchestration import (
     CommandHarness,
@@ -112,6 +113,46 @@ class _HeldKillGateway(FakeWriteGateway):
         self.calls.append("kill")
         self.write_started.set()
         await asyncio.Event().wait()
+
+
+class _HungUnsubscribeDeleteCache(_DictCache):
+    """Subscription unsubscribe hangs, and a pending hard delete unwinds by clearing keys."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.callback: Callable[[CacheInvalidation], None] | None = None
+        self.unsubscribe_release = asyncio.Event()
+        self.unsubscribe_finished = asyncio.Event()
+        self.delete_started = asyncio.Event()
+        self.delete_cancelled = asyncio.Event()
+        self.delete_task: asyncio.Task[Any] | None = None
+
+    async def subscribe_invalidations(
+        self,
+        callback: Callable[[CacheInvalidation], None],
+        *,
+        live_within: timedelta | None = None,
+    ) -> Callable[[], Awaitable[None]]:
+        self.callback = callback
+
+        async def _unsubscribe() -> None:
+            await self.unsubscribe_release.wait()
+            self.callback = None
+            self.unsubscribe_finished.set()
+
+        return _unsubscribe
+
+    async def delete_many(self, keys: Sequence[str], *, hard: bool) -> None:
+        self.delete_task = asyncio.current_task()
+        self.delete_started.set()
+
+        try:
+            await asyncio.Event().wait()
+
+        except asyncio.CancelledError:
+            self.delete_cancelled.set()
+            await super().delete_many(keys, hard=hard)
+            raise
 
 
 def _coord(backend: Any, *, l1: bool = False) -> DocumentCache[_Doc]:
@@ -327,3 +368,94 @@ async def test_cancelled_write_eviction_is_awaited_at_shutdown(
 
     assert backend.delete_finished.is_set()
     assert str(pk) not in backend.entries
+
+
+# ----------------------- #
+# 4. A slow/hung subscription release cannot skip the eviction cancel/unwind path
+
+
+@pytest.mark.asyncio
+async def test_hung_unsubscribe_does_not_skip_zero_timeout_eviction_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(command_mod, "_INVALIDATE_WAIT_SECONDS", 0.001, raising=False)
+    monkeypatch.setattr(cache_mod, "EVICTION_CANCEL_UNWIND_SECONDS", 0.02, raising=False)
+    pk = _PK
+    old = _Doc(id=pk, rev=1)
+    backend = _HungUnsubscribeDeleteCache()
+    coord = _coord(backend, l1=True)
+    store: dict[UUID, _Doc] = {pk: old}
+    harness = CommandHarness(_RowsWriteGateway(store), coord)
+
+    async def fetch() -> _Doc:
+        return old
+
+    assert (
+        await coord.get_read_through(
+            pk,
+            fetch_on_cache_fault=fetch,
+            fetch_on_miss_without_lock=fetch,
+        )
+        == old
+    )
+    assert str(pk) in backend.entries
+    assert "unsubscribe" in coord._l1_push  # pyright: ignore[reportPrivateUsage]
+
+    await harness.kill(pk)
+    await backend.delete_started.wait()
+    assert str(pk) in backend.entries
+
+    owners = BackgroundOwners()
+    owners.register(coord)
+    try:
+        await asyncio.wait_for(
+            owners.close(grace=0.01, eviction_drain_timeout=0.0),
+            timeout=1.5,
+        )
+        cancelled_at_close = backend.delete_cancelled.is_set()
+        done_at_close = backend.delete_task is not None and backend.delete_task.done()
+        readable_at_close = str(pk) in backend.entries
+    finally:
+        backend.unsubscribe_release.set()
+
+        if backend.delete_task is not None and not backend.delete_task.done():
+            backend.delete_task.cancel()
+
+        await asyncio.gather(
+            *(task for task in (backend.delete_task,) if task is not None),
+            return_exceptions=True,
+        )
+        await asyncio.wait_for(backend.unsubscribe_finished.wait(), timeout=1.0)
+        await coord.aclose()
+
+    assert cancelled_at_close
+    assert done_at_close
+    assert not readable_at_close
+
+
+@pytest.mark.asyncio
+async def test_aclose_bounds_a_hung_unsubscribe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cache_mod, "EVICTION_CANCEL_UNWIND_SECONDS", 0.02, raising=False)
+    coord = _coord(_DictCache(), l1=True)
+    gate = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def _slow_unsubscribe() -> None:
+        await gate.wait()
+        finished.set()
+
+    coord._l1_push["unsubscribe"] = _slow_unsubscribe  # pyright: ignore[reportPrivateUsage]
+
+    await asyncio.wait_for(coord.aclose(), timeout=0.5)
+
+    assert not finished.is_set()
+    assert "release_task" in coord._l1_push  # pyright: ignore[reportPrivateUsage]
+
+    gate.set()
+    await asyncio.wait_for(finished.wait(), timeout=1.0)
+    await coord.aclose()
+
+    assert "unsubscribe" not in coord._l1_push  # pyright: ignore[reportPrivateUsage]
+    assert "release_task" not in coord._l1_push  # pyright: ignore[reportPrivateUsage]
