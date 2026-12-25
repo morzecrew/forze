@@ -423,6 +423,176 @@ async def test_rekey_rerun_after_partial_and_full_apply_converges() -> None:
     assert dry_rerun == full_rerun
 
 
+async def test_rekey_expected_counts_converge_after_partial_and_full_apply() -> None:
+    store, _ = _store()
+    await _full_fixture(store)
+    before = await _all(store)
+    first = next(row for row in before if row.key_id == "nameA")
+    await store.rekey_retirement_row(
+        first.id, expected_key_id="nameA", new_key_id=TARGET_A
+    )
+
+    partial = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        dry_run=False,
+        allow_unbound=True,
+        expected={"nameA": 4, "nameB": 2},
+    )
+    assert partial.conflicts == ()
+    assert partial.matched == 5
+    assert partial.rekeyed == 5
+    assert partial.skipped == 1
+
+    full = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        dry_run=False,
+        allow_unbound=True,
+        expected={"nameA": 4, "nameB": 2},
+    )
+    assert full.conflicts == ()
+    assert full.matched == 0
+    assert full.rekeyed == 0
+    assert full.skipped == 6
+
+    dry = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        dry_run=True,
+        allow_unbound=True,
+        expected={"nameA": 4, "nameB": 2},
+    )
+    assert dry == full
+
+    mismatch = await rekey_retirement_rows(
+        store,
+        assignments=MAPPING,
+        dry_run=True,
+        allow_unbound=True,
+        expected={"nameA": 5, "nameB": 2},
+    )
+    assert {item.reason for item in mismatch.conflicts} == {"count_mismatch"}
+
+
+@pytest.mark.parametrize("second_first", [False, True])
+async def test_rekey_preflight_rejects_target_held_by_a_matched_row(
+    second_first: bool,
+) -> None:
+    store, _ = _store()
+    if second_first:
+        second = await _create(store, key_id=TARGET_A, key_instance="yc:chain")
+        first = await _create(store, key_id="nameA", key_instance="yc:chain")
+    else:
+        first = await _create(store, key_id="nameA", key_instance="yc:chain")
+        second = await _create(store, key_id=TARGET_A, key_instance="yc:chain")
+    before = await _all(store)
+    before_dump = {str(row.id): row.model_dump(mode="json") for row in before}
+    overrides = {str(first.id): TARGET_A, str(second.id): TARGET_B}
+
+    planned = await rekey_retirement_rows(
+        store, assignments={}, row_assignments=overrides, dry_run=True
+    )
+    assert {item.reason for item in planned.conflicts} == {"target_row_exists"}
+    assert planned.rekeyed == 0
+
+    applied = await rekey_retirement_rows(
+        store, assignments={}, row_assignments=overrides, dry_run=False
+    )
+    assert {item.reason for item in applied.conflicts} == {"target_row_exists"}
+    assert applied.rekeyed == 0
+    after = await _all(store)
+    assert {str(row.id): row.model_dump(mode="json") for row in after} == before_dump
+
+
+async def test_rekey_row_override_invalid_target_is_a_preflight_conflict() -> None:
+    store, _ = _store()
+    row = await _create(store, key_id="nameA", key_instance="yc:aa1")
+    before = await _all(store)
+    before_dump = {str(item.id): item.model_dump(mode="json") for item in before}
+    overrides = {str(row.id): ""}
+
+    for dry_run in (True, False):
+        report = await rekey_retirement_rows(
+            store,
+            assignments={},
+            row_assignments=overrides,
+            dry_run=dry_run,
+        )
+        assert {item.reason for item in report.conflicts} == {"invalid_assignment"}
+        assert {item.row_id for item in report.conflicts} == {str(row.id)}
+        assert report.rekeyed == 0
+
+    after = await _all(store)
+    assert {str(item.id): item.model_dump(mode="json") for item in after} == before_dump
+
+
+async def test_rekey_other_folder_scope_conflicts_regardless_of_name() -> None:
+    store, _ = _store()
+    await _create(store, key_id="nameA", key_instance="yc:aa1")
+    await _create(store, key_id="yc:fldr-2:nameZ", key_instance="yc:zz1")
+    report = await rekey_retirement_rows(
+        store, assignments={"nameA": TARGET_A}, dry_run=False
+    )
+    assert {item.reason for item in report.conflicts} == {"other_folder_scope"}
+    assert report.rekeyed == 0
+    assert {row.key_id for row in await _all(store)} == {
+        "nameA",
+        "yc:fldr-2:nameZ",
+    }
+
+    store, _ = _store()
+    await _create(store, key_id="nameA", key_instance="yc:aa1")
+    sibling = await _create(store, key_id="yc:fldr-1:nameB", key_instance="yc:bb1")
+    report = await rekey_retirement_rows(
+        store, assignments={"nameA": TARGET_A}, dry_run=False
+    )
+    assert report.conflicts == () and report.rekeyed == 1
+    rows = {str(row.id): row for row in await _all(store)}
+    assert rows[str(sibling.id)].key_id == "yc:fldr-1:nameB"
+
+    store, _ = _store()
+    await _create(store, key_id=TARGET_A, key_instance="yc:aa1")
+    await _create(store, key_id="yc:fldr-2:nameZ", key_instance="yc:zz1")
+    report = await rekey_retirement_rows(
+        store, assignments={TARGET_A: "nameA"}, dry_run=False
+    )
+    assert {item.reason for item in report.conflicts} == {"other_folder_scope"}
+
+    store, _ = _store()
+    row = await _create(store, key_id="nameA", key_instance="yc:aa1")
+    await _create(store, key_id="yc:fldr-2:nameZ", key_instance="yc:zz1")
+    report = await rekey_retirement_rows(
+        store,
+        assignments={},
+        row_assignments={str(row.id): TARGET_A},
+        dry_run=False,
+    )
+    assert {item.reason for item in report.conflicts} == {"other_folder_scope"}
+
+    store, _ = _store()
+    row = await _create(store, key_id=TARGET_A, key_instance="yc:aa1")
+    await _create(store, key_id="yc:fldr-2:nameZ", key_instance="yc:zz1")
+    report = await rekey_retirement_rows(
+        store,
+        assignments={},
+        row_assignments={str(row.id): "nameA"},
+        dry_run=False,
+    )
+    assert {item.reason for item in report.conflicts} == {"other_folder_scope"}
+
+    store, _ = _store()
+    await _create(store, key_id="nameA", key_instance="yc:aa1")
+    await _create(store, key_id="nameB", key_instance="yc:bb1")
+    report = await rekey_retirement_rows(
+        store,
+        assignments={"nameA": TARGET_A, "nameB": "yc:fldr-2:nameB"},
+        dry_run=False,
+    )
+    assert {item.reason for item in report.conflicts} == {"other_folder_scope"}
+    assert report.rekeyed == 0
+
+
 async def test_down_migration_restores_pre_upgrade_rows_and_refuses_two_folders() -> None:
     store, _ = _store()
     await _create(

@@ -97,6 +97,11 @@ def _parse_yc_key_id(key_id: str | None) -> tuple[str, str] | None:
     return folder, name
 
 
+def _yc_folder(key_id: str | None) -> str | None:
+    parsed = _parse_yc_key_id(key_id)
+    return parsed[0] if parsed is not None else None
+
+
 def _add_conflict(
     conflicts: list[RekeyConflict],
     *,
@@ -153,6 +158,15 @@ async def rekey_retirement_rows(
                 row_id=None,
                 key_id=old_key_id,
                 reason="identity_mapping",
+            )
+
+    for row_id, new_key_id in sorted(overrides.items()):
+        if not new_key_id:
+            _add_conflict(
+                conflicts,
+                row_id=row_id,
+                key_id=None,
+                reason="invalid_assignment",
             )
 
     targets_by_source: dict[str, set[str]] = defaultdict(set)
@@ -253,15 +267,24 @@ async def rekey_retirement_rows(
 
     source_counts: dict[str, int] = defaultdict(int)
     target_counts: dict[str, int] = defaultdict(int)
+    matched_ids = set(target_for_id)
 
     for row in matched:
         target = target_for_id[str(row.id)]
         source_counts[row.key_id or ""] += 1
         target_counts[target] += 1
 
+    expected_counts = defaultdict(int, source_counts)
+
+    for old_key_id, targets in targets_by_source.items():
+        for target in targets:
+            expected_counts[old_key_id] += sum(
+                1 for row in rows if str(row.id) not in matched_ids and row.key_id == target
+            )
+
     if expected is not None:
-        for key_id in sorted(set(source_counts) | set(expected)):
-            if source_counts.get(key_id, 0) != expected.get(key_id, 0):
+        for key_id in sorted(set(expected_counts) | set(expected)):
+            if expected_counts.get(key_id, 0) != expected.get(key_id, 0):
                 _add_conflict(
                     conflicts,
                     row_id=None,
@@ -269,24 +292,27 @@ async def rekey_retirement_rows(
                     reason="count_mismatch",
                 )
 
-    matched_ids = set(target_for_id)
-    existing_targets: dict[tuple[str, str | None], list[str]] = defaultdict(list)
+    current_identities: dict[tuple[str, str | None], list[str]] = defaultdict(list)
 
     for row in rows:
-        if str(row.id) in matched_ids or row.key_id is None:
+        if row.key_id is None:
             continue
-        existing_targets[(row.key_id, row.key_instance)].append(str(row.id))
+        current_identities[(row.key_id, row.key_instance)].append(str(row.id))
 
     planned_targets: dict[tuple[str, str | None], list[str]] = defaultdict(list)
 
     for row in matched:
+        row_id = str(row.id)
         target = target_for_id[str(row.id)]
-        planned_targets[(target, row.key_instance)].append(str(row.id))
+        planned_targets[(target, row.key_instance)].append(row_id)
 
-        if (target, row.key_instance) in existing_targets:
+        if any(
+            other_id != row_id
+            for other_id in current_identities.get((target, row.key_instance), [])
+        ):
             _add_conflict(
                 conflicts,
-                row_id=str(row.id),
+                row_id=row_id,
                 key_id=target,
                 reason="target_row_exists",
             )
@@ -301,35 +327,48 @@ async def rekey_retirement_rows(
                     reason="target_row_exists",
                 )
 
-    for row in matched:
-        target = target_for_id[str(row.id)]
-        target_parsed = _parse_yc_key_id(target)
-        source_parsed = _parse_yc_key_id(row.key_id)
+    operator_folders: set[str] = set()
 
-        if target_parsed is not None:
-            name, folder = target_parsed[1], target_parsed[0]
-        elif source_parsed is not None:
-            name, folder = source_parsed[1], source_parsed[0]
+    for old_key_id, new_key_id in mapping.items():
+        target_folder = _yc_folder(new_key_id)
+        if target_folder is not None:
+            operator_folders.add(target_folder)
         else:
-            continue
+            source_folder = _yc_folder(old_key_id)
+            if source_folder is not None:
+                operator_folders.add(source_folder)
 
-        for other in rows:
-            parsed = _parse_yc_key_id(other.key_id)
+    for new_key_id in overrides.values():
+        target_folder = _yc_folder(new_key_id)
+        if target_folder is not None:
+            operator_folders.add(target_folder)
 
-            if parsed is None or parsed[1] != name or parsed[0] == folder:
-                continue
+    for row in matched:
+        if _yc_folder(target_for_id[str(row.id)]) is None:
+            folder = _yc_folder(row.key_id)
+            if folder is not None:
+                operator_folders.add(folder)
 
-            other_target = target_for_id.get(str(other.id))
+    if len(operator_folders) > 1 and not any(
+        item.reason == "duplicate_mapping" for item in conflicts
+    ):
+        _add_conflict(
+            conflicts,
+            row_id=None,
+            key_id=None,
+            reason="other_folder_scope",
+        )
 
-            if other_target == target:
-                continue
-
-            _add_conflict(
-                conflicts,
-                row_id=str(row.id),
-                key_id=row.key_id,
-                reason="other_folder_scope",
-            )
+    if operator_folders:
+        for row in rows:
+            parsed = _parse_yc_key_id(row.key_id)
+            if parsed is not None and parsed[0] not in operator_folders:
+                _add_conflict(
+                    conflicts,
+                    row_id=str(row.id),
+                    key_id=row.key_id,
+                    reason="other_folder_scope",
+                )
 
     target_values = set(mapping.values()) | set(overrides.values())
     skipped = sum(

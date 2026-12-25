@@ -304,21 +304,25 @@ instance UUID binding.
    ```
 
    One `folder_id` per records store is the documented invariant. The helper refuses on
-   any evidence of another folder scope for the same name (or an unmapped YC row); use
-   `row_assignments={row_id: new_key_id}` for an explicit per-row override, never a
-   provider guess. Bound rows must have a `yc:<uuid>` `key_instance`; rows with another
-   provider shape are a conflict and are never touched (Vault/AWS/GCP isolation).
-   `key_instance=None` rows require `allow_unbound=True`, which asserts the store is
-   YC-only. Optionally verify present keys with the existing
+   any evidence of another folder scope: any folder-scoped YC row whose folder differs
+   from the operator-supplied folder conflicts, regardless of the row's key name (or an
+   unmapped YC row); use `row_assignments={row_id: new_key_id}` for an explicit per-row
+   override, never a provider guess. Bound rows must have a `yc:<uuid>` `key_instance`;
+   rows with another provider shape are a conflict and are never touched (Vault/AWS/GCP
+   isolation). `key_instance=None` rows require `allow_unbound=True`, which asserts the
+   store is YC-only. Optionally verify present keys with the existing
    `client.find_key_identity(folder_id, name)` and assert the observed UUID matches
    `row.key_instance` before applying.
 3. **Dry run.** The default `dry_run=True` writes nothing. It reports
    `scanned` / `matched` / `rekeyed` / `skipped`, conflicts with per-row reasons
    (existing target row, duplicate mapping, count mismatch, ambiguous provider instance,
-   other folder scope, unbound not allowed, unmapped YC row), per-source/per-target key
-   counts, and before/after checksums over `(id, key_id, key_instance, consumed, claimed,
-   status, pending_retirement, updated_at)` plus the preserved non-`key_id` checksum.
-   Pass `expected={old_key_id: count}` to assert the inventory counts.
+   other folder scope, unbound not allowed, unmapped YC row, unknown row, identity
+   mapping, invalid or empty assignment), per-source/per-target key counts, and
+   before/after checksums over every model field except `rev` and `last_update_at`
+   (including `key_id`), plus the preserved checksum over every model field except
+   `rev`, `last_update_at` and `key_id`. Pass `expected={old_key_id: count}` to assert
+   the inventory counts; re-running with the same counts after a partial or full apply
+   counts rows already at each mapped target, so it converges without `count_mismatch`.
 4. **Apply.** Re-run with `dry_run=False`. All rows are preflighted before the first write;
    any conflict refuses the whole run. Apply uses the existing CAS patch retry, so
    re-running after a partial or full apply converges with zero conflicts (already-mapped
