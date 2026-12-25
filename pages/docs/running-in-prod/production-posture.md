@@ -328,7 +328,9 @@ reported parameter the same way.
 
 **Adopt one in report mode first.** `PQ_STANDARD.reporting()` is the same policy in `report`
 mode, under the same name. It logs every finding that enforcing would refuse and refuses
-nothing:
+nothing of its own. One refusal still lands when the runtime is built: a secret shared across
+purposes, since only an enforcing policy under a production posture takes it over (see
+[Refusals that need no policy](#refusals-that-need-no-policy)):
 
 ```python
 from forze.application.contracts.crypto import PQ_STANDARD
@@ -418,6 +420,7 @@ under a production posture like any other finding:
 | `crypto:entropy.secret` | The source of durable secrets at freeze is not the system CSPRNG, as inside `bind_secret_entropy(...)`. |
 | `crypto:entropy.replayable` | The replayable entropy source at freeze is a `SeededEntropySource`. |
 | `crypto:review_required:<suite>` | The policy or any evidence names a suite this release does not yet consider reviewed for production. No `Exempt` lifts it. |
+| `crypto:shared_secret:<component>` | A secret is shared across purposes and no enforcing policy under a production posture judges it for `shared_with: none`; the runtime build raises `configuration` (`core.crypto.shared_secret_reused`) naming the components, never a value. An `Exempt` does not lift it ([authn](../integrations/authn.md#crypto-evidence)). |
 
 A real key backend registered beside `MockDepsModule` replaces the mock one, and the finding
 goes with it; the mock deterministic cipher goes when `CryptoDepsModule(deterministic_root=...)`
