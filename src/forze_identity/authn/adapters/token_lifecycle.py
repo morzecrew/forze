@@ -21,7 +21,7 @@ from forze.application.contracts.authn import (
 from forze.application.contracts.crypto import CryptoPolicy, SecurityFloorState
 from forze.application.contracts.document import DocumentCommandPort, DocumentQueryPort
 from forze.base.exceptions import CoreException, exc
-from forze.base.primitives import utcnow
+from forze.base.primitives import utcnow, uuid4
 from forze_identity._secure_spec import forbid_cache_and_history
 from forze_identity._transaction import enlisted
 
@@ -162,19 +162,21 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             refresh_digest=refresh_digest,
             expires_at=refresh_expires_at,
         )
+        session_id = uuid4()
 
-        session = await self.session_cmd.create(session_cmd, return_new=True)
-
+        # Issued before the row is stored: a refused suite leaves no session behind.
         access_token = await self.access_svc.issue_token(
             principal_id=identity.principal_id,
             tenant_id=tenant_id,
-            session_id=session.id,
-            family_id=session.family_id if epoch is not None else None,
+            session_id=session_id,
+            family_id=session_cmd.family_id if epoch is not None else None,
             epoch=epoch,
             context=identity.context,
             policy=self.policy,
             floor=self.floor,
         )
+
+        await self.session_cmd.create(session_cmd, id=session_id, return_new=False)
 
         return self._issued(access_token, refresh_token, now=now)
 
@@ -425,23 +427,25 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
             expires_at=refresh_expires_at,
             family_id=old_session.family_id,
         )
+        new_session_id = uuid4()
 
-        res = await self.session_cmd.create(new_session_cmd)
-
+        # Issued before the row is stored: a refused suite leaves no session behind.
         new_access_token = await self.access_svc.issue_token(
             principal_id=old_session.principal_id,
             tenant_id=old_session.tenant_id,
-            session_id=res.id,
-            family_id=res.family_id if epoch is not None else None,
+            session_id=new_session_id,
+            family_id=old_session.family_id if epoch is not None else None,
             epoch=epoch,
             context=context,
             policy=self.policy,
             floor=self.floor,
         )
 
+        await self.session_cmd.create(new_session_cmd, id=new_session_id, return_new=False)
+
         old_session_cmd = UpdateSessionCmd(
             rotated_at=now,
-            replaced_by=res.id,
+            replaced_by=new_session_id,
         )
 
         try:
@@ -518,32 +522,34 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         # A factor check: the new session carries the context it produced, not the old one.
         new_refresh_token = self.refresh_svc.generate_token(identity.context)
 
-        res = await self.session_cmd.create(
-            CreateSessionCmd(
-                principal_id=old_session.principal_id,
-                tenant_id=old_session.tenant_id,
-                refresh_digest=self._bound_digest(new_refresh_token),
-                expires_at=now + self.refresh_expires_in,
-                family_id=old_session.family_id,
-            )
+        new_session_cmd = CreateSessionCmd(
+            principal_id=old_session.principal_id,
+            tenant_id=old_session.tenant_id,
+            refresh_digest=self._bound_digest(new_refresh_token),
+            expires_at=now + self.refresh_expires_in,
+            family_id=old_session.family_id,
         )
+        new_session_id = uuid4()
 
+        # Issued before the row is stored: a refused suite leaves no session behind.
         new_access_token = await self.access_svc.issue_token(
             principal_id=old_session.principal_id,
             tenant_id=old_session.tenant_id,
-            session_id=res.id,
-            family_id=res.family_id if epoch is not None else None,
+            session_id=new_session_id,
+            family_id=old_session.family_id if epoch is not None else None,
             epoch=epoch,
             context=identity.context,
             policy=self.policy,
             floor=self.floor,
         )
 
+        await self.session_cmd.create(new_session_cmd, id=new_session_id, return_new=False)
+
         try:
             await self.session_cmd.update(
                 old_session.id,
                 old_session.rev,
-                UpdateSessionCmd(rotated_at=now, replaced_by=res.id),
+                UpdateSessionCmd(rotated_at=now, replaced_by=new_session_id),
                 return_new=False,
             )
 
