@@ -953,11 +953,10 @@ class CryptoMigrationDriver:
         if existing is not None and existing.status == "completed":
             return _status_dto(existing)
 
-        if request.reason == "compromise":
-            self._check_compromise(request)
-
         if existing is not None:
             self._validate_resume(existing, request)
+        elif request.reason == "compromise":
+            self._check_compromise(request)
 
         selected = _select(self.surfaces, request.surfaces)
 
