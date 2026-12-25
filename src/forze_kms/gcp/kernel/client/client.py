@@ -353,6 +353,17 @@ class GcpKmsClient(GcpKmsClientPort):
     async def destroy_crypto_key_versions(self, key_name: str, version_names: Sequence[str]) -> int:
         """Schedule the approved *version_names* of *key_name* for destruction."""
 
+        prefix = f"{key_name.rstrip('/')}/cryptoKeyVersions/"
+
+        for version_name in version_names:
+            version_id = version_name[len(prefix) :] if version_name.startswith(prefix) else ""
+
+            if not version_id or "/" in version_id:
+                raise exc.validation(
+                    f"GCP KMS version {version_name!r} does not belong to CryptoKey {key_name!r}",
+                    details={"key_name": key_name, "version_name": version_name},
+                )
+
         c = self.__require_client()
         destroyed = 0
 

@@ -341,7 +341,10 @@ class TestKeyAdministration:
         """GCP cannot delete a CryptoKey; teardown destroys the approved version names
         captured at approval and never re-lists, so a rotated successor is untouched."""
 
-        approved = (f"{_KEY}/1", f"{_KEY}/2")
+        approved = (
+            f"{_KEY}/cryptoKeyVersions/1",
+            f"{_KEY}/cryptoKeyVersions/2",
+        )
         inner = _gcp()
         inner.list_crypto_key_versions = AsyncMock(side_effect=AssertionError("re-listed"))
         inner.destroy_crypto_key_version = AsyncMock(
@@ -365,7 +368,10 @@ class TestKeyAdministration:
         state check of its own. Version 2 was DISABLED when the set was approved.
         """
 
-        approved = (f"{_KEY}/1", f"{_KEY}/2")
+        approved = (
+            f"{_KEY}/cryptoKeyVersions/1",
+            f"{_KEY}/cryptoKeyVersions/2",
+        )
         inner = _gcp()
         inner.destroy_crypto_key_version = AsyncMock()
 
@@ -384,9 +390,57 @@ class TestKeyAdministration:
         )
 
         with pytest.raises(CoreException) as caught:
-            await _client_with(inner).destroy_crypto_key_versions(_KEY, (f"{_KEY}/1",))
+            await _client_with(inner).destroy_crypto_key_versions(
+                _KEY, (f"{_KEY}/cryptoKeyVersions/1",)
+            )
 
         assert caught.value.kind is ExceptionKind.INFRASTRUCTURE
+
+    async def test_a_foreign_key_version_is_rejected_before_any_rpc(self) -> None:
+        other_key = "projects/p/locations/global/keyRings/r/cryptoKeys/other"
+        approved = (
+            f"{_KEY}/cryptoKeyVersions/1",
+            f"{other_key}/cryptoKeyVersions/1",
+        )
+        inner = _gcp()
+        inner.destroy_crypto_key_version = AsyncMock()
+
+        with pytest.raises(CoreException) as caught:
+            await _client_with(inner).destroy_crypto_key_versions(_KEY, approved)
+
+        assert caught.value.kind is ExceptionKind.VALIDATION
+        inner.destroy_crypto_key_version.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "version_names",
+        [
+            (f"{_KEY}/1",),
+            (f"{_KEY}/cryptoKeyVersions/",),
+            (f"{_KEY}/cryptoKeyVersions/1/extra",),
+            (f"{_KEY}/cryptoKeyVersions/../other",),
+        ],
+    )
+    async def test_malformed_version_names_are_rejected_before_any_rpc(
+        self, version_names: tuple[str, ...]
+    ) -> None:
+        inner = _gcp()
+        inner.destroy_crypto_key_version = AsyncMock()
+
+        with pytest.raises(CoreException) as caught:
+            await _client_with(inner).destroy_crypto_key_versions(_KEY, version_names)
+
+        assert caught.value.kind is ExceptionKind.VALIDATION
+        inner.destroy_crypto_key_version.assert_not_awaited()
+
+    async def test_a_trailing_slash_on_the_key_name_is_normalized(self) -> None:
+        approved = (f"{_KEY}/cryptoKeyVersions/1",)
+        inner = _gcp()
+        inner.destroy_crypto_key_version = AsyncMock()
+
+        count = await _client_with(inner).destroy_crypto_key_versions(f"{_KEY}/", approved)
+
+        assert count == 1
+        inner.destroy_crypto_key_version.assert_awaited_once()
 
 
 def test_gcp_kms_client_emulator_opt_in_cannot_change_after_construction() -> None:
