@@ -18,6 +18,7 @@ from forze.application.contracts.document import (
     DocumentSpec,
     DocumentWriteTypes,
 )
+from forze.application.contracts.durable.function import DurableRunStatus
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import current_entropy_source, utcnow
 from forze.domain.models import BaseDTO, Document, ReadDocument
@@ -72,6 +73,7 @@ class CryptoMigrationRecordDoc(Document):
     reason: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
+    target_fingerprint: str | None = None
     compromised_key_id: str | None = None
     surfaces: list[SurfaceState] = Field(default_factory=list)
     report_text: str | None = None
@@ -103,6 +105,7 @@ class CryptoMigrationRecordCreate(BaseDTO):
     reason: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
+    target_fingerprint: str | None = None
     compromised_key_id: str | None = None
     surfaces: list[SurfaceState] = Field(default_factory=list)
     report_text: str | None = None
@@ -131,6 +134,7 @@ class CryptoMigrationRecordUpdate(BaseDTO):
     reason: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
+    target_fingerprint: str | None = None
     compromised_key_id: str | None = None
     surfaces: list[SurfaceState] | None = None
     report_text: str | None = None
@@ -162,6 +166,7 @@ class CryptoMigrationRecord(ReadDocument):
     reason: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
+    target_fingerprint: str | None = None
     compromised_key_id: str | None = None
     surfaces: list[SurfaceState] = Field(default_factory=list)
     report_text: str | None = None
@@ -227,12 +232,46 @@ def _is_conflict(error: CoreException) -> bool:
 
 
 @final
+@attrs.define(slots=True, kw_only=True, frozen=True)
+class DurableRunFence:
+    """The durable-run attempt every kit-owned record write must still hold.
+
+    The runner binds the claimed run's ``attempts`` count as the execution fence; record
+    writes check it against the durable run store before landing, so a worker whose lease
+    was reclaimed cannot write a checkpoint, counter or status after a newer attempt took
+    over.
+    """
+
+    store: Any
+    run_id: str
+    attempt: int
+
+    async def check(self) -> None:
+        record = await self.store.load(self.run_id)
+
+        if (
+            record is None
+            or record.status != DurableRunStatus.RUNNING
+            or record.attempts != self.attempt
+        ):
+            raise exc.precondition(
+                f"Durable run {self.run_id!r} attempt {self.attempt} no longer holds the lease",
+                code="crypto_migration.durable_run_fence_lost",
+            )
+
+
+@final
 @attrs.define(slots=True, kw_only=True)
 class MigrationRecordStore:
     """CAS access to the migration/retirement record collection."""
 
     query: Any
     command: Any
+    fence: DurableRunFence | None = None
+
+    async def _check_fence(self) -> None:
+        if self.fence is not None:
+            await self.fence.check()
 
     # ....................... #
 
@@ -252,6 +291,7 @@ class MigrationRecordStore:
         self,
         payload: CryptoMigrationRecordCreate,
     ) -> CryptoMigrationRecord:
+        await self._check_fence()
         return await self.command.create(payload)
 
     async def create_retirement(self, key_id: str, *, pending: bool) -> CryptoMigrationRecord:
@@ -265,6 +305,7 @@ class MigrationRecordStore:
         )
 
         try:
+            await self._check_fence()
             return await self.command.create(payload)
 
         except CoreException as error:
@@ -295,6 +336,7 @@ class MigrationRecordStore:
             update = CryptoMigrationRecordUpdate(**patch)
 
             try:
+                await self._check_fence()
                 updated = await self.command.update(current.id, current.rev, update, merge=False)
 
             except CoreException as error:
@@ -450,6 +492,7 @@ class MigrationRecordStore:
                 return False, None
 
             try:
+                await self._check_fence()
                 updated = await self.command.update(
                     row.id,
                     row.rev,
@@ -496,6 +539,7 @@ class MigrationRecordStore:
                 return True
 
             try:
+                await self._check_fence()
                 await self.command.update(
                     row.id,
                     row.rev,
@@ -531,6 +575,7 @@ class MigrationRecordStore:
                 return False
 
             try:
+                await self._check_fence()
                 await self.command.update(
                     row.id,
                     row.rev,
@@ -563,6 +608,7 @@ class MigrationRecordStore:
                 return False
 
             try:
+                await self._check_fence()
                 await self.command.update(
                     row.id,
                     row.rev,
@@ -602,6 +648,7 @@ class MigrationRecordStore:
                 return False
 
             try:
+                await self._check_fence()
                 await self.command.update(
                     row.id,
                     row.rev,

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+import json
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any, Final, final
 
 import attrs
+from pydantic import BaseModel
 
 from forze.application.contracts.crypto import (
     CryptoEvidence,
@@ -37,10 +40,12 @@ from forze.application.integrations.crypto import (
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import current_entropy_source, utcnow
+from forze_kits.domain.preview.binding import canonical_fingerprint
 from forze_kits.integrations._logger import logger
 from forze_kits.integrations.durable import (
     DurableFunctionRegistry,
     resolve_durable_run_admin,
+    resolve_durable_run_store,
     resolve_durable_runner,
 )
 from forze_kits.integrations.progress import (
@@ -67,6 +72,7 @@ from .dto import (
 from .records import (
     CryptoMigrationRecord,
     CryptoMigrationRecordCreate,
+    DurableRunFence,
     MigrationRecordSpec,
     MigrationRecordStore,
     SurfaceState,
@@ -136,6 +142,111 @@ def _patient_retry(strategy: RetryStrategy) -> Any:
                 await asyncio.sleep(delay)
 
     return retry
+
+
+def _canonical(value: Any) -> Any:
+    """Render one config value as JSON-safe data, stable across processes."""
+
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+
+    if isinstance(value, datetime):
+        return value.isoformat()
+
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+
+    if isinstance(value, Enum):
+        return value.value
+
+    if isinstance(value, Mapping):
+        return {
+            str(key): _canonical(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+
+    if isinstance(value, (list, tuple)):
+        return [_canonical(item) for item in value]
+
+    if isinstance(value, (set, frozenset)):
+        rendered = [_canonical(item) for item in value]
+        return sorted(rendered, key=lambda item: json.dumps(item, sort_keys=True, default=str))
+
+    if attrs.has(type(value)):
+        return {
+            field.name: _canonical(getattr(value, field.name))
+            for field in attrs.fields(type(value))
+        }
+
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        return _canonical(dump())
+
+    return f"{type(value).__module__}.{type(value).__qualname__}:{value!r}"
+
+
+def _surface_config(surface: CryptoMigrationSurface) -> dict[str, Any]:
+    """The target-relevant configuration of one surface, without runtime handles."""
+
+    config: dict[str, Any] = {
+        "name": surface.name,
+        "owner": surface.owner,
+        "surface_class": surface.surface_class.value,
+    }
+
+    if isinstance(surface, DocumentSurface):
+        config.update(
+            kind="document",
+            chunk_size=surface.chunk_size,
+            filters=_canonical(surface.filters),
+        )
+    elif isinstance(surface, ObjectSurface):
+        config.update(
+            kind="object",
+            prefix=surface.prefix,
+            page_size=surface.page_size,
+        )
+    elif isinstance(surface, SeriesSurface):
+        config.update(kind="series", chunk_size=surface.chunk_size)
+    elif isinstance(surface, ExpirySurface):
+        config.update(
+            kind="expiry",
+            retention=(
+                surface.retention.total_seconds() if surface.retention is not None else None
+            ),
+            last_value_at=_canonical(surface.last_value_at),
+            old_suite_used=surface.old_suite_used,
+        )
+    elif isinstance(surface, NoPathSurface):
+        config.update(kind="no_path", old_suite_used=surface.old_suite_used)
+
+    return config
+
+
+def _target_config(
+    *,
+    suites: frozenset[SuiteId],
+    key: KeyRef,
+    surfaces: Sequence[CryptoMigrationSurface],
+) -> dict[str, Any]:
+    """The full target configuration a migration's checkpoints belong to."""
+
+    return {
+        "suites": sorted(str(suite) for suite in suites),
+        "key": {"key_id": key.key_id, "version": key.version},
+        "surfaces": sorted(
+            (_surface_config(surface) for surface in surfaces),
+            key=lambda item: item["name"],
+        ),
+    }
+
+
+class _TargetConfigPayload(BaseModel):
+    config: dict[str, Any]
+
+
+def _fingerprint(config: dict[str, Any]) -> str:
+    return canonical_fingerprint(_TargetConfigPayload(config=config))
 
 
 def _select(
@@ -244,10 +355,23 @@ class CryptoMigrationDriver:
 
         registry.register(self.function_name, self.handler)
 
-    def _store(self, ctx: ExecutionContext) -> MigrationRecordStore:
+    def _store(
+        self, ctx: ExecutionContext, *, fence: DurableRunFence | None = None
+    ) -> MigrationRecordStore:
         return MigrationRecordStore(
             query=ctx.document.query(self.record_spec),
             command=ctx.document.command(self.record_spec),
+            fence=fence,
+        )
+
+    def _fence(self, ctx: ExecutionContext) -> DurableRunFence | None:
+        current = current_durable_run()
+        if current is None:
+            return None
+        return DurableRunFence(
+            store=resolve_durable_run_store(ctx),
+            run_id=current.run_id,
+            attempt=current.attempt,
         )
 
     # ....................... #
@@ -691,6 +815,7 @@ class CryptoMigrationDriver:
         return CryptoMigrationVerifyDTO(
             passed=all(result.passed for result in results),
             synthetic=any(result.synthetic for result in results),
+            scope="selected",
             surfaces=results,
             notice=COMPROMISE_NOTICE if compromise else None,
         )
@@ -735,16 +860,41 @@ class CryptoMigrationDriver:
     def _current_target_suite(self) -> str | None:
         return next(iter(sorted(str(suite) for suite in self.suites)), None)
 
+    def _target_fingerprint(self) -> str:
+        return _fingerprint(
+            _target_config(suites=self.suites, key=self.key, surfaces=self.surfaces)
+        )
+
     def _check_resume_target(self, row: CryptoMigrationRecord) -> None:
-        if (row.target_suite is not None and row.target_suite != self._current_target_suite()) or (
-            row.target_key_id is not None and row.target_key_id != self.key.key_id
-        ):
+        current_fingerprint = self._target_fingerprint()
+
+        if row.target_fingerprint is not None:
+            if row.target_fingerprint != current_fingerprint:
+                raise exc.precondition(
+                    f"Migration record target does not match the configured target: "
+                    f"recorded fingerprint={row.target_fingerprint!r}, "
+                    f"current fingerprint={current_fingerprint!r}",
+                    code="crypto_migration.resume_target_mismatch",
+                )
+            return
+
+        # Legacy rows predate the fingerprint: fall back to the two fields they carry.
+        legacy_mismatch = (
+            row.target_suite is not None and row.target_suite != self._current_target_suite()
+        ) or (row.target_key_id is not None and row.target_key_id != self.key.key_id)
+
+        if legacy_mismatch:
             raise exc.precondition(
                 f"Migration record target does not match the configured target: "
                 f"recorded suite={row.target_suite!r} key={row.target_key_id!r}, "
                 f"current suite={self._current_target_suite()!r} key={self.key.key_id!r}",
                 code="crypto_migration.resume_target_mismatch",
             )
+
+        logger.warning(
+            "Migration record has no target fingerprint; comparing only suite and key",
+            migration_id=row.migration_id,
+        )
 
     async def start(
         self, ctx: ExecutionContext, request: CryptoMigrationStartRequestDTO
@@ -800,6 +950,7 @@ class CryptoMigrationDriver:
                         reason=request.reason,
                         target_suite=self._current_target_suite(),
                         target_key_id=self.key.key_id,
+                        target_fingerprint=self._target_fingerprint(),
                         compromised_key_id=(
                             self.compromised_key.key_id
                             if request.reason == "compromise" and self.compromised_key is not None
@@ -833,6 +984,11 @@ class CryptoMigrationDriver:
                         existing.target_key_id
                         if existing.target_key_id is not None
                         else self.key.key_id
+                    ),
+                    "target_fingerprint": (
+                        existing.target_fingerprint
+                        if existing.target_fingerprint is not None
+                        else self._target_fingerprint()
                     ),
                     "compromised_key_id": (
                         self.compromised_key.key_id
@@ -961,7 +1117,7 @@ class CryptoMigrationDriver:
     # ....................... #
 
     async def execute(self, ctx: ExecutionContext, migration_id: str) -> None:
-        store = self._store(ctx)
+        store = self._store(ctx, fence=self._fence(ctx))
         row = await store.find_migration(migration_id)
 
         if row is None:
