@@ -34,29 +34,66 @@ def with_cross_module_secret_sharing(
     provider of the registry. Two uses of one secret with the same ``purpose`` may share it
     across modules; different purposes may not. Only records that already carry a
     ``shared_with`` parameter take part; a record with none reports no observable sharing.
+    A use tied to a record by :attr:`CryptoSecretUse.evidence` only expands that record, so
+    another record for the same component keeps its own secret's sharing. An unbound use
+    falls back to the component's one record, or pairs with its records in order when the
+    counts match.
     """
 
+    evidence = tuple(evidence)
+    uses = tuple(secret_uses)
     holders: defaultdict[bytes, set[tuple[str, str]]] = defaultdict(set)
 
-    for use in secret_uses:
+    for use in uses:
         holders[use.secret].add((use.component, use.purpose))
 
-    others: defaultdict[str, set[str]] = defaultdict(set)
+    by_evidence: defaultdict[int, list[CryptoSecretUse]] = defaultdict(list)
+    by_component: defaultdict[str, list[CryptoSecretUse]] = defaultdict(list)
+    evidence_ids = {id(record) for record in evidence}
 
-    for group in holders.values():
-        for component, purpose in group:
-            others[component].update(
-                other
-                for other, other_purpose in group
-                if other != component and other_purpose != purpose
-            )
+    for use in uses:
+        if use.evidence is not None and id(use.evidence) in evidence_ids:
+            by_evidence[id(use.evidence)].append(use)
+        else:
+            by_component[use.component].append(use)
+
+    records_by_component: defaultdict[str, list[CryptoEvidence]] = defaultdict(list)
+
+    for record in evidence:
+        records_by_component[record.component].append(record)
+
+    fallback_uses: defaultdict[int, list[CryptoSecretUse]] = defaultdict(list)
+
+    for component, component_uses in by_component.items():
+        records = [
+            record
+            for record in records_by_component.get(component, ())
+            if id(record) not in by_evidence and "shared_with" in record.parameters
+        ]
+
+        if len(records) == 1:
+            fallback_uses[id(records[0])].extend(component_uses)
+        elif len(records) == len(component_uses):
+            for record, use in zip(records, component_uses, strict=True):
+                fallback_uses[id(record)].append(use)
 
     expanded: list[CryptoEvidence] = []
 
     for record in evidence:
-        extra = others.get(record.component)
+        record_uses = by_evidence.get(id(record)) or fallback_uses.get(id(record))
 
-        if not extra or "shared_with" not in record.parameters:
+        if not record_uses or "shared_with" not in record.parameters:
+            expanded.append(record)
+            continue
+
+        extra = {
+            other
+            for use in record_uses
+            for other, other_purpose in holders[use.secret]
+            if other != use.component and other_purpose != use.purpose
+        }
+
+        if not extra:
             expanded.append(record)
             continue
 

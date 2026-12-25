@@ -709,6 +709,7 @@ class AuthnDepsModule(DepsModule):
         """
 
         records = list(authn_crypto_evidence(shared))
+        secret_uses = authn_secret_uses(shared, records)
 
         if self._passkey_routes() and self.webauthn_config is not None:
             records.extend(webauthn_crypto_evidence(self.webauthn_config))
@@ -739,7 +740,7 @@ class AuthnDepsModule(DepsModule):
         return _CryptoEvidence(
             records=tuple(records),
             uses=authn_suite_uses(shared),
-            secrets=authn_secret_uses(shared),
+            secrets=secret_uses,
         )
 
     # ....................... #

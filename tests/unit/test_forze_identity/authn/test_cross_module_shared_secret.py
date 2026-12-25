@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from forze.application.execution import build_runtime
+from forze.application.execution import DepsRegistry, build_runtime
 from forze.base.exceptions import CoreException
 from forze_identity.authn import AuthnDepsModule, AuthnKernelConfig
-from forze_identity.authn.services import Hs256Signer, Pepper, PepperRing
+from forze_identity.authn.services import (
+    Hs256Signer,
+    Pepper,
+    PepperRing,
+    RevocationStates,
+    StateMacKeys,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -147,3 +154,104 @@ def test_the_access_token_keys_share_one_purpose_across_modules(
     first_fields: dict[str, Any], second_fields: dict[str, Any]
 ) -> None:
     build_runtime((_module("one", **first_fields), _module("two", **second_fields)))
+
+
+def test_only_the_shared_verifier_record_inherits_cross_module_sharing() -> None:
+    first = _module(
+        "one",
+        access_token_verifiers=(
+            Hs256Signer(secret=SHARED, kid="shared"),
+            Hs256Signer(secret=OLD, kid="isolated"),
+        ),
+    )
+    second = _module("two", refresh_token_pepper=SHARED)
+    frozen = DepsRegistry.from_modules(first, second).freeze()
+    assessment = frozen.crypto_assessment
+
+    assert assessment is not None
+    assert [
+        record.parameters["shared_with"]
+        for record in assessment.evidence
+        if record.component == "authn.access_token.verify"
+    ] == ["authn.refresh_token", "none"]
+
+
+def test_the_webauthn_handle_key_is_compared_across_modules() -> None:
+    caught = _refused(
+        _module("one", webauthn_handle_key=SHARED),
+        _module("two", refresh_token_pepper=SHARED),
+    )
+
+    assert "authn.webauthn.handle_key" in caught.summary
+    assert "authn.refresh_token" in caught.summary
+
+
+def test_the_webauthn_handle_key_shares_the_challenge_purpose_across_modules() -> None:
+    build_runtime(
+        (
+            _module("one", webauthn_handle_key=SHARED),
+            _module("two", challenge_token_pepper=SHARED),
+        )
+    )
+
+
+def test_revocation_state_mac_keys_are_compared_across_modules() -> None:
+    states = RevocationStates(
+        route="states",
+        ttl=timedelta(minutes=5),
+        key_mac=StateMacKeys(active=SHARED),
+    )
+    caught = _refused(
+        _module("one", revocation_states=states),
+        _module("two", refresh_token_pepper=SHARED),
+    )
+
+    assert "authn.revocation_states" in caught.summary
+    assert "authn.refresh_token" in caught.summary
+
+
+def test_previous_revocation_state_mac_keys_are_compared_across_modules() -> None:
+    states = RevocationStates(
+        route="states",
+        ttl=timedelta(minutes=5),
+        key_mac=StateMacKeys(active=OLD, previous=(SHARED,)),
+    )
+    caught = _refused(
+        _module("one", revocation_states=states),
+        _module("two", refresh_token_pepper=SHARED),
+    )
+
+    assert "authn.revocation_states" in caught.summary
+    assert "authn.refresh_token" in caught.summary
+
+
+def test_handle_key_and_revocation_state_mac_keys_are_compared_across_modules() -> None:
+    states = RevocationStates(
+        route="states",
+        ttl=timedelta(minutes=5),
+        key_mac=StateMacKeys(active=SHARED),
+    )
+    caught = _refused(
+        _module("one", webauthn_handle_key=SHARED),
+        _module("two", revocation_states=states),
+    )
+
+    assert "authn.webauthn.handle_key" in caught.summary
+    assert "authn.revocation_states" in caught.summary
+
+
+def test_handle_key_and_refresh_pepper_are_compared_within_a_module() -> None:
+    caught = _refused(_module("one", webauthn_handle_key=SHARED, refresh_token_pepper=SHARED))
+
+    assert "authn.webauthn.handle_key" in caught.summary
+    assert "authn.refresh_token" in caught.summary
+
+
+def test_the_webauthn_handle_key_shares_the_challenge_purpose_with_a_previous_pepper() -> None:
+    ring = PepperRing(active=Pepper(secret=CHALLENGE, id="new"), previous=(Pepper(secret=OLD),))
+    build_runtime(
+        (
+            _module("one", webauthn_handle_key=OLD),
+            _module("two", challenge_token_pepper=ring),
+        )
+    )

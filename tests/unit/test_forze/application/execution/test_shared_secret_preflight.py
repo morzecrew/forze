@@ -32,6 +32,7 @@ from forze.application.execution import (
     check_wiring,
 )
 from forze.application.execution.deps import FrozenDepsRegistry
+from forze.application.execution.deps.shared_secrets import with_cross_module_secret_sharing
 from forze.application.execution.operations.registry import OperationRegistry
 from forze.base.exceptions import CoreException
 
@@ -279,14 +280,18 @@ def _secret_frozen(*reporters: _SecretReporter) -> FrozenDepsRegistry:
 
 
 def _secret_reporter(component: str, purpose: str, secret: bytes) -> _SecretReporter:
+    record = CryptoEvidence(
+        component=component,
+        purpose=CryptoPurpose.MAC,
+        implementation="app",
+        parameters={"shared_with": "none"},
+    )
+
     return _SecretReporter(
-        CryptoEvidence(
-            component=component,
-            purpose=CryptoPurpose.MAC,
-            implementation="app",
-            parameters={"shared_with": "none"},
+        record,
+        uses=(
+            CryptoSecretUse(component=component, purpose=purpose, secret=secret, evidence=record),
         ),
-        uses=(CryptoSecretUse(component=component, purpose=purpose, secret=secret),),
     )
 
 
@@ -315,3 +320,111 @@ def test_one_secret_for_one_purpose_across_providers_is_allowed() -> None:
     ExecutionRuntime(deps=_secret_frozen(first, second))
 
     assert _shared_findings(_report(_secret_frozen(first, second), None)) == []
+
+
+def test_a_record_inherits_only_the_sharing_of_its_own_secret() -> None:
+    shared = CryptoEvidence(
+        component="verify",
+        purpose=CryptoPurpose.MAC,
+        implementation="app",
+        parameters={"shared_with": "none"},
+    )
+    isolated = CryptoEvidence(
+        component="verify",
+        purpose=CryptoPurpose.MAC,
+        implementation="app",
+        parameters={"shared_with": "none"},
+    )
+    other = CryptoEvidence(
+        component="other",
+        purpose=CryptoPurpose.MAC,
+        implementation="app",
+        parameters={"shared_with": "none"},
+    )
+    verify = _SecretReporter(
+        shared,
+        isolated,
+        uses=(
+            CryptoSecretUse(
+                component="verify",
+                purpose="purpose",
+                secret=b"shared",
+                evidence=shared,
+            ),
+            CryptoSecretUse(
+                component="verify",
+                purpose="purpose",
+                secret=b"isolated",
+                evidence=isolated,
+            ),
+        ),
+    )
+    other_reporter = _SecretReporter(
+        other,
+        uses=(
+            CryptoSecretUse(
+                component="other",
+                purpose="other-purpose",
+                secret=b"shared",
+                evidence=other,
+            ),
+        ),
+    )
+    frozen = _secret_frozen(verify, other_reporter)
+    assessment = frozen.resolve().crypto_assessment
+
+    assert assessment is not None
+    assert [
+        record.parameters["shared_with"]
+        for record in assessment.evidence
+        if record.component == "verify"
+    ] == ["other", "none"]
+
+    with pytest.raises(CoreException) as caught:
+        ExecutionRuntime(deps=frozen)
+
+    assert caught.value.code == CODE
+
+
+def test_unattached_secret_uses_pair_with_records_in_order() -> None:
+    def record(component: str) -> CryptoEvidence:
+        return CryptoEvidence(
+            component=component,
+            purpose=CryptoPurpose.MAC,
+            implementation="app",
+            parameters={"shared_with": "none"},
+        )
+
+    evidence = (
+        record("single"),
+        record("paired"),
+        record("paired"),
+        record("many"),
+        record("many"),
+        record("other-single"),
+        record("other-paired"),
+        record("other-many"),
+    )
+    uses = (
+        CryptoSecretUse(component="single", purpose="purpose", secret=b"s1"),
+        CryptoSecretUse(component="single", purpose="purpose", secret=b"s2"),
+        CryptoSecretUse(component="paired", purpose="purpose", secret=b"a"),
+        CryptoSecretUse(component="paired", purpose="purpose", secret=b"b"),
+        CryptoSecretUse(component="many", purpose="purpose", secret=b"m"),
+        CryptoSecretUse(component="other-single", purpose="other", secret=b"s1"),
+        CryptoSecretUse(component="other-paired", purpose="other", secret=b"a"),
+        CryptoSecretUse(component="other-many", purpose="other", secret=b"m"),
+    )
+    shared: dict[str, list[str]] = {}
+
+    for item in with_cross_module_secret_sharing(evidence, uses):
+        shared.setdefault(item.component, []).append(str(item.parameters["shared_with"]))
+
+    assert shared == {
+        "single": ["other-single"],
+        "paired": ["other-paired", "none"],
+        "many": ["none", "none"],
+        "other-single": ["single"],
+        "other-paired": ["paired"],
+        "other-many": ["many"],
+    }

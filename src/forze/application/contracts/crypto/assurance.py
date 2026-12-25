@@ -455,6 +455,11 @@ class CryptoSecretUse:
     secret: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(1))
     """The secret bytes, equal for two uses of the same secret."""
 
+    evidence: CryptoEvidence | None = attrs.field(default=None, repr=False)
+    """The exact evidence record this secret backs. Set it when a component reports several
+    records for one component; otherwise the freeze falls back to matching by
+    :attr:`component`."""
+
 
 # ....................... #
 
