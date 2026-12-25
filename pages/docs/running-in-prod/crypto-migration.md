@@ -220,12 +220,12 @@ runtime compatibility shim, migration tooling or new client method reads them.
 Downgrading to a build that reads name-only rows is a supported manual procedure:
 
 1. Stop every writer.
-2. Reconcile the record table to at most one row per `(kind, key_id)` by consuming or
-   deleting duplicate instance rows for terminal instances.
-3. Fail closed — refuse the downgrade — if any `(kind, key_id)` still has more than one
-   non-terminal row or any started claim remains. Resolve those rows through the recovery
-   procedure first.
-4. Drop the new unique index on `(kind, key_id, key_instance)` and recreate the old unique
+2. Reconcile the record table to at most one row per `(kind, key_id)`: terminal duplicate
+   instance rows must be physically deleted (consuming them only sets `consumed=True` and
+   leaves the rows in place to block the old unique index). Fail closed — refuse the
+   downgrade — if any `(kind, key_id)` still has more than one non-terminal row or any
+   started claim remains. Resolve those rows through the recovery procedure first.
+3. Drop the new unique index on `(kind, key_id, key_instance)` and recreate the old unique
    index on `(kind, key_id)`.
 
 The downgrade is not supported while duplicate non-terminal rows or a started claim remain:
