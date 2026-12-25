@@ -438,6 +438,54 @@ class CryptoSuiteUser(Protocol):
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class CryptoSecretUse:
+    """One use of one secret by one component, for comparison across modules at the freeze.
+
+    The secret stays in memory, compared only for equality: it is never serialized, logged
+    or copied into evidence.
+    """
+
+    component: str
+    """The component, named as its evidence names it."""
+
+    purpose: str
+    """The logical purpose of the secret. Uses with the same purpose may share a secret
+    across modules; uses with different purposes may not."""
+
+    secret: bytes = attrs.field(repr=False, validator=attrs.validators.min_len(1))
+    """The secret bytes, equal for two uses of the same secret."""
+
+    evidence: CryptoEvidence | None = attrs.field(default=None, repr=False)
+    """The exact evidence record this secret backs. Set it when a component reports several
+    records for one component; otherwise the freeze falls back to matching by
+    :attr:`component`."""
+
+
+# ....................... #
+
+
+@runtime_checkable
+class CryptoSecretUser(Protocol):
+    """A module or provider whose crypto secrets the deps registry compares with those of
+    every other module and provider at the freeze, so a secret shared across purposes is
+    refused however the components are split across modules.
+
+    The freeze expands the ``shared_with`` parameter of evidence records that already carry
+    one; records without it report no observable sharing."""
+
+    def crypto_secret_uses(self) -> Iterable[CryptoSecretUse]:
+        """Return each secret this component uses, and for what.
+
+        Synchronous and free of I/O: read from configuration, as evidence is.
+        """
+        ...  # pragma: no cover
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class CryptoFinding:
     """The outcome of judging one record, or the absence of any, against one requirement."""
 

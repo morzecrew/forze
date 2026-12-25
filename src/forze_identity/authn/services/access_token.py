@@ -51,6 +51,9 @@ algorithm takes a DSA key, so none is listed."""
 _REQUIRED_CLAIMS: Final = ("exp", "iat", "sub", "iss", "aud")
 """The claims every access token carries, as ``jwt.decode`` is told to require them."""
 
+_BELOW_FLOOR_CODE: Final = "core.crypto.policy_below_floor"
+"""The deployment error a floor above the running policy raises, never a token verdict."""
+
 _FLAT_CLAIM: Final = (str, int, float, type(None))
 """Claim value types a cached verification may hold; a tuple, as a union costs more per check."""
 
@@ -488,6 +491,8 @@ class AccessTokenService:
         :raises jwt.InvalidAlgorithmError: the signing suite is not admitted for ``verify`` under
             the effective policy or floor, as the wired verifier would refuse every token it
             signed.
+        :raises CoreException: ``configuration`` (``core.crypto.policy_below_floor``) when the
+            floor stands above the running policy epoch.
         """
 
         effective_policy = self.policy if policy is None else policy
@@ -780,7 +785,11 @@ def _verify_allowed(
     policy: CryptoPolicy | None,
     floor: SecurityFloorState | None,
 ) -> bool:
-    """Whether the verifier's suite may be used for ``verify`` under *policy* and *floor*."""
+    """Whether the verifier's suite may be used for ``verify`` under *policy* and *floor*.
+
+    :raises CoreException: ``configuration`` (``core.crypto.policy_below_floor``) when the
+        floor stands above the running policy epoch: a deployment error, not a token verdict.
+    """
 
     suite = f"jws/{algorithm.lower()}"
 
@@ -791,7 +800,10 @@ def _verify_allowed(
         try:
             floor.admit("verify", suite)
 
-        except CoreException:
+        except CoreException as error:
+            if error.code == _BELOW_FLOOR_CODE:
+                raise
+
             return False
 
     return True

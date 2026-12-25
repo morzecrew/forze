@@ -11,6 +11,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidence,
     CryptoProperty,
     CryptoPurpose,
+    CryptoSecretUse,
     CryptoSuiteUse,
     KeyCustody,
     SuiteId,
@@ -52,8 +53,22 @@ _KEY_256_BYTES: Final = 32
 
 _KEY_256: Final = frozenset({CryptoProperty.KEY_256})
 
-_ACCESS_TOKEN: Final = frozenset({"authn.access_token.issue", "authn.access_token.verify"})
-"""The access token's HS256 keys: one purpose, so sharing a secret among them is not reuse."""
+_ACCESS_TOKEN_PURPOSE: Final = "authn.access_token"
+"""The one logical purpose of the access token's HS256 keys: sharing among them is not reuse."""
+
+_ACCESS_TOKEN: Final = frozenset(
+    {f"{_ACCESS_TOKEN_PURPOSE}.issue", f"{_ACCESS_TOKEN_PURPOSE}.verify"}
+)
+"""The access token's HS256 key components, all in one purpose."""
+
+_CHALLENGE_PURPOSE: Final = "authn.challenge_token"
+"""The challenge-token purpose; the passkey handle key shares it when explicitly set."""
+
+_WEBAUTHN_HANDLE_KEY: Final = "authn.webauthn.handle_key"
+"""The component named for an explicit passkey handle key."""
+
+_REVOCATION_STATES: Final = "authn.revocation_states"
+"""The MAC key of cached revocation states: one purpose of its own."""
 
 _IN_PROCESS: Final = (LocalAsymmetricSigner, MlDsaSigner)
 """The asymmetric signers whose private key this process holds."""
@@ -336,6 +351,55 @@ def build_authn_shared_services(kernel: AuthnKernelConfig) -> AuthnSharedService
 # ....................... #
 
 
+def _bearer_services(
+    shared: AuthnSharedServices,
+) -> tuple[tuple[str, HmacTokenService | ApiKeyService | None], ...]:
+    return (
+        ("authn.refresh_token", shared.refresh_svc),
+        ("authn.invite_token", shared.invite_svc),
+        ("authn.reset_token", shared.reset_svc),
+        (_CHALLENGE_PURPOSE, shared.challenge_svc),
+        ("authn.api_key", shared.api_key_svc),
+    )
+
+
+# ....................... #
+
+
+def _peppered_services(
+    shared: AuthnSharedServices,
+) -> list[tuple[str, HmacTokenService | ApiKeyService | RecoveryCodeService]]:
+    peppered: list[tuple[str, HmacTokenService | ApiKeyService | RecoveryCodeService]] = [
+        (name, svc) for name, svc in _bearer_services(shared) if svc is not None
+    ]
+
+    if shared.recovery_code_svc is not None:
+        peppered.append(("authn.recovery_codes", shared.recovery_code_svc))
+
+    return peppered
+
+
+# ....................... #
+
+
+def _access_token_signers(
+    shared: AuthnSharedServices,
+) -> tuple[tuple[str, tuple[SignerPort, ...]], ...]:
+    access = shared.access_svc
+
+    return (
+        (
+            ("authn.access_token.issue", (access.signer,)),
+            ("authn.access_token.verify", access.additional_verifiers),
+        )
+        if access is not None
+        else ()
+    )
+
+
+# ....................... #
+
+
 def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, ...]:
     """Crypto evidence for the secrets *shared* holds, read from configuration alone.
 
@@ -355,35 +419,17 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
     - ``signature`` for an asymmetric issuer or verifier, under the same names: its ``jws/``
       suite when catalogued, whether it has a ``kid``, and ``software`` custody for a
       :class:`LocalAsymmetricSigner` or :class:`MlDsaSigner`, whose key this process holds;
-    - ``password_hash`` (``authn.password``): ``argon2id`` and its three costs.
+    - ``password_hash`` (``authn.password``): ``argon2id`` and its three costs;
+    - ``mac`` for an explicit passkey handle key (``authn.webauthn.handle_key``) and for the
+      revocation-state MAC keys (``authn.revocation_states``, with its previous-key count).
 
     :param shared: The services built from the kernel.
     :returns: The records, in the order above.
     """
 
-    bearers: tuple[tuple[str, HmacTokenService | ApiKeyService | None], ...] = (
-        ("authn.refresh_token", shared.refresh_svc),
-        ("authn.invite_token", shared.invite_svc),
-        ("authn.reset_token", shared.reset_svc),
-        ("authn.challenge_token", shared.challenge_svc),
-        ("authn.api_key", shared.api_key_svc),
-    )
-    peppered: list[tuple[str, HmacTokenService | ApiKeyService | RecoveryCodeService]] = [
-        (name, svc) for name, svc in bearers if svc is not None
-    ]
-
-    if shared.recovery_code_svc is not None:
-        peppered.append(("authn.recovery_codes", shared.recovery_code_svc))
-
-    access = shared.access_svc
-    access_signers: tuple[tuple[str, tuple[SignerPort, ...]], ...] = (
-        (
-            ("authn.access_token.issue", (access.signer,)),
-            ("authn.access_token.verify", access.additional_verifiers),
-        )
-        if access is not None
-        else ()
-    )
+    bearers = _bearer_services(shared)
+    peppered = _peppered_services(shared)
+    access_signers = _access_token_signers(shared)
     holders: defaultdict[bytes, set[str]] = defaultdict(set)
 
     for name, svc in peppered:
@@ -428,7 +474,7 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
         for name, svc in peppered
     )
 
-    def signer_record(component: str, signer: SignerPort) -> CryptoEvidence | None:
+    def signer_record(component: str, signer: SignerPort) -> CryptoEvidence:
         suite = _suite_for_alg(signer.algorithm)
         parameters: dict[str, str] = {
             "algorithm": suite,
@@ -466,10 +512,7 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
         )
 
     records.extend(
-        record
-        for name, signers in access_signers
-        for signer in signers
-        if (record := signer_record(name, signer)) is not None
+        signer_record(name, signer) for name, signers in access_signers for signer in signers
     )
 
     if shared.password_svc is not None:
@@ -489,7 +532,129 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
             )
         )
 
+    if shared.webauthn_handle_key is not None:
+        records.append(
+            CryptoEvidence(
+                component=_WEBAUTHN_HANDLE_KEY,
+                purpose=CryptoPurpose.MAC,
+                implementation="WebAuthnAdapter",
+                parameters={
+                    "algorithm": "hmac-sha256",
+                    "shared_with": shared_with(
+                        {_WEBAUTHN_HANDLE_KEY, _CHALLENGE_PURPOSE},
+                        (shared.webauthn_handle_key,),
+                    ),
+                },
+                observed_properties=_KEY_256,
+            )
+        )
+
+    states = shared.revocation_states
+
+    if states is not None and states.key_mac is not None:
+        records.append(
+            CryptoEvidence(
+                component=_REVOCATION_STATES,
+                purpose=CryptoPurpose.MAC,
+                implementation="RevocationStates",
+                parameters={
+                    "algorithm": "hmac-sha256",
+                    "previous_keys": len(states.key_mac.previous),
+                    "shared_with": shared_with(
+                        {_REVOCATION_STATES},
+                        (states.key_mac.active, *states.key_mac.previous),
+                    ),
+                },
+                observed_properties=_KEY_256,
+            )
+        )
+
     return tuple(records)
+
+
+# ....................... #
+
+
+def authn_secret_uses(
+    shared: AuthnSharedServices,
+    records: Collection[CryptoEvidence] | None = None,
+) -> tuple[CryptoSecretUse, ...]:
+    """The secrets behind :func:`authn_crypto_evidence`, so the deps registry compares them
+    across every authn module of the runtime.
+
+    Peppers and HMAC access-token keys name their component and logical purpose: every
+    ``authn.access_token.issue`` and ``authn.access_token.verify`` shares one purpose, while
+    each token kind is a purpose of its own. An explicit passkey handle key shares the
+    challenge purpose, and revocation-state MAC keys share none.
+
+    :param shared: The services built from the kernel.
+    :param records: The records from :func:`authn_crypto_evidence`, when already built; each
+        use names the record it backs.
+    :returns: One use per secret, never logged or copied into evidence.
+    """
+
+    all_records = authn_crypto_evidence(shared) if records is None else tuple(records)
+    index = sum(1 for _, svc in _bearer_services(shared) if svc is not None)
+    uses: list[CryptoSecretUse] = []
+
+    for name, svc in _peppered_services(shared):
+        record = all_records[index]
+        index += 1
+        uses.extend(
+            CryptoSecretUse(
+                component=name,
+                purpose=name,
+                secret=pepper.secret,
+                evidence=record,
+            )
+            for pepper in svc.pepper.peppers
+        )
+
+    for name, signers in _access_token_signers(shared):
+        for signer in signers:
+            record = all_records[index]
+            index += 1
+
+            if isinstance(signer, Hs256Signer):
+                uses.append(
+                    CryptoSecretUse(
+                        component=name,
+                        purpose=_ACCESS_TOKEN_PURPOSE,
+                        secret=signer.secret,
+                        evidence=record,
+                    )
+                )
+
+    if shared.password_svc is not None:
+        index += 1
+
+    if shared.webauthn_handle_key is not None:
+        record = all_records[index]
+        index += 1
+        uses.append(
+            CryptoSecretUse(
+                component=_WEBAUTHN_HANDLE_KEY,
+                purpose=_CHALLENGE_PURPOSE,
+                secret=shared.webauthn_handle_key,
+                evidence=record,
+            )
+        )
+
+    states = shared.revocation_states
+
+    if states is not None and states.key_mac is not None:
+        record = all_records[index]
+        uses.extend(
+            CryptoSecretUse(
+                component=_REVOCATION_STATES,
+                purpose=_REVOCATION_STATES,
+                secret=key,
+                evidence=record,
+            )
+            for key in (states.key_mac.active, *states.key_mac.previous)
+        )
+
+    return tuple(uses)
 
 
 # ....................... #

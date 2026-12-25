@@ -21,6 +21,8 @@ from forze.application.contracts.crypto import (
     CryptoPolicy,
     CryptoPolicyDepKey,
     CryptoPurpose,
+    CryptoSecretUse,
+    CryptoSecretUser,
     CryptoSuiteUser,
     assess,
 )
@@ -55,6 +57,7 @@ from .resolution import (
     ResolutionTracer,
     resolution_tracer_from_flag,
 )
+from .shared_secrets import with_cross_module_secret_sharing
 
 # ----------------------- #
 
@@ -245,11 +248,22 @@ def _crypto_evidence(
     modules: Iterable[DepsModule], store: ProviderStore
 ) -> Iterator[CryptoEvidence]:
     """The crypto evidence every module and registered provider reports, the posture
-    collection's shape: a provider displaced by another registration reports nothing."""
+    collection's shape: a provider displaced by another registration reports nothing.
+
+    Secret uses are compared across every module and provider, so a secret shared across
+    purposes is visible even when the components sit in different modules."""
+
+    evidence: list[CryptoEvidence] = []
+    secret_uses: list[CryptoSecretUse] = []
 
     for source in (*modules, *(provider for _, _, provider in store.providers())):
         if _declares(source, CryptoEvidenceSource, "crypto_evidence"):
-            yield from cast(CryptoEvidenceSource, source).crypto_evidence()
+            evidence.extend(cast(CryptoEvidenceSource, source).crypto_evidence())
+
+        if _declares(source, CryptoSecretUser, "crypto_secret_uses"):
+            secret_uses.extend(cast(CryptoSecretUser, source).crypto_secret_uses())
+
+    yield from with_cross_module_secret_sharing(evidence, secret_uses)
 
 
 # ....................... #

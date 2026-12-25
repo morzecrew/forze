@@ -103,10 +103,15 @@ class _SessionStore:
         port = MagicMock()
         port.spec = DocumentSpec(name="sess", read=ReadSession)
 
-        async def create(cmd: Any, return_new: bool = True) -> ReadSession:
+        async def create(
+            cmd: Any,
+            *,
+            id: UUID | None = None,
+            return_new: bool = True,
+        ) -> ReadSession:
             now = utcnow()
             session = ReadSession(
-                id=uuid4(),
+                id=id if id is not None else uuid4(),
                 rev=1,
                 created_at=now,
                 last_update_at=now,
