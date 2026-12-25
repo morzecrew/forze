@@ -147,3 +147,30 @@ async def test_cancelled_connection_close_keeps_connection_for_second_close() ->
     assert connection.calls == 2
     assert connection.is_closed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_connection_close_keeps_delivery_registered_during_await() -> None:
+    import asyncio
+
+    client = RabbitMQClient()
+    connection = _Connection(hang_first=True)
+    connection.started = asyncio.Event()
+    client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
+
+    task = asyncio.create_task(client.close())
+    await connection.started.wait()
+
+    # A concurrent receive registers a delivery while the close awaits the connection.
+    late = _PendingMessage("late")
+    client._RabbitMQClient__pending["late"] = ("q", late)  # type: ignore[attr-defined]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert set(client._RabbitMQClient__pending) == {"late"}  # type: ignore[attr-defined]
+
+    await client.close()
+
+    assert late.nack_calls == [True]
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]

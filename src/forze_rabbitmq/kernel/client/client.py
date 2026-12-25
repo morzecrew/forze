@@ -294,9 +294,6 @@ class RabbitMQClient(RabbitMQClientPort):
                 self.__poison_drop_warned_queues.clear()
                 self.__pending_watermark_warned = False
 
-                async with self.__pending_lock:
-                    self.__pending.clear()
-
         finally:
             if forget:
                 self.__guard.forget(id(self))
