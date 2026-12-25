@@ -68,6 +68,8 @@ class GcpKmsClientPort(Protocol):
         strongest teardown available, and the (empty) key resource remains.
         The client never re-lists versions at execution, so a version added after
         approval is not destroyed.
+        Every name must be ``{key_name}/cryptoKeyVersions/<id>``; foreign or malformed
+        names are rejected before any RPC.
         """
 
         ...  # pragma: no cover
