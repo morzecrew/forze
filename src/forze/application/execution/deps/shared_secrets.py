@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterable
+
+import attrs
+
 from forze.application.contracts.crypto import (
     CryptoAssessment,
     CryptoEvidence,
     CryptoPolicy,
     CryptoScope,
+    CryptoSecretUse,
 )
 
 from ..posture import ProductionPosture
@@ -15,6 +21,61 @@ from ..posture import ProductionPosture
 
 SHARED_REUSE_CODE = "core.crypto.shared_secret_reused"
 """Code on the refusal for a secret shared across purposes."""
+
+
+def with_cross_module_secret_sharing(
+    evidence: Iterable[CryptoEvidence],
+    secret_uses: Iterable[CryptoSecretUse],
+) -> tuple[CryptoEvidence, ...]:
+    """Expand each record's ``shared_with`` with the components of other modules that use
+    one of its secrets for a different purpose.
+
+    Secrets are compared by :attr:`CryptoSecretUse.secret` across every module and
+    provider of the registry. Two uses of one secret with the same ``purpose`` may share it
+    across modules; different purposes may not. Only records that already carry a
+    ``shared_with`` parameter take part; a record with none reports no observable sharing.
+    """
+
+    holders: defaultdict[bytes, set[tuple[str, str]]] = defaultdict(set)
+
+    for use in secret_uses:
+        holders[use.secret].add((use.component, use.purpose))
+
+    others: defaultdict[str, set[str]] = defaultdict(set)
+
+    for group in holders.values():
+        for component, purpose in group:
+            others[component].update(
+                other
+                for other, other_purpose in group
+                if other != component and other_purpose != purpose
+            )
+
+    expanded: list[CryptoEvidence] = []
+
+    for record in evidence:
+        extra = others.get(record.component)
+
+        if not extra or "shared_with" not in record.parameters:
+            expanded.append(record)
+            continue
+
+        current = str(record.parameters.get("shared_with", "none"))
+        names = set() if current == "none" else set(current.split(","))
+        merged = names | extra
+
+        if merged == names:
+            expanded.append(record)
+            continue
+
+        expanded.append(
+            attrs.evolve(
+                record,
+                parameters={**record.parameters, "shared_with": ",".join(sorted(merged))},
+            )
+        )
+
+    return tuple(expanded)
 
 
 def _shared_record_judged(

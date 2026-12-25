@@ -20,6 +20,7 @@ from forze.application.contracts.crypto import (
     CryptoPurpose,
     CryptoRequirement,
     CryptoScope,
+    CryptoSecretUse,
 )
 from forze.application.contracts.deps import DepKey, Deps
 from forze.application.execution import (
@@ -256,3 +257,61 @@ def test_resolved_deps_carry_the_crypto_assessment() -> None:
     frozen = _frozen(_SHARED)
 
     assert frozen.resolve().crypto_assessment is not None
+
+
+class _SecretReporter(_Reporter):
+    """A provider that reports evidence and the secrets behind it."""
+
+    def __init__(self, *records: CryptoEvidence, uses: tuple[CryptoSecretUse, ...] = ()) -> None:
+        super().__init__(*records)
+        self.uses = uses
+
+    def crypto_secret_uses(self) -> tuple[CryptoSecretUse, ...]:
+        return self.uses
+
+
+def _secret_frozen(*reporters: _SecretReporter) -> FrozenDepsRegistry:
+    plain: dict[Any, Any] = {
+        DepKey[object](f"app.secret{index}"): reporter for index, reporter in enumerate(reporters)
+    }
+
+    return DepsRegistry.from_deps(Deps.plain(plain)).freeze()
+
+
+def _secret_reporter(component: str, purpose: str, secret: bytes) -> _SecretReporter:
+    return _SecretReporter(
+        CryptoEvidence(
+            component=component,
+            purpose=CryptoPurpose.MAC,
+            implementation="app",
+            parameters={"shared_with": "none"},
+        ),
+        uses=(CryptoSecretUse(component=component, purpose=purpose, secret=secret),),
+    )
+
+
+def test_secrets_are_compared_across_providers() -> None:
+    first = _secret_reporter("first", "purpose-a", b"s")
+    second = _secret_reporter("second", "purpose-b", b"s")
+
+    with pytest.raises(CoreException) as caught:
+        ExecutionRuntime(deps=_secret_frozen(first, second))
+
+    assert caught.value.code == CODE
+    assert "first shares its secret with second" in caught.value.summary
+
+    report = _report(_secret_frozen(first, second), None)
+
+    assert [finding.target for finding in _shared_findings(report)] == [
+        "crypto:shared_secret:first",
+        "crypto:shared_secret:second",
+    ]
+
+
+def test_one_secret_for_one_purpose_across_providers_is_allowed() -> None:
+    first = _secret_reporter("first", "purpose", b"s")
+    second = _secret_reporter("second", "purpose", b"s")
+
+    ExecutionRuntime(deps=_secret_frozen(first, second))
+
+    assert _shared_findings(_report(_secret_frozen(first, second), None)) == []

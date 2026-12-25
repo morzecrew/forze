@@ -40,6 +40,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidence,
     CryptoEvidenceSource,
     CryptoPurpose,
+    CryptoSecretUse,
     CryptoSuiteUse,
 )
 from forze.application.contracts.deps import DepKey, Deps, DepsModule
@@ -68,6 +69,7 @@ from .configs import (
     AuthnKernelConfig,
     AuthnSharedServices,
     authn_crypto_evidence,
+    authn_secret_uses,
     authn_suite_uses,
     build_authn_shared_services,
     validate_shared_matches_route_sets,
@@ -120,6 +122,7 @@ class _CryptoEvidence:
 
     records: tuple[CryptoEvidence, ...]
     uses: tuple[CryptoSuiteUse, ...] = ()
+    secrets: tuple[CryptoSecretUse, ...] = ()
 
     # ....................... #
 
@@ -134,6 +137,13 @@ class _CryptoEvidence:
         """The access token's suites, read from configuration when the module was built."""
 
         return self.uses
+
+    # ....................... #
+
+    def crypto_secret_uses(self) -> tuple[CryptoSecretUse, ...]:
+        """The secrets behind the evidence, for comparison across modules at the freeze."""
+
+        return self.secrets
 
 
 # ....................... #
@@ -687,7 +697,8 @@ class AuthnDepsModule(DepsModule):
         """Crypto evidence for the kernel's secrets and signers (:func:`authn_crypto_evidence`),
         the passkey algorithms when a route verifies passkeys (:func:`webauthn_crypto_evidence`),
         and each verifier override that reports none of its own, with the access token's suite
-        uses (:func:`authn_suite_uses`).
+        uses (:func:`authn_suite_uses`) and the secrets behind them
+        (:func:`authn_secret_uses`).
 
         Such an override verifies keys, passwords or tokens the module cannot see, so it gets a
         presence record, ``authn.api_key:<route>`` (``bearer_secret``),
@@ -725,7 +736,11 @@ class AuthnDepsModule(DepsModule):
                     )
                 )
 
-        return _CryptoEvidence(tuple(records), authn_suite_uses(shared))
+        return _CryptoEvidence(
+            records=tuple(records),
+            uses=authn_suite_uses(shared),
+            secrets=authn_secret_uses(shared),
+        )
 
     # ....................... #
 

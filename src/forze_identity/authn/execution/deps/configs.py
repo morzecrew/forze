@@ -11,6 +11,7 @@ from forze.application.contracts.crypto import (
     CryptoEvidence,
     CryptoProperty,
     CryptoPurpose,
+    CryptoSecretUse,
     CryptoSuiteUse,
     KeyCustody,
     SuiteId,
@@ -52,8 +53,13 @@ _KEY_256_BYTES: Final = 32
 
 _KEY_256: Final = frozenset({CryptoProperty.KEY_256})
 
-_ACCESS_TOKEN: Final = frozenset({"authn.access_token.issue", "authn.access_token.verify"})
-"""The access token's HS256 keys: one purpose, so sharing a secret among them is not reuse."""
+_ACCESS_TOKEN_PURPOSE: Final = "authn.access_token"
+"""The one logical purpose of the access token's HS256 keys: sharing among them is not reuse."""
+
+_ACCESS_TOKEN: Final = frozenset(
+    {f"{_ACCESS_TOKEN_PURPOSE}.issue", f"{_ACCESS_TOKEN_PURPOSE}.verify"}
+)
+"""The access token's HS256 key components, all in one purpose."""
 
 _IN_PROCESS: Final = (LocalAsymmetricSigner, MlDsaSigner)
 """The asymmetric signers whose private key this process holds."""
@@ -336,6 +342,55 @@ def build_authn_shared_services(kernel: AuthnKernelConfig) -> AuthnSharedService
 # ....................... #
 
 
+def _bearer_services(
+    shared: AuthnSharedServices,
+) -> tuple[tuple[str, HmacTokenService | ApiKeyService | None], ...]:
+    return (
+        ("authn.refresh_token", shared.refresh_svc),
+        ("authn.invite_token", shared.invite_svc),
+        ("authn.reset_token", shared.reset_svc),
+        ("authn.challenge_token", shared.challenge_svc),
+        ("authn.api_key", shared.api_key_svc),
+    )
+
+
+# ....................... #
+
+
+def _peppered_services(
+    shared: AuthnSharedServices,
+) -> list[tuple[str, HmacTokenService | ApiKeyService | RecoveryCodeService]]:
+    peppered: list[tuple[str, HmacTokenService | ApiKeyService | RecoveryCodeService]] = [
+        (name, svc) for name, svc in _bearer_services(shared) if svc is not None
+    ]
+
+    if shared.recovery_code_svc is not None:
+        peppered.append(("authn.recovery_codes", shared.recovery_code_svc))
+
+    return peppered
+
+
+# ....................... #
+
+
+def _access_token_signers(
+    shared: AuthnSharedServices,
+) -> tuple[tuple[str, tuple[SignerPort, ...]], ...]:
+    access = shared.access_svc
+
+    return (
+        (
+            ("authn.access_token.issue", (access.signer,)),
+            ("authn.access_token.verify", access.additional_verifiers),
+        )
+        if access is not None
+        else ()
+    )
+
+
+# ....................... #
+
+
 def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, ...]:
     """Crypto evidence for the secrets *shared* holds, read from configuration alone.
 
@@ -361,29 +416,9 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
     :returns: The records, in the order above.
     """
 
-    bearers: tuple[tuple[str, HmacTokenService | ApiKeyService | None], ...] = (
-        ("authn.refresh_token", shared.refresh_svc),
-        ("authn.invite_token", shared.invite_svc),
-        ("authn.reset_token", shared.reset_svc),
-        ("authn.challenge_token", shared.challenge_svc),
-        ("authn.api_key", shared.api_key_svc),
-    )
-    peppered: list[tuple[str, HmacTokenService | ApiKeyService | RecoveryCodeService]] = [
-        (name, svc) for name, svc in bearers if svc is not None
-    ]
-
-    if shared.recovery_code_svc is not None:
-        peppered.append(("authn.recovery_codes", shared.recovery_code_svc))
-
-    access = shared.access_svc
-    access_signers: tuple[tuple[str, tuple[SignerPort, ...]], ...] = (
-        (
-            ("authn.access_token.issue", (access.signer,)),
-            ("authn.access_token.verify", access.additional_verifiers),
-        )
-        if access is not None
-        else ()
-    )
+    bearers = _bearer_services(shared)
+    peppered = _peppered_services(shared)
+    access_signers = _access_token_signers(shared)
     holders: defaultdict[bytes, set[str]] = defaultdict(set)
 
     for name, svc in peppered:
@@ -490,6 +525,43 @@ def authn_crypto_evidence(shared: AuthnSharedServices) -> tuple[CryptoEvidence, 
         )
 
     return tuple(records)
+
+
+# ....................... #
+
+
+def authn_secret_uses(shared: AuthnSharedServices) -> tuple[CryptoSecretUse, ...]:
+    """The secrets behind :func:`authn_crypto_evidence`, so the deps registry compares them
+    across every authn module of the runtime.
+
+    Peppers and HMAC access-token keys name their component and logical purpose: every
+    ``authn.access_token.issue`` and ``authn.access_token.verify`` shares one purpose, while
+    each token kind is a purpose of its own.
+
+    :param shared: The services built from the kernel.
+    :returns: One use per secret, never logged or copied into evidence.
+    """
+
+    uses: list[CryptoSecretUse] = []
+
+    for name, svc in _peppered_services(shared):
+        uses.extend(
+            CryptoSecretUse(component=name, purpose=name, secret=pepper.secret)
+            for pepper in svc.pepper.peppers
+        )
+
+    for name, signers in _access_token_signers(shared):
+        uses.extend(
+            CryptoSecretUse(
+                component=name,
+                purpose=_ACCESS_TOKEN_PURPOSE,
+                secret=signer.secret,
+            )
+            for signer in signers
+            if isinstance(signer, Hs256Signer)
+        )
+
+    return tuple(uses)
 
 
 # ....................... #
