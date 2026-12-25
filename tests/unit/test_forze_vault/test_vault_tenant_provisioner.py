@@ -165,8 +165,7 @@ def _provisioner(client: object, **kw: object) -> VaultTransitTenantProvisioner:
 
 
 async def test_provision_creates_key_named_by_directory() -> None:
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_create_key = AsyncMock()
+    client = _client(transit_read_key_metadata=AsyncMock(return_value=None))
     tenant = _tenant()
 
     await _provisioner(client).provision(tenant)
@@ -177,13 +176,41 @@ async def test_provision_creates_key_named_by_directory() -> None:
 
 
 async def test_provision_honours_custom_key_type() -> None:
-    client = _client()
+    client = _client(transit_read_key_metadata=AsyncMock(return_value=None))
     tenant = _tenant()
 
     await _provisioner(client, key_type="ecdsa-p256").provision(tenant)
 
     client.transit_create_key.assert_awaited_once_with(
         f"tenant-{tenant.tenant_id}", key_type="ecdsa-p256"
+    )
+
+
+async def test_provision_existing_key_is_a_noop_before_the_fence() -> None:
+    proof = LifecycleProof()
+    client = _client(transit_read_key_metadata=AsyncMock(return_value=_metadata()))
+    tenant = _tenant()
+
+    await _provisioner(client, allow_deletion=True, retirement_proof=proof).provision(tenant)
+
+    client.transit_create_key.assert_not_awaited()
+    assert proof.provision_checks == []
+
+
+async def test_provision_absent_key_runs_fence_before_create() -> None:
+    client = _client(transit_read_key_metadata=AsyncMock(return_value=None))
+    tenant = _tenant()
+
+    async def fence(key_ref: KeyRef) -> None:
+        assert client.transit_create_key.await_count == 0
+
+    proof = LifecycleProof(before_provision=fence)
+
+    await _provisioner(client, allow_deletion=True, retirement_proof=proof).provision(tenant)
+
+    assert proof.provision_checks == [KeyRef(key_id=f"tenant-{tenant.tenant_id}")]
+    client.transit_create_key.assert_awaited_once_with(
+        f"tenant-{tenant.tenant_id}", key_type="aes256-gcm96"
     )
 
 
@@ -1080,7 +1107,7 @@ async def test_provision_accepts_a_plain_callable_when_deletion_is_off() -> None
     async def plain(key_ref: KeyRef) -> bool:
         return True
 
-    client = _client()
+    client = _client(transit_read_key_metadata=AsyncMock(return_value=None))
     tenant = _tenant()
 
     await _provisioner(
@@ -1101,7 +1128,7 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
         seen.append(key_ref.key_id)
 
     tenant = _tenant()
-    client = _client()
+    client = _client(transit_read_key_metadata=AsyncMock(return_value=None))
     provisioner = _provisioner(
         client,
         allow_deletion=True,
@@ -1114,7 +1141,7 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
     async def refuse(key_ref: KeyRef) -> None:
         raise _exc.precondition("fenced", code="crypto_migration.provision_fenced")
 
-    client2 = _client()
+    client2 = _client(transit_read_key_metadata=AsyncMock(return_value=None))
     provisioner2 = _provisioner(
         client2,
         allow_deletion=True,
