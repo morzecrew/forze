@@ -694,6 +694,98 @@ class TestExecute:
             await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="busy"))
         assert caught.value.code == "crypto_migration.already_running"
 
+    @pytest.mark.parametrize(
+        ("winner_status", "winner_reason", "winner_target", "expected_error"),
+        [
+            ("running", "rotation", "other", "crypto_migration.already_running"),
+            ("completed", "rotation", "other", None),
+            ("failed", "rotation", "other", "crypto_migration.resume_target_mismatch"),
+            ("failed", "retirement", "same", "crypto_migration.reason_mismatch"),
+        ],
+    )
+    async def test_competing_resume_revalidates_against_the_winner(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        winner_status: str,
+        winner_reason: str,
+        winner_target: str,
+        expected_error: str | None,
+    ) -> None:
+        state = MockState()
+        people = _old_store(state)
+        await _seed(people, 1)
+        new_people = _new_store(state)
+        durable_registry, _runner, durable_deps = _durable_stack()
+        driver = _driver([_doc_surface(new_people)], key=NEW)
+        driver.register(durable_registry)
+        ctx = _ctx(state, durable=durable_deps)
+        store = _store(ctx)
+        await store.create_migration(
+            CryptoMigrationRecordCreate(
+                kind="migration",
+                migration_id="race",
+                status="failed",
+                reason="rotation",
+                target_suite=WHOLE,
+                target_key_id=NEW.key_id,
+                target_fingerprint=driver._target_fingerprint(),
+                surfaces=[{"name": "people", "surface_class": "rewrite"}],
+                updated_at=datetime.now(UTC),
+            )
+        )
+        other_fp = _driver([_doc_surface(new_people)], key=OLD)._target_fingerprint()
+        winner_fp = other_fp if winner_target == "other" else driver._target_fingerprint()
+        real_command = ctx.document.command(RECORD_SPEC)
+        winner_update = CryptoMigrationRecordUpdate(
+            status=winner_status,
+            error=None,
+            reason=winner_reason,
+            target_fingerprint=winner_fp,
+            updated_at=datetime.now(UTC),
+        )
+
+        class _RacingCommand:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_command, name)
+
+            async def update(self, pk: UUID, rev: int, dto: Any, **kw: Any) -> Any:
+                self.calls += 1
+
+                if self.calls == 1:
+                    # The winner's resume lands first on the same revision.
+                    await real_command.update(pk, rev, winner_update, **kw)
+                    raise exc.concurrency("race", code="revision_mismatch")
+
+                return await real_command.update(pk, rev, dto, **kw)
+
+        racing = _RacingCommand()
+
+        def racing_store(self: CryptoMigrationDriver, ctx: Any, *, fence: Any = None) -> Any:
+            return MigrationRecordStore(
+                query=ctx.document.query(self.record_spec),
+                command=racing,
+                fence=fence,
+            )
+
+        monkeypatch.setattr(CryptoMigrationDriver, "_store", racing_store)
+
+        if expected_error is not None:
+            with pytest.raises(CoreException) as caught:
+                await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="race"))
+            assert caught.value.code == expected_error
+        else:
+            result = await driver.start(ctx, CryptoMigrationStartRequestDTO(migration_id="race"))
+            assert result.status == "completed"
+
+        row = await store.find_migration("race")
+        assert row is not None
+        assert row.status == winner_status
+        assert row.reason == winner_reason
+        assert row.target_fingerprint == winner_fp
+
     async def test_a_durable_run_reclaimed_by_recovery_continues_from_the_record(
         self,
     ) -> None:

@@ -290,10 +290,10 @@ async def test_legacy_unbound_row_older_than_successor_refuses_on_equal_or_newer
     )
 
 
-async def test_absent_provider_consumes_the_approved_row_and_records_no_pending() -> None:
+async def test_absent_provider_leaves_the_approved_row_fail_closed() -> None:
     store, _ = _store()
     proof = build_retirement_proof(store)
-    await _approved(store, "gone", "instance-1")
+    approved = await _approved(store, "gone", "instance-1")
 
     assert (
         await proof(
@@ -305,8 +305,30 @@ async def test_absent_provider_consumes_the_approved_row_and_records_no_pending(
         is False
     )
     row = await store.find_retirement("gone", "instance-1")
-    assert row is not None and row.consumed is True and row.pending_retirement is False
-    assert await store.find_retirement_rows("gone") == [row]
+    assert row is not None and row.id == approved.id
+    assert row.consumed is False and row.pending_retirement is False
+    assert [item.id for item in await store.find_retirement_rows("gone")] == [approved.id]
+
+
+async def test_absent_observation_does_not_consume_a_row_created_after_it() -> None:
+    """A retirement approval that lands after the absence read is not consumed by it."""
+
+    store, _ = _store()
+    proof = build_retirement_proof(store)
+    assert await store.find_retirement_rows("late-row") == []
+
+    await _approved(store, "late-row", "instance-1")
+
+    assert (
+        await proof(
+            KeyRef(key_id="late-row"),
+            key_instance="instance-1",
+            present=False,
+        )
+        is False
+    )
+    row = await store.find_retirement("late-row", "instance-1")
+    assert row is not None and row.consumed is False
 
 
 async def test_absent_provider_with_no_rows_records_nothing() -> None:
@@ -747,11 +769,11 @@ async def test_record_pending_retirement_creates_a_missing_instance_row() -> Non
     assert (await store.find_retirement_rows("fresh")) == [row]
 
 
-async def test_absent_provider_consumes_only_unconsumed_rows() -> None:
+async def test_absent_provider_leaves_unconsumed_rows_untouched() -> None:
     store, _ = _store()
     consumed_row = await _approved(store, "mixed", "old")
     await store.patch(consumed_row, {"consumed": True, "pending_retirement": False})
-    await _approved(store, "mixed", "new")
+    pending_row = await _approved(store, "mixed", "new")
 
     assert (
         await build_retirement_proof(store)(
@@ -760,16 +782,21 @@ async def test_absent_provider_consumes_only_unconsumed_rows() -> None:
         is False
     )
     rows = await store.find_retirement_rows("mixed")
-    assert all(row.consumed for row in rows)
-    assert all(not row.pending_retirement for row in rows)
+    by_instance = {row.key_instance: row for row in rows}
+    assert by_instance["old"].consumed is True
+    assert by_instance["new"].id == pending_row.id
+    assert by_instance["new"].consumed is False
+    assert by_instance["new"].pending_retirement is False
 
     # Consuming an already consumed row is a no-op.
-    await store._consume_row(rows[0])
+    await store._consume_row(by_instance["old"])
 
 
 @pytest.mark.parametrize("observed_instance", [None, "instance-1"])
-async def test_absent_provider_consumes_a_started_row(observed_instance: str | None) -> None:
-    """Any started row observed absent is terminal, including provisioner-style absent."""
+async def test_absent_provider_leaves_a_started_row_fail_closed(
+    observed_instance: str | None,
+) -> None:
+    """A started row observed absent keeps its claim, token and started marker."""
 
     store, _ = _store()
     started, token = await _started(store, "absent-started", "instance-1")
@@ -784,44 +811,31 @@ async def test_absent_provider_consumes_a_started_row(observed_instance: str | N
     )
     row = await store.find_retirement("absent-started", "instance-1")
     assert row is not None and row.id == started.id
-    assert row.consumed is True
-    assert row.claimed is False
-    assert row.claim_token != token and row.claim_token is None
-    assert row.operation_started is False
+    assert row.consumed is False
+    assert row.claimed is True
+    assert row.claim_token == token
+    assert row.operation_started is True
     assert row.pending_retirement is False
 
 
-async def test_absent_provider_consumes_a_row_started_by_a_racing_begin() -> None:
-    """A begin committed before a conflicting absent consume is still consumed."""
+async def test_absent_provider_issues_no_consume_write_during_a_racing_begin() -> None:
+    """Absence reconciliation writes nothing, so a racing begin keeps its started claim."""
 
     store, _ = _store()
     await _approved(store, "absent-race", "instance-1")
     real = store.command
-    conflicts = 0
+    writes = 0
 
-    class _BeginBeforeAbsentConsume:
+    class _ForbidAbsentWrite:
         def __getattr__(self, name: str) -> Any:
             return getattr(real, name)
 
         async def update(self, row_id: str, rev: Any, update: Any, merge: bool = False) -> Any:
-            nonlocal conflicts
-            if getattr(update, "consumed", None) is True and conflicts == 0:
-                conflicts += 1
-                await real.update(
-                    row_id,
-                    rev,
-                    CryptoMigrationRecordUpdate(
-                        claimed=True,
-                        claim_token="racing-token",
-                        operation_started=True,
-                        updated_at=datetime.now(UTC),
-                    ),
-                    merge=False,
-                )
-                raise exc.concurrency("race", code="revision_mismatch")
-            return await real.update(row_id, rev, update, merge=merge)
+            nonlocal writes
+            writes += 1
+            raise AssertionError("absence must not consume or mutate a retirement row")
 
-    raced = MigrationRecordStore(query=store.query, command=_BeginBeforeAbsentConsume())
+    raced = MigrationRecordStore(query=store.query, command=_ForbidAbsentWrite())
     assert (
         await build_retirement_proof(raced)(
             KeyRef(key_id="absent-race"),
@@ -830,14 +844,11 @@ async def test_absent_provider_consumes_a_row_started_by_a_racing_begin() -> Non
         )
         is False
     )
-    assert conflicts == 1
+    assert writes == 0
     row = await store.find_retirement("absent-race", "instance-1")
     assert row is not None
-    assert row.consumed is True
-    assert row.claimed is False
-    assert row.claim_token is None
+    assert row.consumed is False
     assert row.operation_started is False
-    assert row.pending_retirement is False
 
 
 async def test_legacy_promotion_retries_a_cas_conflict() -> None:
