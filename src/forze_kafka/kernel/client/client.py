@@ -275,6 +275,18 @@ class KafkaClient(KafkaClientPort):
 
     # ....................... #
 
+    async def __drain_shutdowns(self) -> None:
+        """Wait for retained shutdowns whose owning-map entry is already gone."""
+
+        while self.__shutdowns:
+            pending = list(self.__shutdowns.items())
+
+            for key, task in pending:
+                await asyncio.shield(task)
+                self.__shutdowns.pop(key, None)
+
+    # ....................... #
+
     async def __teardown(self) -> None:
         cancelled: asyncio.CancelledError | None = None
         forget = True
@@ -331,6 +343,12 @@ class KafkaClient(KafkaClientPort):
                     cancelled = cancelled or error
                 else:
                     self.__admin = None
+
+            if cancelled is None:
+                try:
+                    await self.__drain_shutdowns()
+                except asyncio.CancelledError as error:
+                    cancelled = error
 
         finally:
             if forget and cancelled is None:

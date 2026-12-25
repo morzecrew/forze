@@ -221,6 +221,15 @@ class _LateConnection:
             self._closing = False
 
 
+class _ClosedEarlyConnection(_LateConnection):
+    """Mimic a driver that marks the connection closed before release concludes."""
+
+    async def close(self) -> None:
+        if self.calls == 0:
+            self.is_closed = True
+        await super().close()
+
+
 @pytest.mark.asyncio
 async def test_retried_close_waits_for_interrupted_connection_release() -> None:
     client = RabbitMQClient()
@@ -246,6 +255,37 @@ async def test_retried_close_waits_for_interrupted_connection_release() -> None:
 
     connection.release.set()
     await retry
+
+    assert connection.completed is True
+    assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
+    assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_retry_keeps_guard_while_closed_early_connection_releases() -> None:
+    client = RabbitMQClient()
+    guard = _Guard()
+    client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
+    connection = _ClosedEarlyConnection()
+    connection.started = asyncio.Event()
+    connection.release = asyncio.Event()
+    client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
+
+    await _cancel_close(client, connection.started)
+    assert connection.is_closed is True
+    assert guard.forgotten == []
+
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    retry.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await retry
+
+    assert guard.forgotten == []
+    assert client._RabbitMQClient__connection is connection  # type: ignore[attr-defined]
+
+    connection.release.set()
+    await client.close()
 
     assert connection.completed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]

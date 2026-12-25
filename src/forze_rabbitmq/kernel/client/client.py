@@ -253,7 +253,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
     async def __teardown(self) -> None:
         cancelled: asyncio.CancelledError | None = None
-        forget = self.__connection is None or self.__connection.is_closed
+        forget = False
         try:
             # Return unacked deliveries to the broker *before* tearing the
             # channel down: nack(requeue=True) makes them redeliverable

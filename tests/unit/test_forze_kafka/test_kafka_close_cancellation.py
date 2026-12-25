@@ -367,3 +367,61 @@ async def test_cancelled_discard_never_leaves_stopped_consumer_pooled() -> None:
 
     assert consumer.completed is True
     assert client._KafkaClient__consumers == {}  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_close_waits_for_cancelled_discard_release_before_forgetting_guard() -> None:
+    consumer = _ClosedBeforeCleanup()
+    key = ("g", "a", ("t",))
+    client, guard = _client(consumers={key: consumer})
+
+    discard = asyncio.create_task(client.discard_consumer(consumer))  # type: ignore[arg-type]
+    await consumer.started.wait()
+    discard.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await discard
+
+    assert key not in client._KafkaClient__consumers  # type: ignore[attr-defined]
+
+    closing = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not closing.done()
+    assert guard.forgotten == []
+
+    consumer.release.set()
+    await closing
+
+    assert consumer.completed is True
+    assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_close_cancelled_while_awaiting_evicted_consumer_keeps_guard_for_retry() -> None:
+    consumer = _ClosedBeforeCleanup()
+    key = ("g", "a", ("t",))
+    client, guard = _client(consumers={key: consumer})
+
+    discard = asyncio.create_task(client.discard_consumer(consumer))  # type: ignore[arg-type]
+    await consumer.started.wait()
+    discard.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await discard
+
+    closing = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+
+    assert guard.forgotten == []
+
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not retry.done()
+
+    consumer.release.set()
+    await retry
+
+    assert consumer.calls == 1
+    assert consumer.completed is True
+    assert guard.forgotten == [id(client)]
