@@ -156,20 +156,22 @@ class TokenLifecycleAdapter(TokenLifecyclePort):
         refresh_token = self.refresh_svc.generate_token(identity.context)
         refresh_digest = self._bound_digest(refresh_token)
 
+        family_id = uuid4()
+        session_id = uuid4()
         session_cmd = CreateSessionCmd(
             principal_id=identity.principal_id,
             tenant_id=tenant_id,
             refresh_digest=refresh_digest,
             expires_at=refresh_expires_at,
+            family_id=family_id,
         )
-        session_id = uuid4()
 
         # Issued before the row is stored: a refused suite leaves no session behind.
         access_token = await self.access_svc.issue_token(
             principal_id=identity.principal_id,
             tenant_id=tenant_id,
             session_id=session_id,
-            family_id=session_cmd.family_id if epoch is not None else None,
+            family_id=family_id if epoch is not None else None,
             epoch=epoch,
             context=identity.context,
             policy=self.policy,
