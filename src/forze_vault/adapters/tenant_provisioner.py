@@ -22,8 +22,8 @@ from forze.application.contracts.crypto import (
     KeyRef,
     RetirementProof,
     run_retirement_operation,
-    validate_retirement_proof,
 )
+from forze.application.contracts.crypto.retirement import validate_retirement_proof
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
@@ -112,10 +112,15 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
     async def provision(self, tenant: TenantIdentity) -> None:
         key_ref = await self.directory.resolve(tenant)
         proof = self.retirement_proof
-        hook = getattr(proof, "before_provision", None) if proof is not None else None
 
-        if callable(hook):
-            await hook(key_ref)
+        if proof is not None:
+            if not isinstance(proof, RetirementProof):
+                raise exc.configuration(
+                    "Vault tenant provision requires retirement_proof.before_provision",
+                    code="core.crypto.retirement_proof_invalid",
+                )
+
+            await proof.before_provision(key_ref)
 
         await self.client.transit_create_key(key_ref.key_id, key_type=self.key_type)
 

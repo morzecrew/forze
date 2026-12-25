@@ -24,8 +24,8 @@ from forze.application.contracts.crypto import (
     KeyRef,
     RetirementProof,
     run_retirement_operation,
-    validate_retirement_proof,
 )
+from forze.application.contracts.crypto.retirement import validate_retirement_proof
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
@@ -124,15 +124,19 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
 
     async def provision(self, tenant: TenantIdentity) -> None:
         alias = await self._alias_for(tenant)
+        proof = self.retirement_proof
+
+        if proof is not None and not isinstance(proof, RetirementProof):
+            raise exc.configuration(
+                "AWS KMS tenant provision requires retirement_proof.before_provision",
+                code="core.crypto.retirement_proof_invalid",
+            )
 
         if await self.client.find_key_id_by_alias(alias) is not None:
             return None  # already provisioned
 
-        proof = self.retirement_proof
-        hook = getattr(proof, "before_provision", None) if proof is not None else None
-
-        if callable(hook):
-            await hook(KeyRef(key_id=alias))
+        if proof is not None:
+            await proof.before_provision(KeyRef(key_id=alias))
 
         await self.client.create_key_with_alias(alias, description=self.description)
 

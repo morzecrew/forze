@@ -611,6 +611,10 @@ class MigrationRecordStore:
                     await self.create_retirement(key_id, pending=True, key_instance=key_instance)
                     return False, None
 
+            if key_instance is None and target is None:
+                await self.record_pending_retirement(key_id)
+                return False, None
+
             if target is None:
                 for row in rows:
                     if not row.consumed:
@@ -618,12 +622,12 @@ class MigrationRecordStore:
                 await self.create_retirement(key_id, pending=True, key_instance=key_instance)
                 return False, None
 
+            if target.consumed:
+                return False, None
+
             for row in rows:
                 if row.id != target.id and not row.consumed:
                     await self._consume_row(row)
-
-            if target.consumed:
-                return False, None
 
             # A started non-terminal provider op is fail-closed: only claim-only
             # claims (op never started) may auto-reclaim after the lease.

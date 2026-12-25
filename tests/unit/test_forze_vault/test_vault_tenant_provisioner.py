@@ -30,7 +30,7 @@ from forze_vault.kernel.client import (
     VaultConfig,
     VaultTransitKeyMetadata,
 )
-from tests.support.retirement_proof import LifecycleProof
+from tests.support.retirement_proof import LifecycleProof, UnfencedLifecycleProof
 
 # ----------------------- #
 
@@ -461,8 +461,20 @@ class _FlakyRenewProof:
         self.fail_count = fail_count
         self.renew_calls = 0
 
-    async def __call__(self, key_ref: KeyRef, **evidence: object) -> bool:
-        return await self.inner(key_ref, **evidence)
+    async def __call__(
+        self,
+        key_ref: KeyRef,
+        *,
+        key_instance: str | None = None,
+        provider_created_at: datetime | None = None,
+        present: bool = True,
+    ) -> bool:
+        return await self.inner(
+            key_ref,
+            key_instance=key_instance,
+            provider_created_at=provider_created_at,
+            present=present,
+        )
 
     @property
     def renew_interval(self):
@@ -594,8 +606,20 @@ class _RenewOutageProof:
         self.renew_calls = 0
         self.renew_ok = 0
 
-    async def __call__(self, key_ref: KeyRef, **evidence: object) -> bool:
-        return await self.inner(key_ref, **evidence)
+    async def __call__(
+        self,
+        key_ref: KeyRef,
+        *,
+        key_instance: str | None = None,
+        provider_created_at: datetime | None = None,
+        present: bool = True,
+    ) -> bool:
+        return await self.inner(
+            key_ref,
+            key_instance=key_instance,
+            provider_created_at=provider_created_at,
+            present=present,
+        )
 
     @property
     def renew_interval(self):
@@ -733,8 +757,20 @@ class _HangingRenewProof:
         self.release_gate = __import__("asyncio").Event()
         self.renew_calls = 0
 
-    async def __call__(self, key_ref: KeyRef, **evidence: object) -> bool:
-        return await self.inner(key_ref, **evidence)
+    async def __call__(
+        self,
+        key_ref: KeyRef,
+        *,
+        key_instance: str | None = None,
+        provider_created_at: datetime | None = None,
+        present: bool = True,
+    ) -> bool:
+        return await self.inner(
+            key_ref,
+            key_instance=key_instance,
+            provider_created_at=provider_created_at,
+            present=present,
+        )
 
     @property
     def renew_interval(self):
@@ -1044,6 +1080,21 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
     client2.transit_create_key.assert_not_awaited()
 
 
+async def test_provision_refuses_a_lifecycle_proof_without_before_provision() -> None:
+    client = _client()
+    provisioner = _provisioner(
+        client,
+        allow_deletion=True,
+        retirement_proof=UnfencedLifecycleProof(),
+    )
+
+    with pytest.raises(CoreException) as refused:
+        await provisioner.provision(_tenant())
+
+    assert refused.value.code == "core.crypto.retirement_proof_invalid"
+    client.transit_create_key.assert_not_awaited()
+
+
 async def test_vault_proof_receives_provider_instance_evidence() -> None:
     proof = LifecycleProof()
     client = _client()
@@ -1094,7 +1145,10 @@ async def test_vault_absent_provider_reports_present_false() -> None:
     ).deprovision(tenant)
 
     assert proof.calls == [
-        (KeyRef(key_id=f"tenant-{tenant.tenant_id}"), {"present": False})
+        (
+            KeyRef(key_id=f"tenant-{tenant.tenant_id}"),
+            {"key_instance": None, "provider_created_at": None, "present": False},
+        )
     ]
     client.transit_delete_key.assert_not_awaited()
 
@@ -1108,7 +1162,6 @@ async def test_client_read_key_metadata_parses_creation_time_and_versions() -> N
     mock = MagicMock()
     mock.secrets.transit.read_key.return_value = {
         "data": {
-            "creation_time": 1700000000,
             "keys": {
                 "2": "1700000002",
                 "1": 1700000001,
@@ -1124,7 +1177,7 @@ async def test_client_read_key_metadata_parses_creation_time_and_versions() -> N
         name="tenant-1", mount_point="transit"
     )
     assert metadata is not None
-    assert metadata.creation_time == datetime.fromtimestamp(1700000000, UTC)
+    assert metadata.creation_time == datetime.fromtimestamp(1700000001, UTC)
     assert metadata.versions == (
         (1, datetime.fromtimestamp(1700000001, UTC)),
         (2, datetime.fromtimestamp(1700000002, UTC)),
@@ -1140,17 +1193,22 @@ async def test_client_read_key_metadata_absent_is_none() -> None:
     assert await client.transit_read_key_metadata("gone") is None
 
 
-async def test_client_read_key_metadata_without_versions_dict_returns_empty_versions() -> None:
+async def test_client_read_key_metadata_without_usable_versions_fails() -> None:
     client = VaultClient(config=_config())
     mock = MagicMock()
-    mock.secrets.transit.read_key.return_value = {
-        "data": {"creation_time": 1700000000, "keys": ["unexpected"]}
-    }
     client._client = mock
 
-    metadata = await client.transit_read_key_metadata("tenant-1")
+    for payload in (
+        {"data": {}},
+        {"data": {"keys": ["unexpected"]}},
+        {"data": {"keys": {}}},
+        {"data": {"keys": {"junk": 1700000000}}},
+    ):
+        mock.secrets.transit.read_key.return_value = payload
+        with pytest.raises(CoreException) as caught:
+            await client.transit_read_key_metadata("tenant-1")
+        assert caught.value.kind is ExceptionKind.INFRASTRUCTURE
 
-    assert metadata is not None and metadata.versions == ()
 
 
 @pytest.mark.parametrize(
@@ -1178,14 +1236,14 @@ async def test_client_read_key_metadata_rejects_a_bad_payload_and_timestamp() ->
     assert bad_shape.value.kind is ExceptionKind.INFRASTRUCTURE
 
     mock.secrets.transit.read_key.return_value = {
-        "data": {"creation_time": "not-a-timestamp"}
+        "data": {"keys": {"1": "not-a-timestamp"}}
     }
     with pytest.raises(CoreException) as bad_time:
         await client.transit_read_key_metadata("tenant-1")
     assert bad_time.value.kind is ExceptionKind.INFRASTRUCTURE
 
     mock.secrets.transit.read_key.return_value = {
-        "data": {"creation_time": 1700000000, "keys": {"1": "bad"}}
+        "data": {"keys": {"1": "bad"}}
     }
     with pytest.raises(CoreException) as bad_version:
         await client.transit_read_key_metadata("tenant-1")

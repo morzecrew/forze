@@ -1037,11 +1037,6 @@ class VaultClient(VaultClientPort):
                 f"Vault transit read-key for {key_name!r} has unexpected payload shape",
             )
 
-        created = self._transit_timestamp(
-            data.get("creation_time"),
-            key_name=key_name,
-            field="creation_time",
-        )
         raw_versions = data.get("keys")
         versions: list[tuple[int, datetime]] = []
 
@@ -1063,6 +1058,12 @@ class VaultClient(VaultClientPort):
                 )
 
         versions.sort(key=lambda item: item[0])
+        if not versions:
+            raise exc.infrastructure(
+                f"Vault transit key {key_name!r} metadata has no usable key versions",
+            )
+
+        created = min(created for _, created in versions)
         return VaultTransitKeyMetadata(creation_time=created, versions=tuple(versions))
 
     # ....................... #

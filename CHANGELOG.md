@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Version 1 cursor tokens are refused by default.** `CursorTokenSigner` and `CursorTokenCipher` have `accept_v1` off unless constructed with `accept_v1=True`; the v1 branch is removed in the release after. **Breaking** for apps holding a version 1 cursor across the upgrade: their next request returns the uniform `core.validation` "Invalid cursor token" and pagination restarts from page one.
 
-- **Retirement approval binds to the provider key instance and requires a lifecycle-capable proof.** `allow_deletion=True` now refuses a plain `retirement_proof` callable at construction (**Breaking**), and provisioning is fenced while any retirement row for the name is non-terminal.
+- **Retirement approval binds to the provider key instance and requires a lifecycle-capable proof.** `allow_deletion=True` now refuses a plain `retirement_proof` callable at construction (**Breaking**), lifecycle proofs receive `key_instance`, `provider_created_at` and `present` keywords on `__call__` (**Breaking** for proofs accepting only `key_ref`), and provisioning requires the proof's `before_provision` hook and refuses a supplied proof without it, fencing any create while a retirement row for the name is non-terminal.
 
 ### Removed
 

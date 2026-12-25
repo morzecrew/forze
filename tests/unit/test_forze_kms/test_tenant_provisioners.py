@@ -28,7 +28,7 @@ from forze.base.exceptions import CoreException, ExceptionKind
 from forze_kms.aws import AwsKmsClientPort, AwsKmsTenantProvisioner
 from forze_kms.gcp import GcpKmsClientPort, GcpKmsTenantProvisioner
 from forze_kms.yc import YcKmsClientPort, YcKmsKeyDirectory, YcKmsTenantProvisioner
-from tests.support.retirement_proof import LifecycleProof
+from tests.support.retirement_proof import LifecycleProof, UnfencedLifecycleProof
 
 # ----------------------- #
 
@@ -722,6 +722,31 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
     assert len(hook_keys) == 3
 
 
+async def test_provision_refuses_a_lifecycle_proof_without_before_provision() -> None:
+    for name in ("aws", "gcp", "yc"):
+        if name == "aws":
+            client, provisioner = _aws(
+                allow_deletion=True, retirement_proof=UnfencedLifecycleProof()
+            )
+            created = client.create_key_with_alias
+        elif name == "gcp":
+            client, provisioner = _gcp(
+                allow_deletion=True, retirement_proof=UnfencedLifecycleProof()
+            )
+            created = client.ensure_crypto_key
+        else:
+            client, _, provisioner = _yc(
+                allow_deletion=True, retirement_proof=UnfencedLifecycleProof()
+            )
+            created = client.create_key
+
+        with pytest.raises(CoreException) as refused:
+            await provisioner.provision(_TENANT)
+
+        assert refused.value.code == "core.crypto.retirement_proof_invalid"
+        created.assert_not_awaited()
+
+
 async def test_kms_proofs_receive_provider_instance_evidence() -> None:
     aws_proof = LifecycleProof()
     aws_client, aws = _aws(allow_deletion=True, retirement_proof=aws_proof)
@@ -778,7 +803,10 @@ async def test_kms_deprovision_reports_absent_provider_as_present_false() -> Non
     aws_client.find_key_id_by_alias = AsyncMock(return_value=None)
     await aws.deprovision(_TENANT)
     assert aws_proof.calls == [
-        (KeyRef(key_id=f"alias/tenant-{_TENANT.tenant_id}"), {"present": False})
+        (
+            KeyRef(key_id=f"alias/tenant-{_TENANT.tenant_id}"),
+            {"key_instance": None, "provider_created_at": None, "present": False},
+        )
     ]
 
     aws_proof2 = LifecycleProof()
@@ -787,7 +815,10 @@ async def test_kms_deprovision_reports_absent_provider_as_present_false() -> Non
     aws_client2.describe_key_identity = AsyncMock(return_value=None)
     await aws2.deprovision(_TENANT)
     assert aws_proof2.calls == [
-        (KeyRef(key_id=f"alias/tenant-{_TENANT.tenant_id}"), {"present": False})
+        (
+            KeyRef(key_id=f"alias/tenant-{_TENANT.tenant_id}"),
+            {"key_instance": None, "provider_created_at": None, "present": False},
+        )
     ]
 
     gcp_proof = LifecycleProof()
@@ -797,7 +828,7 @@ async def test_kms_deprovision_reports_absent_provider_as_present_false() -> Non
     assert gcp_proof.calls == [
         (
             KeyRef(key_id=f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}"),
-            {"present": False},
+            {"key_instance": None, "provider_created_at": None, "present": False},
         )
     ]
 
@@ -806,5 +837,8 @@ async def test_kms_deprovision_reports_absent_provider_as_present_false() -> Non
     yc_client.find_key_identity = AsyncMock(return_value=None)
     await yc.deprovision(_TENANT)
     assert yc_proof.calls == [
-        (KeyRef(key_id=f"tenant-{_TENANT.tenant_id}"), {"present": False})
+        (
+            KeyRef(key_id=f"tenant-{_TENANT.tenant_id}"),
+            {"key_instance": None, "provider_created_at": None, "present": False},
+        )
     ]

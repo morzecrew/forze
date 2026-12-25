@@ -43,7 +43,8 @@ class RetirementProof(Protocol):
 
     async def before_provision(self, key_ref: KeyRef) -> None:
         """Refuse creating a new key instance under *key_ref* while a non-terminal
-        retirement row exists for it (the provision fence)."""
+        retirement row exists for it (the provision fence). Provisioning refuses a
+        supplied proof that lacks this hook."""
 
         ...  # pragma: no cover
 

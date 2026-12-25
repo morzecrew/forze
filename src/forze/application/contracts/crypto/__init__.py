@@ -125,9 +125,7 @@ from .retirement import (
     commit_retirement_proof,
     release_retirement_proof,
     retirement_gate_passes,
-    retirement_proof_is_lifecycle_capable,
     run_retirement_operation,
-    validate_retirement_proof,
 )
 from .value_objects import CryptoKeyringStats, DataKey, DataKeyBudget, KeyIdentity, KeyRef
 from .wiring import (
@@ -233,9 +231,7 @@ __all__ = [
     "commit_retirement_proof",
     "release_retirement_proof",
     "retirement_gate_passes",
-    "retirement_proof_is_lifecycle_capable",
     "run_retirement_operation",
-    "validate_retirement_proof",
     # plaintext acceptance
     "LegacyPlaintext",
     "PlaintextAcceptance",

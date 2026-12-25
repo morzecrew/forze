@@ -145,7 +145,25 @@ leaves the key, records a pending retirement and lets the rest of the teardown r
 `allow_deletion=True` with no `retirement_proof`, or with a plain callable that has no
 `begin`/`renew`/`commit`/`release` lifecycle hooks, refuses at construction
 (`core.crypto.retirement_proof_invalid`). A plain callable is still accepted while
-`allow_deletion=False`, where it is never called.
+`allow_deletion=False`, where it is never called; supplying it to `provision` is refused
+as described under the provision fence.
+
+`deprovision` calls the proof with `key_instance`, `provider_created_at` and `present`
+keywords (the provider evidence). A lifecycle proof's call signature must accept them:
+
+```python
+async def __call__(
+    self,
+    key_ref: KeyRef,
+    *,
+    key_instance: str | None = None,
+    provider_created_at: datetime | None = None,
+    present: bool = True,
+) -> bool: ...
+```
+
+A proof that only accepts `key_ref` is a **breaking** mismatch: `deprovision` raises
+`TypeError` instead of authorizing destruction.
 
 ### Bind the approval to the provider key instance
 
@@ -188,9 +206,10 @@ evidence for a successor instance. Rows created before instance binding have a
 If any retirement row for the name is non-terminal (`consumed=False`), creation of a
 successor key under that name is refused with
 `crypto_migration.provision_fenced`, so a delayed delete-by-name cannot reach a
-replacement. This requires a record-backed proof: a proof object without
-`before_provision` (including a plain callable used with `allow_deletion=False`) does
-not fence provisioning.
+replacement. The fence is fail-closed: a supplied proof object without a callable
+`before_provision` hook (including a plain callable used with `allow_deletion=False`)
+is refused at `provision` with `core.crypto.retirement_proof_invalid` before any key is
+created, because the provisioner cannot prove that no non-terminal row exists.
 
 ### Recover an interrupted retirement
 

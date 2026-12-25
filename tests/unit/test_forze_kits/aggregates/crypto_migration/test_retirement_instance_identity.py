@@ -313,6 +313,50 @@ async def test_different_instance_consumes_old_row_and_opens_pending_successor()
     assert new is not None and new.pending_retirement is True and new.consumed is False
 
 
+async def test_unbound_provider_evidence_does_not_consume_bound_approvals() -> None:
+    store, _ = _store()
+    proof = build_retirement_proof(store)
+    await _approved(store, "unbound-evidence", "instance-1")
+
+    assert (
+        await proof(
+            KeyRef(key_id="unbound-evidence"),
+            key_instance=None,
+            present=True,
+        )
+        is False
+    )
+
+    original = await store.find_retirement("unbound-evidence", "instance-1")
+    assert original is not None and original.consumed is False
+    rows = await store.find_retirement_rows("unbound-evidence")
+    pending = [row for row in rows if row.key_instance is None]
+    assert len(pending) == 1 and pending[0].pending_retirement is True
+
+
+async def test_consumed_target_does_not_consume_or_clear_sibling_rows() -> None:
+    store, _ = _store()
+    consumed = await _approved(store, "consumed-sibling", "instance-1")
+    await store.patch(consumed, {"consumed": True, "pending_retirement": False})
+    sibling = await _approved(store, "consumed-sibling", "instance-2")
+    await store.patch(sibling, {"pending_retirement": True})
+
+    proof = build_retirement_proof(store)
+    assert (
+        await proof(
+            KeyRef(key_id="consumed-sibling"),
+            key_instance="instance-1",
+            present=True,
+        )
+        is False
+    )
+
+    untouched = await store.find_retirement("consumed-sibling", "instance-2")
+    assert untouched is not None
+    assert untouched.consumed is False
+    assert untouched.pending_retirement is True
+
+
 async def test_same_instance_started_claim_stays_fail_closed_and_records_pending() -> None:
     store, _ = _store()
     proof = build_retirement_proof(store)

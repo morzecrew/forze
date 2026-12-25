@@ -23,8 +23,8 @@ from forze.application.contracts.crypto import (
     KeyRef,
     RetirementProof,
     run_retirement_operation,
-    validate_retirement_proof,
 )
+from forze.application.contracts.crypto.retirement import validate_retirement_proof
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
@@ -108,10 +108,15 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
         parent, _, crypto_key_id = key_name.partition(_CRYPTO_KEYS)
 
         proof = self.retirement_proof
-        hook = getattr(proof, "before_provision", None) if proof is not None else None
 
-        if callable(hook):
-            await hook(KeyRef(key_id=key_name))
+        if proof is not None:
+            if not isinstance(proof, RetirementProof):
+                raise exc.configuration(
+                    "GCP KMS tenant provision requires retirement_proof.before_provision",
+                    code="core.crypto.retirement_proof_invalid",
+                )
+
+            await proof.before_provision(KeyRef(key_id=key_name))
 
         await self.client.ensure_crypto_key(parent, crypto_key_id)
 

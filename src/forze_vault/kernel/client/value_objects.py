@@ -22,7 +22,7 @@ class VaultTransitKeyMetadata:
     """Identity-bearing metadata of a Vault Transit key (no key material)."""
 
     creation_time: datetime
-    """When the Transit key itself was created."""
+    """The earliest per-version creation time Vault reports for the key."""
 
     versions: tuple[tuple[int, datetime], ...] = ()
     """``(version, creation_time)`` for every version the key records."""
