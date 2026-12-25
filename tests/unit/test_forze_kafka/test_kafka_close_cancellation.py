@@ -777,3 +777,207 @@ async def test_consumer_admission_protects_background_guard_cleanup() -> None:
     assert admin.completed is True
     assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
     assert guard.forgotten == []
+
+
+class _SetupEvidence:
+    def __init__(self) -> None:
+        self.forgotten: list[int] = []
+
+    def admitted(
+        self,
+        leg: Any,
+        policy: Any,
+        *,
+        tenant: Any = None,
+        context: Any = None,
+        refusing: bool = False,
+        alternative: bool = False,
+    ) -> bool:
+        del leg, policy, tenant, context, refusing, alternative
+        return True
+
+    def forget(self, owner: int) -> None:
+        self.forgotten.append(owner)
+
+
+class _SetupProducer:
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+        self.start_started = asyncio.Event()
+        self.start_release = asyncio.Event()
+        self.stop_started = asyncio.Event()
+        self.stop_release = asyncio.Event()
+        self.blocking_start = False
+        self.blocking_stop = False
+        self.stopped = False
+
+    async def start(self) -> None:
+        self.start_started.set()
+
+        if self.blocking_start:
+            await self.start_release.wait()
+
+    async def stop(self) -> None:
+        self.stop_started.set()
+
+        if self.blocking_stop:
+            await self.stop_release.wait()
+
+        self.stopped = True
+
+
+class _SetupAdmin:
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        del args, kwargs
+        self.start_started = asyncio.Event()
+        self.start_release = asyncio.Event()
+        self.close_started = asyncio.Event()
+        self.close_release = asyncio.Event()
+        self.blocking_start = False
+        self.blocking_close = False
+        self.closed = False
+
+    async def start(self) -> None:
+        self.start_started.set()
+
+        if self.blocking_start:
+            await self.start_release.wait()
+
+    async def close(self) -> None:
+        self.close_started.set()
+
+        if self.blocking_close:
+            await self.close_release.wait()
+
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_cancelled_initialize_producer_start_keeps_evidence_until_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from forze.application.contracts.transport import TransportGuard
+
+    evidence = _SetupEvidence()
+    guard = TransportGuard(evidence=evidence)  # type: ignore[arg-type]
+    producer = _SetupProducer()
+    producer.blocking_start = True
+    producer.blocking_stop = True
+    monkeypatch.setattr(kafka_module, "AIOKafkaProducer", lambda *a, **k: producer)
+    monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _SetupAdmin)
+    client = KafkaClient()
+    task = asyncio.create_task(
+        client.initialize(
+            "broker.example:9093",
+            transport_guard=guard,
+            transport_target="forze_kafka:KafkaClient",
+        )
+    )
+    await producer.start_started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    await asyncio.wait_for(producer.stop_started.wait(), 1)
+    assert evidence.forgotten == []
+
+    producer.stop_release.set()
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if evidence.forgotten:
+            break
+
+    assert producer.stopped is True
+    assert evidence.forgotten == [id(client)]
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_initialize_admin_start_keeps_evidence_until_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from forze.application.contracts.transport import TransportGuard
+
+    evidence = _SetupEvidence()
+    guard = TransportGuard(evidence=evidence)  # type: ignore[arg-type]
+    producer = _SetupProducer()
+    admin = _SetupAdmin()
+    admin.blocking_start = True
+    admin.blocking_close = True
+    monkeypatch.setattr(kafka_module, "AIOKafkaProducer", lambda *a, **k: producer)
+    monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", lambda *a, **k: admin)
+    client = KafkaClient()
+    task = asyncio.create_task(
+        client.initialize(
+            "broker.example:9093",
+            transport_guard=guard,
+            transport_target="forze_kafka:KafkaClient",
+        )
+    )
+    await admin.start_started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    await asyncio.wait_for(admin.close_started.wait(), 1)
+    assert evidence.forgotten == []
+    assert producer.stopped is True
+
+    admin.close_release.set()
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if evidence.forgotten:
+            break
+
+    assert admin.closed is True
+    assert evidence.forgotten == [id(client)]
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_reinit_keeps_active_guard_evidence_until_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from forze.application.contracts.transport import TransportGuard
+
+    evidence = _SetupEvidence()
+    guard = TransportGuard(evidence=evidence)  # type: ignore[arg-type]
+    client = KafkaClient()
+    client._KafkaClient__guard = guard  # type: ignore[attr-defined]
+    client._KafkaClient__consumer_guard = guard  # type: ignore[attr-defined]
+    client._KafkaClient__admission_epoch = 1  # type: ignore[attr-defined]
+    producer = _SetupProducer()
+    producer.blocking_start = True
+    producer.blocking_stop = True
+    monkeypatch.setattr(kafka_module, "AIOKafkaProducer", lambda *a, **k: producer)
+    monkeypatch.setattr(kafka_module, "AIOKafkaAdminClient", _SetupAdmin)
+    task = asyncio.create_task(
+        client.initialize(
+            "broker.example:9093",
+            transport_guard=guard,
+            transport_target="forze_kafka:KafkaClient",
+        )
+    )
+    await producer.start_started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    await asyncio.wait_for(producer.stop_started.wait(), 1)
+    assert evidence.forgotten == []
+
+    producer.stop_release.set()
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if evidence.forgotten:
+            break
+
+    assert evidence.forgotten == [id(client)]
+    assert client._KafkaClient__guard_forgotten_epoch == 1  # type: ignore[attr-defined]
+    await client.close()

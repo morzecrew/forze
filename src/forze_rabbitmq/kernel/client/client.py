@@ -150,6 +150,9 @@ class RabbitMQClient(RabbitMQClientPort):
     __connection_close: tuple[AbstractRobustConnection, asyncio.Task[bool]] | None = attrs.field(
         default=None, init=False
     )
+    __older_connection_closes: list[tuple[AbstractRobustConnection, asyncio.Task[bool]]] = (
+        attrs.field(factory=list, init=False)
+    )
     __close_requeued: dict[int, AbstractIncomingMessage] = attrs.field(factory=dict, init=False)
     __retired_guards: list[TransportGuard] = attrs.field(factory=list, init=False)
     __admission_epoch: int = attrs.field(default=0, init=False)
@@ -205,6 +208,7 @@ class RabbitMQClient(RabbitMQClientPort):
             policy = guard.policy_for(transport_target)
             leg = transport.leg(resolved_dsn, target=transport_target, policy=policy)
             context = transport.context(resolved_dsn, policy)
+            opened_connection: AbstractRobustConnection | None = None
 
             try:
                 guard.admit(leg, owner=id(self), context=context)
@@ -222,14 +226,9 @@ class RabbitMQClient(RabbitMQClientPort):
                     timeout=config.connect_timeout.total_seconds(),
                     ssl_context=context,
                 )
+                opened_connection = connection
+                await self.__clear_pending()
                 self.__connection = connection
-                try:
-                    await self.__clear_pending()
-                except BaseException:
-                    # Keep the new connection reachable by teardown and close it even when
-                    # setup is cancelled or fails before the client becomes ready.
-                    self.__ensure_connection_close_task(connection)
-                    raise
                 if (
                     previous_guard is not guard
                     and previous_guard.evidence is not guard.evidence
@@ -239,9 +238,59 @@ class RabbitMQClient(RabbitMQClientPort):
                 self.__forget_retired_guards()
 
             except BaseException:
-                guard.forget(id(self))
+                release_task: asyncio.Task[bool] | None = None
+
+                if opened_connection is not None:
+                    release_task = self.__start_connection_close_task(opened_connection)
+                    self.__older_connection_closes.append((opened_connection, release_task))
+
                 self.__guard = previous_guard
                 self.__admission_epoch = previous_epoch
+
+                existing = self.__deferred_guard_forget
+                keep_existing = (
+                    existing is not None
+                    and existing[0] is guard
+                    and not self.__task_confirmed(existing[2])
+                )
+
+                if release_task is not None:
+                    if guard is previous_guard:
+                        if not keep_existing:
+                            self.__deferred_guard_forget = (
+                                guard,
+                                previous_epoch,
+                                release_task,
+                            )
+                    elif not any(guard is retired for retired in self.__retired_guards):
+                        self.__retired_guards.append(guard)
+
+                    self.__forget_retired_guards()
+                elif guard is previous_guard or getattr(guard, "evidence", None) is getattr(
+                    previous_guard, "evidence", None
+                ):
+                    pending = self.__first_pending_release_task()
+
+                    if pending is not None:
+                        if guard is previous_guard:
+                            if not keep_existing:
+                                self.__deferred_guard_forget = (
+                                    guard,
+                                    previous_epoch,
+                                    pending,
+                                )
+                        elif not any(guard is retired for retired in self.__retired_guards):
+                            self.__retired_guards.append(guard)
+
+                        self.__forget_retired_guards()
+                    else:
+                        guard.forget(id(self))
+
+                        if guard is previous_guard:
+                            self.__guard_forgotten_epoch = previous_epoch
+                else:
+                    guard.forget(id(self))
+
                 raise
 
             logger.trace("RabbitMQ connection opened")
@@ -292,16 +341,61 @@ class RabbitMQClient(RabbitMQClientPort):
 
     # ....................... #
 
-    def __forget_retired_guards(self) -> None:
+    @staticmethod
+    def __task_confirmed(task: asyncio.Task[bool]) -> bool:
+        return task.done() and not task.cancelled() and task.exception() is None and task.result()
+
+    # ....................... #
+
+    def __connection_releases_confirmed(self) -> bool:
         retained = self.__connection_close
 
-        if retained is not None:
-            task = retained[1]
+        if retained is not None and not self.__task_confirmed(retained[1]):
+            return False
 
-            if not (
-                task.done() and not task.cancelled() and task.exception() is None and task.result()
-            ):
-                return
+        deferred = self.__deferred_guard_forget
+
+        if deferred is not None and not self.__task_confirmed(deferred[2]):
+            return False
+
+        return all(self.__task_confirmed(task) for _, task in self.__older_connection_closes)
+
+    # ....................... #
+
+    def __first_pending_release_task(self) -> asyncio.Task[bool] | None:
+        retained = self.__connection_close
+
+        if retained is not None and not self.__task_confirmed(retained[1]):
+            return retained[1]
+
+        deferred = self.__deferred_guard_forget
+
+        if deferred is not None and not self.__task_confirmed(deferred[2]):
+            return deferred[2]
+
+        for _, task in self.__older_connection_closes:
+            if not self.__task_confirmed(task):
+                return task
+
+        return None
+
+    # ....................... #
+
+    def __replace_deferred_task(
+        self,
+        old_task: asyncio.Task[bool],
+        new_task: asyncio.Task[bool],
+    ) -> None:
+        deferred = self.__deferred_guard_forget
+
+        if deferred is not None and deferred[2] is old_task:
+            self.__deferred_guard_forget = (deferred[0], deferred[1], new_task)
+
+    # ....................... #
+
+    def __forget_retired_guards(self) -> None:
+        if not self.__connection_releases_confirmed():
+            return
 
         active_evidence = getattr(self.__guard, "evidence", None)
         retired = self.__retired_guards
@@ -324,9 +418,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
         guard, epoch, task = deferred
 
-        if not (
-            task.done() and not task.cancelled() and task.exception() is None and task.result()
-        ):
+        if not self.__task_confirmed(task) or not self.__connection_releases_confirmed():
             return
 
         if epoch != self.__admission_epoch:
@@ -350,20 +442,10 @@ class RabbitMQClient(RabbitMQClientPort):
 
     # ....................... #
 
-    def __ensure_connection_close_task(
+    def __start_connection_close_task(
         self,
         connection: AbstractRobustConnection,
     ) -> asyncio.Task[bool]:
-        retained = self.__connection_close
-
-        if retained is not None and retained[0] is connection:
-            task = retained[1]
-
-            if not task.done() or (
-                not task.cancelled() and task.exception() is None and task.result()
-            ):
-                return task
-
         async def close_connection() -> bool:
             try:
                 await connection.close()
@@ -377,8 +459,39 @@ class RabbitMQClient(RabbitMQClientPort):
             return True
 
         task = asyncio.create_task(close_connection())
-        self.__connection_close = (connection, task)
         task.add_done_callback(lambda _task: self.__on_connection_close_done())
+
+        return task
+
+    # ....................... #
+
+    def __ensure_connection_close_task(
+        self,
+        connection: AbstractRobustConnection,
+    ) -> asyncio.Task[bool]:
+        retained = self.__connection_close
+        old_task: asyncio.Task[bool] | None = None
+
+        if retained is not None:
+            if retained[0] is connection:
+                task = retained[1]
+
+                if not task.done() or self.__task_confirmed(task):
+                    return task
+
+                old_task = task
+            elif not self.__task_confirmed(retained[1]) and not any(
+                stored is retained[0] for stored, _ in self.__older_connection_closes
+            ):
+                self.__older_connection_closes.append(retained)
+
+            self.__connection_close = None
+
+        task = self.__start_connection_close_task(connection)
+        self.__connection_close = (connection, task)
+
+        if old_task is not None:
+            self.__replace_deferred_task(old_task, task)
 
         return task
 
@@ -435,16 +548,39 @@ class RabbitMQClient(RabbitMQClientPort):
                 retained = self.__connection_close
 
                 if retained is not None and retained[0] is not connection:
-                    old_task = self.__ensure_connection_close_task(retained[0])
+                    self.__connection_close = None
+
+                    if not any(
+                        stored is retained[0] for stored, _ in self.__older_connection_closes
+                    ):
+                        self.__older_connection_closes.append(retained)
+
+                while self.__older_connection_closes and cancelled is None and not failed:
+                    old_connection, old_task = self.__older_connection_closes[0]
+                    old_close_task = old_task
+
+                    if self.__task_confirmed(old_close_task):
+                        self.__older_connection_closes.pop(0)
+                        continue
+
+                    if old_close_task.done():
+                        old_close_task = self.__start_connection_close_task(old_connection)
+                        self.__older_connection_closes[0] = (old_connection, old_close_task)
+                        self.__replace_deferred_task(old_task, old_close_task)
+
                     try:
-                        released = await asyncio.shield(old_task)
+                        released = await asyncio.shield(old_close_task)
                     except asyncio.CancelledError as error:
                         cancelled = error
+                        break
                     else:
                         if released:
-                            self.__connection_close = None
-                        else:
-                            failed = True
+                            self.__older_connection_closes.pop(0)
+                            continue
+
+                        failed = True
+                        self.__older_connection_closes[0] = (old_connection, old_close_task)
+                        break
 
                 if cancelled is None and not failed:
                     retained = self.__connection_close
@@ -511,14 +647,14 @@ class RabbitMQClient(RabbitMQClientPort):
                 and self.__deferred_guard_forget is None
                 and self.__guard_forgotten_epoch != self.__admission_epoch
             ):
-                task = (
-                    self.__connection_close[1]
-                    if self.__connection_close is not None
-                    else clear_task
-                )
+                pending_task = self.__first_pending_release_task() or clear_task
 
-                if task is not None:
-                    self.__deferred_guard_forget = (self.__guard, self.__admission_epoch, task)
+                if pending_task is not None:
+                    self.__deferred_guard_forget = (
+                        self.__guard,
+                        self.__admission_epoch,
+                        pending_task,
+                    )
 
             if cancelled is not None:
                 self.__forget_deferred_guard()

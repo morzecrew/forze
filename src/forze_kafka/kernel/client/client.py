@@ -137,6 +137,8 @@ class KafkaClient(KafkaClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
             context = transport.context(config, policy)
+            producer: AIOKafkaProducer | None = None
+            admin: AIOKafkaAdminClient | None = None
 
             try:
                 leg = transport.admit(
@@ -173,19 +175,36 @@ class KafkaClient(KafkaClientPort):
                 )
 
                 await producer.start()
-                try:
-                    await admin.start()
-                except BaseException:  # pragma: no cover - admin start is an infra fault
-                    # Roll back the started producer so a failed init leaves no live
-                    # client behind and the ready check stays False.
-                    with suppress(Exception):
-                        await producer.stop()
-                    raise
+                await admin.start()
 
             except BaseException:
-                guard.forget(id(self))
+                if producer is not None:
+                    self.__shutdown_task(
+                        producer,
+                        producer.stop,
+                        "Kafka initialize: producer stop",
+                    )
+
+                if admin is not None:
+                    self.__shutdown_task(
+                        admin,
+                        admin.close,
+                        "Kafka initialize: admin close",
+                    )
+
                 self.__guard, self.__consumer_guard = previous_guards
                 self.__admission_epoch = previous_epoch
+
+                if guard is previous_guards[0]:
+                    self.__deferred_guard_forget = (
+                        guard,
+                        previous_guards[1],
+                        previous_epoch,
+                    )
+                    self.__forget_deferred_guard()
+                else:
+                    self.__retire_guards((guard,), previous_guards[0])
+
                 raise
 
             # Publish both only once both started — the ready lambda then flips.
