@@ -7424,6 +7424,11 @@ primitives:</p>
 <td>building a <code>CryptoDepsModule</code> whose <code>required_crypto</code> epoch is below its <code>security_floor</code>, a missing policy counting as epoch <code>0</code>; with <code>floor_record=True</code>, a startup whose policy is below the persisted floor and no live grant admits it, and then every seal and open by the keyring or the deterministic cipher in a process left below the floor by a raise or an expired grant; no <code>Exempt</code> lifts it (<a href="../../running-in-prod/security-floor/">Security floor</a>)</td>
 </tr>
 <tr>
+<td><code>core.crypto.shared_secret_reused</code></td>
+<td><code>configuration</code></td>
+<td>building the runtime, when a secret is shared across purposes and no enforcing policy under a production posture judges it for <code>shared_with: none</code>; the message names the components, never a value, and an <code>Exempt</code> does not lift it (<a href="../../integrations/authn/#crypto-evidence">authn</a>)</td>
+</tr>
+<tr>
 <td><code>core.crypto.floor_record_missing</code></td>
 <td><code>configuration</code></td>
 <td>a startup with a declared <code>security_floor</code> above <code>0</code> and no <code>security_epoch</code> record, or <code>forze crypto epoch raise</code> or <code>grant</code> with no record</td>

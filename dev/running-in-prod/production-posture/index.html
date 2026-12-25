@@ -7561,7 +7561,9 @@ with no pepper, is not judged on it. <code>CryptoRequirement(required_parameters
 reported parameter the same way.</p>
 <p><strong>Adopt one in report mode first.</strong> <code>PQ_STANDARD.reporting()</code> is the same policy in <code>report</code>
 mode, under the same name. It logs every finding that enforcing would refuse and refuses
-nothing:</p>
+nothing of its own. One refusal still lands when the runtime is built: a secret shared across
+purposes, since only an enforcing policy under a production posture takes it over (see
+<a href="#refusals-that-need-no-policy">Refusals that need no policy</a>):</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.contracts.crypto</span><span class="w"> </span><span class="kn">import</span> <span class="n">PQ_STANDARD</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">forze.application.execution</span><span class="w"> </span><span class="kn">import</span> <span class="n">CryptoDepsModule</span>
 
@@ -7655,6 +7657,10 @@ under a production posture like any other finding:</p>
 <tr>
 <td><code>crypto:review_required:&lt;suite&gt;</code></td>
 <td>The policy or any evidence names a suite this release does not yet consider reviewed for production. No <code>Exempt</code> lifts it.</td>
+</tr>
+<tr>
+<td><code>crypto:shared_secret:&lt;component&gt;</code></td>
+<td>A secret is shared across purposes and no enforcing policy under a production posture judges it for <code>shared_with: none</code>; the runtime build raises <code>configuration</code> (<code>core.crypto.shared_secret_reused</code>) naming the components, never a value. An <code>Exempt</code> does not lift it (<a href="../../integrations/authn/#crypto-evidence">authn</a>).</td>
 </tr>
 </tbody>
 </table>

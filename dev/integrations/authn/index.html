@@ -9443,7 +9443,9 @@ A hash nobody logs in with keeps its old costs.</p>
 <h2 id="crypto-evidence">Crypto evidence<a class="headerlink" href="#crypto-evidence" title="Permanent link">&para;</a></h2>
 <p>The module reports <a href="../../running-in-prod/production-posture/#crypto-assurance">crypto evidence</a>
 about the secrets its kernel holds, so a crypto policy can judge them at boot. Nothing is judged
-without a policy that asks for these purposes, and no default changes. The records travel in the
+without a policy that asks for these purposes, and no default changes, except that a secret
+shared across purposes is refused when the runtime is built, with or without a policy
+(<code>core.crypto.shared_secret_reused</code>; see <strong>Shared secrets</strong> below). The records travel in the
 <code>Deps</code> the module builds, so a requirement reads the same whether the runtime gets the module or
 its built <code>Deps</code>, as <code>local_identity_deps</code> returns.</p>
 <table>
