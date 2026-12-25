@@ -363,44 +363,69 @@ class DocumentCache[R: BaseModel]:
         idempotent (a second call finds no tasks and no live subscription).
         """
 
-        evictions = [task for task in self._eviction_tasks if not task.done()]
+        try:
+            evictions = [task for task in self._eviction_tasks if not task.done()]
 
-        invalidations = [
-            task
-            for task in self._invalidation_tasks
-            if not task.done() and task not in self._eviction_tasks
-        ]
+            invalidations = [
+                task
+                for task in self._invalidation_tasks
+                if not task.done() and task not in self._eviction_tasks
+            ]
 
-        tasks = [
-            *(task for task in self._bg_tasks if not task.done()),
-            *invalidations,
-        ]
+            tasks = [
+                *(task for task in self._bg_tasks if not task.done()),
+                *invalidations,
+            ]
 
-        for task in tasks:
-            task.cancel()
+            for task in tasks:
+                task.cancel()
 
-        if tasks:
-            await asyncio.wait(tasks)
+            if tasks:
+                await asyncio.wait(tasks)
 
-        # A committed hard delete's eviction must finish rather than be cancelled:
-        # cancelling it would leave the deleted document readable from the shared
-        # cache to surviving or restarted readers. This runs before the backing
-        # clients close, so the eviction still reaches the cache backend.
-        if evictions:
-            await asyncio.wait(evictions)
+            # A committed hard delete's eviction must finish rather than be cancelled:
+            # cancelling it would leave the deleted document readable from the shared
+            # cache to surviving or restarted readers. This runs before the backing
+            # clients close, so the eviction still reaches the cache backend.
+            if evictions:
+                await asyncio.wait(evictions)
 
-        unsubscribe = self._l1_push.pop("unsubscribe", None)
+        finally:
+            # Cancellation during the eviction wait must still release the subscription.
+            await self._release_subscription()
 
-        if unsubscribe is not None:
-            try:
-                await unsubscribe()
+    # ....................... #
 
-            except Exception:
-                logger.debug(
-                    "L1 invalidation-push unsubscribe failed for '%s' during close",
-                    self.document_name,
-                    exc_info=True,
-                )
+    async def _release_subscription(self) -> None:
+        """Release the invalidation-push subscription if present (idempotent)."""
+
+        task = self._l1_push.get("release_task")
+
+        if task is None:
+            unsubscribe = self._l1_push.pop("unsubscribe", None)
+
+            if unsubscribe is None:
+                return
+
+            task = asyncio.ensure_future(unsubscribe())
+            self._l1_push["release_task"] = task
+
+        try:
+            await asyncio.shield(task)
+
+        except asyncio.CancelledError:
+            raise
+
+        except Exception:
+            logger.debug(
+                "L1 invalidation-push unsubscribe failed for '%s' during close",
+                self.document_name,
+                exc_info=True,
+            )
+
+        finally:
+            if task.done():
+                self._l1_push.pop("release_task", None)
 
     # ....................... #
 
@@ -413,6 +438,10 @@ class DocumentCache[R: BaseModel]:
         and awaited to unwind (and logged), so shutdown is bounded and nothing runs on
         against closing clients.
         """
+
+        # Also the fallback path when the grace cancelled aclose before it could release;
+        # the subscription must be gone before backing-client teardown either way.
+        await self._release_subscription()
 
         pending = [task for task in self._eviction_tasks if not task.done()]
 

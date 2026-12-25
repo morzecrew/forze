@@ -53,6 +53,43 @@ def _detach_invalidation(task: asyncio.Task[None], document_name: str) -> None:
 # ....................... #
 
 
+def _start_eviction(cache: DocumentCache[Any], keys: Sequence[UUID]) -> asyncio.Task[None]:
+    task = asyncio.create_task(cache.invalidate_keys_now(*keys))
+    track_eviction = getattr(cache, "track_eviction", None)
+
+    if track_eviction is not None:
+        track_eviction(task)
+    else:
+        cache.track_invalidation(task)
+
+    return task
+
+
+async def _await_invalidation(task: asyncio.Task[None], document_name: str) -> None:
+    # Keep invalidation concurrent with the write, but bound the wait so a cancelled
+    # or overrun deadline does not hold transaction locks; never cancel it, as a write
+    # that still commits needs its keys cleared.
+    try:
+        await asyncio.wait({task}, timeout=_INVALIDATE_WAIT_SECONDS)
+    except asyncio.CancelledError:
+        _detach_invalidation(task, document_name)
+        raise
+
+    if task.done():
+        _log_invalidation(task, document_name)
+    else:
+        logger.error(
+            "Cache invalidation for document '%s' still running after %.1fs; "
+            "leaving it to complete",
+            document_name,
+            _INVALIDATE_WAIT_SECONDS,
+        )
+        _detach_invalidation(task, document_name)
+
+
+# ....................... #
+
+
 _WriteResult = TypeVar("_WriteResult")
 
 
@@ -74,13 +111,7 @@ async def _write_with_invalidation(
 
     fill_sequence = getattr(cache, "fill_sequence", None)
     fill_since = fill_sequence() if hard_delete and fill_sequence is not None else None
-    invalidate = asyncio.create_task(cache.invalidate_keys_now(*keys))
-    track_eviction = getattr(cache, "track_eviction", None)
-
-    if track_eviction is not None:
-        track_eviction(invalidate)
-    else:
-        cache.track_invalidation(invalidate)
+    invalidate = _start_eviction(cache, keys)
 
     write_failed = False
 
@@ -88,7 +119,12 @@ async def _write_with_invalidation(
         result = await write
         return result
 
-    except BaseException:
+    except asyncio.CancelledError:
+        # A cancelled write may still have committed; keep its eviction tracked and let
+        # it drain like a committed one rather than demoting it to a passive invalidation.
+        raise
+
+    except Exception:
         write_failed = True
         raise
 
@@ -112,25 +148,7 @@ async def _write_with_invalidation(
                 )
 
         finally:
-            # Keep invalidation concurrent with the write, but bound the wait so a cancelled
-            # or overrun deadline does not hold transaction locks; never cancel it, as a write
-            # that still commits needs its keys cleared.
-            try:
-                await asyncio.wait({invalidate}, timeout=_INVALIDATE_WAIT_SECONDS)
-            except asyncio.CancelledError:
-                _detach_invalidation(invalidate, document_name)
-                raise
-
-            if invalidate.done():
-                _log_invalidation(invalidate, document_name)
-            else:
-                logger.error(
-                    "Cache invalidation for document '%s' still running after %.1fs; "
-                    "leaving it to complete",
-                    document_name,
-                    _INVALIDATE_WAIT_SECONDS,
-                )
-                _detach_invalidation(invalidate, document_name)
+            await _await_invalidation(invalidate, document_name)
 
 
 async def _re_evict_after_commit(
@@ -149,35 +167,10 @@ async def _re_evict_after_commit(
     """
 
     async def _evict_if_fills_began() -> None:
-        current_sequence = getattr(cache, "fill_sequence", None)
-
-        if current_sequence is None or current_sequence() == fill_since:
+        if cache.fill_sequence() == fill_since:
             return
 
-        task = asyncio.create_task(cache.invalidate_keys_now(*keys))
-        track_eviction = getattr(cache, "track_eviction", None)
-
-        if track_eviction is not None:
-            track_eviction(task)
-        else:
-            cache.track_invalidation(task)
-
-        try:
-            await asyncio.wait({task}, timeout=_INVALIDATE_WAIT_SECONDS)
-        except asyncio.CancelledError:
-            _detach_invalidation(task, document_name)
-            raise
-
-        if task.done():
-            _log_invalidation(task, document_name)
-        else:
-            logger.error(
-                "Cache invalidation for document '%s' still running after %.1fs; "
-                "leaving it to complete",
-                document_name,
-                _INVALIDATE_WAIT_SECONDS,
-            )
-            _detach_invalidation(task, document_name)
+        await _await_invalidation(_start_eviction(cache, keys), document_name)
 
     await cache.after_commit_or_now(_evict_if_fills_began)
 
