@@ -418,6 +418,8 @@ class TestKeyAdministration:
             (f"{_KEY}/cryptoKeyVersions/",),
             (f"{_KEY}/cryptoKeyVersions/1/extra",),
             (f"{_KEY}/cryptoKeyVersions/../other",),
+            (f"{_KEY}/cryptoKeyVersions/abc",),
+            (f"{_KEY}2/cryptoKeyVersions/1",),
         ],
     )
     async def test_malformed_version_names_are_rejected_before_any_rpc(

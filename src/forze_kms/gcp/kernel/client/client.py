@@ -358,7 +358,7 @@ class GcpKmsClient(GcpKmsClientPort):
         for version_name in version_names:
             version_id = version_name[len(prefix) :] if version_name.startswith(prefix) else ""
 
-            if not version_id or "/" in version_id:
+            if not version_id.isdigit():
                 raise exc.validation(
                     f"GCP KMS version {version_name!r} does not belong to CryptoKey {key_name!r}",
                     details={"key_name": key_name, "version_name": version_name},
