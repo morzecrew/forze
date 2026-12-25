@@ -1588,7 +1588,7 @@ class TestAdapterOwnershipFindings:
         gate.set()
         await client.close()
 
-    async def test_kafka_cancelled_producer_stop_clears_readiness_for_reinit(
+    async def test_kafka_cancelled_producer_stop_retains_client_until_release(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         evidence, _ = _evidence()
@@ -1612,8 +1612,11 @@ class TestAdapterOwnershipFindings:
         with pytest.raises(asyncio.CancelledError):
             await closing
 
-        assert client._KafkaClient__producer is None
+        assert client._KafkaClient__producer is producer
         assert client._KafkaClient__admin is None
+        gate.set()
+        await client.close()
+        assert client._KafkaClient__producer is None
         await client.initialize(
             "broker.example:9093",
             config=config,
@@ -1621,10 +1624,9 @@ class TestAdapterOwnershipFindings:
             transport_target=TARGET,
         )
         assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
-        gate.set()
         await client.close()
 
-    async def test_kafka_cancelled_admin_close_clears_readiness_for_reinit(
+    async def test_kafka_cancelled_admin_close_retains_client_until_release(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         evidence, _ = _evidence()
@@ -1649,6 +1651,9 @@ class TestAdapterOwnershipFindings:
             await closing
 
         assert client._KafkaClient__producer is None
+        assert client._KafkaClient__admin is admin
+        gate.set()
+        await client.close()
         assert client._KafkaClient__admin is None
         await client.initialize(
             "broker.example:9093",
@@ -1657,7 +1662,6 @@ class TestAdapterOwnershipFindings:
             transport_target=TARGET,
         )
         assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
-        gate.set()
         await client.close()
 
     async def test_rabbitmq_cancelled_requeue_keeps_evidence_until_close(
@@ -2671,7 +2675,7 @@ class TestReworkCoverage:
         await client.close()
         assert _admitted(evidence) == []
 
-    async def test_rabbitmq_cancelled_close_after_the_lock_still_forgets(
+    async def test_rabbitmq_cancelled_close_after_the_lock_keeps_evidence_until_release(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         evidence, ledger = _evidence()
@@ -2696,8 +2700,19 @@ class TestReworkCoverage:
         with pytest.raises(asyncio.CancelledError):
             await closing
 
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 5671))]
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        gate.set()
+        await client.close()
         assert _admitted(evidence) == []
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        await client.initialize(
+            "amqps://broker.example:5671",
+            transport_guard=_guard(evidence),
+            transport_target=TARGET,
+        )
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 5671))]
+        await client.close()
 
     async def test_kafka_cancelled_close_before_the_lock_keeps_evidence(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2734,7 +2749,7 @@ class TestReworkCoverage:
         assert _admitted(evidence) == []
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
 
-    async def test_kafka_cancelled_close_after_the_lock_still_forgets(
+    async def test_kafka_cancelled_close_after_the_lock_keeps_evidence_until_release(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         evidence, ledger = _evidence()
@@ -2758,5 +2773,9 @@ class TestReworkCoverage:
         with pytest.raises(asyncio.CancelledError):
             await closing
 
+        assert _admitted(evidence) == [(id(client), "leg", ("broker.example", 9093))]
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+        gate.set()
+        await client.close()
         assert _admitted(evidence) == []
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None

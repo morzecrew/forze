@@ -273,7 +273,6 @@ class RabbitMQClient(RabbitMQClientPort):
 
             if cancelled is None:
                 self.__pending_channel = None
-                forget = True
                 connection = self.__connection
 
                 try:
@@ -287,6 +286,7 @@ class RabbitMQClient(RabbitMQClientPort):
                 if cancelled is None:
                     self.__connection = None
                     logger.trace("RabbitMQ connection closed")
+                    forget = True
 
                 # A fresh connection must re-declare the DLX topology, and a fresh run
                 # should surface the no-poison-sink warning again.
