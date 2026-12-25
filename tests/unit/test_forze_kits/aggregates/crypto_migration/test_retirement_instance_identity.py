@@ -766,6 +766,79 @@ async def test_absent_provider_consumes_only_unconsumed_rows() -> None:
     await store._consume_row(rows[0])
 
 
+@pytest.mark.parametrize("observed_instance", [None, "instance-1"])
+async def test_absent_provider_consumes_a_started_row(observed_instance: str | None) -> None:
+    """Any started row observed absent is terminal, including provisioner-style absent."""
+
+    store, _ = _store()
+    started, token = await _started(store, "absent-started", "instance-1")
+
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id="absent-started"),
+            key_instance=observed_instance,
+            present=False,
+        )
+        is False
+    )
+    row = await store.find_retirement("absent-started", "instance-1")
+    assert row is not None and row.id == started.id
+    assert row.consumed is True
+    assert row.claimed is False
+    assert row.claim_token != token and row.claim_token is None
+    assert row.operation_started is False
+    assert row.pending_retirement is False
+
+
+async def test_absent_provider_consumes_a_row_started_by_a_racing_begin() -> None:
+    """A begin committed before a conflicting absent consume is still consumed."""
+
+    store, _ = _store()
+    await _approved(store, "absent-race", "instance-1")
+    real = store.command
+    conflicts = 0
+
+    class _BeginBeforeAbsentConsume:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real, name)
+
+        async def update(self, row_id: str, rev: Any, update: Any, merge: bool = False) -> Any:
+            nonlocal conflicts
+            if getattr(update, "consumed", None) is True and conflicts == 0:
+                conflicts += 1
+                await real.update(
+                    row_id,
+                    rev,
+                    CryptoMigrationRecordUpdate(
+                        claimed=True,
+                        claim_token="racing-token",
+                        operation_started=True,
+                        updated_at=datetime.now(UTC),
+                    ),
+                    merge=False,
+                )
+                raise exc.concurrency("race", code="revision_mismatch")
+            return await real.update(row_id, rev, update, merge=merge)
+
+    raced = MigrationRecordStore(query=store.query, command=_BeginBeforeAbsentConsume())
+    assert (
+        await build_retirement_proof(raced)(
+            KeyRef(key_id="absent-race"),
+            key_instance="instance-1",
+            present=False,
+        )
+        is False
+    )
+    assert conflicts == 1
+    row = await store.find_retirement("absent-race", "instance-1")
+    assert row is not None
+    assert row.consumed is True
+    assert row.claimed is False
+    assert row.claim_token is None
+    assert row.operation_started is False
+    assert row.pending_retirement is False
+
+
 async def test_legacy_promotion_retries_a_cas_conflict() -> None:
     store, _ = _store()
     await _approved(store, "legacy-race")

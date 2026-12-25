@@ -527,15 +527,20 @@ class MigrationRecordStore:
             claim_tokens.set(tokens)
         return passed
 
-    async def _consume_row(self, row: CryptoMigrationRecord) -> bool:
-        """Consume *row* unless it is already terminal or holds a started claim."""
+    async def _consume_row(
+        self,
+        row: CryptoMigrationRecord,
+        *,
+        allow_started: bool = False,
+    ) -> bool:
+        """Consume *row* unless terminal or, by default, started."""
 
         current = row
 
         for _ in range(_CAS_ATTEMPTS):
             if current.consumed:
                 return True
-            if current.operation_started:
+            if current.operation_started and not allow_started:
                 return False
 
             try:
@@ -611,7 +616,7 @@ class MigrationRecordStore:
             if not present:
                 for row in rows:
                     if not row.consumed:
-                        await self._consume_row(row)
+                        await self._consume_row(row, allow_started=True)
                 return False, None
 
             target: CryptoMigrationRecord | None
