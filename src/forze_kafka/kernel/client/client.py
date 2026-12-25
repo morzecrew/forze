@@ -5,9 +5,9 @@ require_kafka()
 # ....................... #
 
 import asyncio
+import contextlib
 import ssl
-from collections.abc import Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, final
 
 import attrs
@@ -23,7 +23,7 @@ from forze.application.contracts.transport import (
     TransportLeg,
 )
 from forze.base.exceptions import CoreException, exc
-from forze.base.primitives import GuardedLifecycle
+from forze.base.primitives import GuardedLifecycle, RetainedHandle, RetainedHandleLedger
 
 from .. import transport
 from .._logger import logger
@@ -36,6 +36,41 @@ from .value_objects import KafkaConfig
 
 _ConsumerKey = tuple[str, str, tuple[str, ...]]
 """Pool key for a data-plane consumer: ``(group, member, sorted topics)``."""
+
+_STARTING = "starting"
+_READY = "ready"
+_CLOSING = "closing"
+_FAILED = "failed"
+_CLOSED = "closed"
+
+
+@attrs.define(slots=True, eq=False)
+class _KafkaGeneration:
+    """One set of resources started under one evidence token."""
+
+    guard: TransportGuard
+    state: str = _STARTING
+    bindings: list[TransportGuard] = attrs.field(factory=list)
+    producer: Any = None
+    admin: Any = None
+    consumers: dict[_ConsumerKey, Any] = attrs.field(factory=dict)
+    leases: int = 0
+    leases_idle: asyncio.Event = attrs.field(factory=asyncio.Event)
+    seeded: bool = False
+    ledger: RetainedHandleLedger = attrs.field(
+        default=attrs.Factory(
+            lambda self: RetainedHandleLedger(owner=self),
+            takes_self=True,
+        ),
+        init=False,
+    )
+
+    def __attrs_post_init__(self) -> None:
+        self.leases_idle.set()
+
+    def bind(self, guard: TransportGuard) -> None:
+        if not any(existing is guard for existing in self.bindings):
+            self.bindings.append(guard)
 
 
 # ....................... #
@@ -64,6 +99,8 @@ class KafkaClient(KafkaClientPort):
     __admin: AIOKafkaAdminClient | None = attrs.field(default=None, init=False)
     __consumers: dict[_ConsumerKey, AIOKafkaConsumer] = attrs.field(factory=dict, init=False)
     __consumer_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+    __generations: list[_KafkaGeneration] = attrs.field(factory=list, init=False)
+    __active: _KafkaGeneration | None = attrs.field(default=None, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __opened: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; each later guard's leg derives from it."""
@@ -121,6 +158,13 @@ class KafkaClient(KafkaClientPort):
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
             context = transport.context(config, policy)
+            generation = _KafkaGeneration(
+                guard=guard,
+                bindings=[],
+            )
+            generation.bind(guard)
+            self.__attach_ledger(generation)
+            self.__generations.append(generation)
 
             try:
                 leg = transport.admit(
@@ -130,16 +174,8 @@ class KafkaClient(KafkaClientPort):
                     target=transport_target,
                     policy=policy,
                     context=context,
-                    owner=id(self),
+                    owner=generation,
                 )
-                self.__opened = self.__leg = leg
-                self.__guard = self.__consumer_guard = guard
-                self.__ca_file = guard.policy.ca_file
-                opened = True
-                self.__bootstrap = bootstrap_servers
-                self.__config = config
-                self.__ssl_context = context
-
                 producer = AIOKafkaProducer(
                     bootstrap_servers=bootstrap_servers,
                     acks=config.acks,
@@ -147,41 +183,67 @@ class KafkaClient(KafkaClientPort):
                     compression_type=config.compression_type,
                     linger_ms=config.linger_ms,
                     request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
-                    **self.__security_kwargs(),
+                    **self.__security_kwargs(config, context),
+                )
+                generation.producer = producer
+                self.__track_resource(
+                    generation,
+                    producer,
+                    "producer",
+                    producer.stop,
+                    "Kafka initialize: producer stop",
                 )
                 admin = AIOKafkaAdminClient(
                     bootstrap_servers=bootstrap_servers,
                     request_timeout_ms=int(config.request_timeout.total_seconds() * 1000),
-                    **self.__security_kwargs(),
+                    **self.__security_kwargs(config, context),
+                )
+                generation.admin = admin
+                self.__track_resource(
+                    generation,
+                    admin,
+                    "admin",
+                    admin.close,
+                    "Kafka initialize: admin close",
                 )
 
                 await producer.start()
-                try:
-                    await admin.start()
-                except BaseException:  # pragma: no cover - admin start is an infra fault
-                    # Roll back the started producer so a failed init leaves no live
-                    # client behind and the ready check stays False.
-                    with suppress(Exception):
-                        await producer.stop()
-                    raise
+                await admin.start()
 
             except BaseException:
-                guard.forget(id(self))
+                generation.state = _FAILED
+                generation.producer = None
+                generation.admin = None
+                self.__start_generation_releases(generation)
                 raise
 
-            # Publish both only once both started — the ready lambda then flips.
+            generation.state = _READY
+            self.__active = generation
             self.__producer = producer
             self.__admin = admin
+            self.__consumers = generation.consumers
+            self.__opened = self.__leg = leg
+            self.__guard = self.__consumer_guard = guard
+            self.__ca_file = guard.policy.ca_file
+            self.__bootstrap = bootstrap_servers
+            self.__config = config
+            self.__ssl_context = context
+            opened = True
 
             logger.trace("Kafka client started")
 
         await self.__lifecycle.initialize(
             setup,
-            ready=lambda: self.__producer is not None,
+            ready=self.__is_ready,
         )
 
         # Opened by an earlier call: a guard this one brings judges the open leg too.
-        if not opened and transport_guard is not None and self.__opened is not None:
+        if (
+            not opened
+            and transport_guard is not None
+            and self.__opened is not None
+            and self.__active is not None
+        ):
             # A probe under this guard trusts its policy's CA file, not the one the open client's
             # context was built with, so it measures that client only where the two agree.
             anchored = transport_guard.policy.ca_file == self.__ca_file
@@ -191,17 +253,51 @@ class KafkaClient(KafkaClientPort):
                 accepts_context=self.__opened.accepts_context and anchored,
             )
             previous = self.__guard
+            generation = self.__active
             self.__leg = leg
             self.__consumer_guard = transport_guard
 
             with previous.changing(transport_guard):
                 transport_guard.check(leg)
+                generation.bind(transport_guard)
+                transport_guard.admit(leg, owner=generation, context=self.__ssl_context)
 
-                if transport_guard is not previous:
-                    previous.forget(id(self))
-
-                transport_guard.admit(leg, owner=id(self), context=self.__ssl_context)
             self.__guard = transport_guard
+            generation.guard = transport_guard
+
+    # ....................... #
+
+    def __is_ready(self) -> bool:
+        active = self.__active
+        return (
+            active is not None
+            and active.state == _READY
+            and self.__producer is not None
+            and self.__admin is not None
+        )
+
+    # ....................... #
+
+    def __require_active_generation(self) -> _KafkaGeneration:
+        if not self.__is_ready() or self.__active is None:
+            raise exc.configuration("Kafka client is not initialized")
+
+        return self.__active
+
+    # ....................... #
+
+    def __acquire_lease(self, generation: _KafkaGeneration) -> None:
+        generation.leases += 1
+        generation.leases_idle.clear()
+
+    # ....................... #
+
+    def __release_lease(self, generation: _KafkaGeneration) -> None:
+        generation.leases = max(0, generation.leases - 1)
+
+        if generation.leases == 0:
+            generation.leases_idle.set()
+            self.__finalize_closed_generations()
 
     # ....................... #
 
@@ -215,11 +311,12 @@ class KafkaClient(KafkaClientPort):
         if self.__leg is None:
             return
 
+        generation = self.__require_active_generation()
         guard = self.__consumer_guard
+        generation.bind(guard)
 
         try:
-            guard.admit(self.__leg, owner=id(self), context=self.__ssl_context)
-
+            guard.admit(self.__leg, owner=generation, context=self.__ssl_context)
             return
 
         except CoreException as error:
@@ -236,7 +333,7 @@ class KafkaClient(KafkaClientPort):
             target=self.__leg.target,
             policy=guard.policy_for(self.__leg.target),
             context=self.__ssl_context,
-            owner=id(self),
+            owner=generation,
             anchored=anchored,
             skip={(self.__leg.host or "", self.__leg.port)},
         )
@@ -248,51 +345,336 @@ class KafkaClient(KafkaClientPort):
 
     # ....................... #
 
+    def __ensure_seeded_generation(self) -> None:
+        """Create the generation backing a client populated directly in a test."""
+
+        if self.__active is not None and not self.__active.seeded:
+            return
+
+        if self.__active is not None and self.__active.seeded:
+            active = self.__active
+            active.guard = self.__guard
+            active.bind(self.__guard)
+            active.bind(self.__consumer_guard)
+
+            if self.__producer is not None and active.producer is None:
+                active.producer = self.__producer
+            if self.__admin is not None and active.admin is None:
+                active.admin = self.__admin
+            if self.__consumers and active.consumers is not self.__consumers:
+                active.consumers = self.__consumers
+            return
+
+        if (
+            self.__producer is None
+            and self.__admin is None
+            and not self.__consumers
+            and self.__guard is DEFAULT_TRANSPORT_GUARD
+            and self.__consumer_guard is DEFAULT_TRANSPORT_GUARD
+        ):
+            return
+
+        generation = _KafkaGeneration(
+            guard=self.__guard,
+            state=_READY,
+            producer=self.__producer,
+            admin=self.__admin,
+            consumers=self.__consumers,
+            seeded=True,
+        )
+        generation.bind(self.__guard)
+        generation.bind(self.__consumer_guard)
+        self.__generations.append(generation)
+        self.__active = generation
+
+    # ....................... #
+
+    def __attach_ledger(self, generation: _KafkaGeneration) -> None:
+        generation.ledger.on_change = self.__on_handle_change
+
+    # ....................... #
+
+    def __on_handle_change(self, _handle: RetainedHandle) -> None:
+        self.__finalize_closed_generations()
+
+    # ....................... #
+
+    def __track_resource(
+        self,
+        generation: _KafkaGeneration,
+        resource: object,
+        kind: str,
+        operation: Callable[[], Awaitable[None]],
+        description: str,
+    ) -> RetainedHandle:
+        existing = generation.ledger.get(resource)
+
+        if existing is not None:
+            return existing
+
+        if generation.state == _CLOSED or generation not in self.__generations:
+            raise RuntimeError("cannot track a Kafka resource on a closed generation")
+
+        self.__attach_ledger(generation)
+
+        async def release() -> bool:
+            return await self.__release_resource(resource, operation, description)
+
+        return generation.ledger.track(
+            resource,
+            kind,
+            release,
+            description=description,
+        )
+
+    # ....................... #
+
+    async def __release_resource(
+        self,
+        resource: object,
+        operation: Callable[[], Awaitable[None]],
+        description: str,
+    ) -> bool:
+        try:
+            continuation = await self.__continue_release(resource)
+
+            if continuation is None:
+                await operation()
+            elif not continuation:
+                logger.warning("%s: no safe continuation for latched resource", description)
+                return False
+
+        except asyncio.CancelledError:
+            logger.warning("%s was interrupted", description)
+            return False
+
+        except BaseException:  # pragma: no cover - close must never raise
+            logger.warning("%s failed", description, exc_info=True)
+            return False
+
+        return True
+
+    # ....................... #
+
+    def __adopt_views(self, generation: _KafkaGeneration) -> None:
+        if generation.producer is not None:
+            producer = generation.producer
+            self.__track_resource(
+                generation,
+                producer,
+                "producer",
+                producer.stop,
+                "Kafka close: producer stop",
+            )
+            generation.producer = None
+            if self.__producer is producer:
+                self.__producer = None
+
+        if generation.admin is not None:
+            admin = generation.admin
+            self.__track_resource(
+                generation,
+                admin,
+                "admin",
+                admin.close,
+                "Kafka close: admin close",
+            )
+            generation.admin = None
+            if self.__admin is admin:
+                self.__admin = None
+
+        for consumer in list(generation.consumers.values()):
+            self.__track_resource(
+                generation,
+                consumer,
+                "consumer",
+                consumer.stop,
+                "Kafka close: consumer stop",
+            )
+
+    # ....................... #
+
+    async def __continue_release(self, resource: object) -> bool | None:
+        """Continue a latched aiokafka close, or ``None`` when there is no safe continuation."""
+
+        if not getattr(resource, "_closed", False):
+            return None
+
+        if hasattr(resource, "_sender"):
+            sender = getattr(resource, "_sender", None)
+            accumulator = getattr(resource, "_message_accumulator", None)
+
+            if sender is not None:
+                tasks: list[asyncio.Task[Any]] = []
+                sender_task = getattr(sender, "sender_task", None)
+
+                if accumulator is not None:
+                    tasks.append(asyncio.create_task(accumulator.close()))
+
+                if sender_task is not None:
+                    tasks.append(sender_task)
+
+                if tasks:
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+
+                await sender.close()
+
+            client = getattr(resource, "client", None) or getattr(resource, "_client", None)
+            if client is None:
+                return False
+            await client.close()
+            return True
+
+        if hasattr(resource, "_coordinator") or hasattr(resource, "_fetcher"):
+            closed_any = False
+
+            for name in ("_coordinator", "_fetcher", "_client"):
+                component = getattr(resource, name, None)
+                if component is None:
+                    continue
+                closed_any = True
+                await component.close()
+
+            return closed_any
+
+        if hasattr(resource, "_client"):
+            client = getattr(resource, "_client", None)
+            if client is None:
+                return False
+            await client.close()
+            return True
+
+        return False
+
+    # ....................... #
+
+    def __start_generation_releases(self, generation: _KafkaGeneration) -> None:
+        handles = generation.ledger.live()
+
+        for handle in handles:
+            generation.ledger.attempt(handle)
+
+        if not handles:
+            self.__finalize_closed_generations()
+
+    # ....................... #
+
+    def __generation_has_handles(self, generation: _KafkaGeneration) -> bool:
+        return generation.leases > 0 or generation.ledger.has_live()
+
+    # ....................... #
+
+    def __finalize_closed_generations(self) -> None:
+        for generation in list(self.__generations):
+            if generation.state not in (_CLOSING, _FAILED):
+                continue
+
+            if self.__generation_has_handles(generation):
+                continue
+
+            generation.state = _CLOSED
+
+            for guard in list(generation.bindings):
+                guard.forget(generation)
+            self.__generations.remove(generation)
+
+            if self.__active is generation:
+                self.__active = None
+
+    # ....................... #
+
     async def __teardown(self) -> None:
+        self.__ensure_seeded_generation()
+        generations = list(self.__generations)
         cancelled: asyncio.CancelledError | None = None
-        forget = True
+        failed_generations: set[_KafkaGeneration] = set()
+        failed_handles: set[int] = set()
+
+        for generation in generations:
+            self.__attach_ledger(generation)
+            self.__adopt_views(generation)
+
+        for generation in generations:
+            generation.state = _CLOSING
+
+        # Close waits only for resource-creating/admitting leases; pure I/O abandons.
+        for generation in generations:
+            try:
+                await generation.leases_idle.wait()
+            except asyncio.CancelledError as error:
+                cancelled = error
+                break
+
+        if cancelled is not None:
+            self.__resolve_generation_states(generations, failed_generations)
+            raise cancelled
+
         try:
             try:
                 async with self.__consumer_lock:
-                    consumers = list(self.__consumers.values())
-                    self.__consumers.clear()
-            except asyncio.CancelledError:
-                forget = False
+                    consumers = [
+                        (generation, key, consumer)
+                        for generation in generations
+                        for key, consumer in list(generation.consumers.items())
+                    ]
+            except asyncio.CancelledError as error:
+                cancelled = error
                 raise
 
-            for consumer in consumers:
+            for generation, key, consumer in consumers:
                 try:
-                    await consumer.stop()
-                except asyncio.CancelledError:
-                    forget = False
-                    raise
-                except Exception:  # pragma: no cover - close must never raise
-                    logger.warning("Kafka close: consumer stop failed", exc_info=True)
+                    async with self.__consumer_lock:
+                        if generation.consumers.get(key) is consumer:
+                            del generation.consumers[key]
 
-            if self.__producer is not None:
-                try:
-                    await self.__producer.stop()
+                    if generation is self.__active:
+                        self.__consumers = generation.consumers
                 except asyncio.CancelledError as error:
                     cancelled = error
-                except Exception:  # pragma: no cover - close must never raise
-                    logger.warning("Kafka close: producer stop failed", exc_info=True)
-                self.__producer = None
+                    raise
 
-            if self.__admin is not None:
+                handle = generation.ledger.get(consumer)
+                if handle is None:
+                    handle = self.__track_resource(
+                        generation,
+                        consumer,
+                        "consumer",
+                        consumer.stop,
+                        "Kafka close: consumer stop",
+                    )
+
+                task = generation.ledger.attempt(handle)
                 try:
-                    await self.__admin.close()
+                    released = await asyncio.shield(task)
                 except asyncio.CancelledError as error:
-                    cancelled = cancelled or error
-                except Exception:  # pragma: no cover - close must never raise
-                    logger.warning("Kafka close: admin close failed", exc_info=True)
-                self.__admin = None
+                    cancelled = error
+                    raise
+
+                if not released:
+                    failed_handles.add(id(handle))
+                    failed_generations.add(generation)
+
+            def eligible(candidate: RetainedHandle) -> bool:
+                return id(candidate) not in failed_handles
+
+            def on_failure(candidate: RetainedHandle) -> None:
+                failed_handles.add(id(candidate))
+
+                if isinstance(candidate.token, _KafkaGeneration):
+                    failed_generations.add(candidate.token)
+
+            for generation in generations:
+                try:
+                    await generation.ledger.drain(
+                        eligible=eligible,
+                        on_failure=on_failure,
+                    )
+                except asyncio.CancelledError as error:
+                    cancelled = error
+                    break
 
         finally:
-            if forget:
-                self.__guard.forget(id(self))
-
-                if self.__consumer_guard is not self.__guard:
-                    self.__consumer_guard.forget(id(self))
+            self.__resolve_generation_states(generations, failed_generations)
 
         if cancelled is not None:
             raise cancelled
@@ -301,18 +683,35 @@ class KafkaClient(KafkaClientPort):
 
     # ....................... #
 
-    def __security_kwargs(self) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"security_protocol": self.__config.security_protocol}
+    def __resolve_generation_states(
+        self,
+        generations: Sequence[_KafkaGeneration],
+        failed_generations: set[_KafkaGeneration],
+    ) -> None:
+        for generation in generations:
+            if generation in failed_generations:
+                generation.state = _FAILED
 
-        if self.__ssl_context is not None:
-            kwargs["ssl_context"] = self.__ssl_context
+        self.__finalize_closed_generations()
 
-        if self.__config.sasl_mechanism is not None:  # pragma: no cover - needs a SASL broker
-            kwargs["sasl_mechanism"] = self.__config.sasl_mechanism
-            kwargs["sasl_plain_username"] = self.__config.sasl_plain_username
+    # ....................... #
+
+    @staticmethod
+    def __security_kwargs(
+        config: KafkaConfig,
+        ssl_context: ssl.SSLContext | None = None,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"security_protocol": config.security_protocol}
+
+        if ssl_context is not None:
+            kwargs["ssl_context"] = ssl_context
+
+        if config.sasl_mechanism is not None:  # pragma: no cover - needs a SASL broker
+            kwargs["sasl_mechanism"] = config.sasl_mechanism
+            kwargs["sasl_plain_username"] = config.sasl_plain_username
             kwargs["sasl_plain_password"] = (
-                self.__config.sasl_plain_password.get_secret_value()
-                if self.__config.sasl_plain_password is not None
+                config.sasl_plain_password.get_secret_value()
+                if config.sasl_plain_password is not None
                 else None
             )
 
@@ -321,10 +720,10 @@ class KafkaClient(KafkaClientPort):
     # ....................... #
 
     def __require_producer(self) -> AIOKafkaProducer:
-        if self.__producer is None:
+        if not self.__is_ready():
             raise exc.configuration("Kafka client is not initialized")
 
-        return self.__producer
+        return self.__producer  # type: ignore[return-value]
 
     # ....................... #
     # Data plane
@@ -361,49 +760,80 @@ class KafkaClient(KafkaClientPort):
         listener: ConsumerRebalanceListener | None = None,
     ) -> AIOKafkaConsumer:
         key: _ConsumerKey = (group, member, tuple(sorted(topics)))
+        generation = self.__require_active_generation()
+        self.__acquire_lease(generation)
 
-        async with self.__consumer_lock:
-            cached = self.__consumers.get(key)
+        try:
+            async with self.__consumer_lock:
+                cached = generation.consumers.get(key)
 
-        if cached is not None:
-            return cached
+            if generation.state != _READY or self.__active is not generation:
+                raise exc.configuration("Kafka client is not initialized")
 
-        self.__admit_consumer()
-        consumer = AIOKafkaConsumer(
-            bootstrap_servers=self.__bootstrap,
-            group_id=group,
-            client_id=member,
-            enable_auto_commit=False,
-            auto_offset_reset=auto_offset_reset or self.__config.auto_offset_reset,
-            max_poll_records=(
-                max_poll_records if max_poll_records is not None else self.__config.max_poll_records
-            ),
-            request_timeout_ms=int(self.__config.request_timeout.total_seconds() * 1000),
-            **self.__security_kwargs(),
-        )
-        # Subscribe explicitly (not via the constructor's ``*topics``) so a
-        # rebalance *listener* rides the subscription: on assign the offset-log
-        # consumer rewinds to committed, on revoke it drops stale routing — a
-        # routine rebalance then never crashes the commit or skips records.
-        consumer.subscribe(topics=list(topics), listener=listener)
+            if cached is not None:
+                return cached
 
-        # Bind the live consumer so the listener's assignment seek can act on it;
-        # done before start so the first group join already sees it.
-        if isinstance(listener, KafkaCommitRebalanceListener):
-            listener.consumer = consumer
+            self.__admit_consumer()
+            consumer = AIOKafkaConsumer(
+                bootstrap_servers=self.__bootstrap,
+                group_id=group,
+                client_id=member,
+                enable_auto_commit=False,
+                auto_offset_reset=auto_offset_reset or self.__config.auto_offset_reset,
+                max_poll_records=(
+                    max_poll_records
+                    if max_poll_records is not None
+                    else self.__config.max_poll_records
+                ),
+                request_timeout_ms=int(self.__config.request_timeout.total_seconds() * 1000),
+                **self.__security_kwargs(self.__config, self.__ssl_context),
+            )
+            handle = self.__track_resource(
+                generation,
+                consumer,
+                "consumer",
+                consumer.stop,
+                "Kafka get_consumer: consumer stop",
+            )
 
-        # Start outside the lock so an unrelated consumer's slow start does not
-        # serialize others; a concurrent racer for the same key is de-duplicated.
-        await consumer.start()
+            try:
+                # Subscribe explicitly (not via the constructor's ``*topics``) so a
+                # rebalance *listener* rides the subscription: on assign the offset-log
+                # consumer rewinds to committed, on revoke it drops stale routing — a
+                # routine rebalance then never crashes the commit or skips records.
+                consumer.subscribe(topics=list(topics), listener=listener)
 
-        async with self.__consumer_lock:
-            winner = self.__consumers.setdefault(key, consumer)
+                # Bind the live consumer so the listener's assignment seek can act on it;
+                # done before start so the first group join already sees it.
+                if isinstance(listener, KafkaCommitRebalanceListener):
+                    listener.consumer = consumer
 
-        if winner is not consumer:  # pragma: no cover - concurrent same-key race
-            with suppress(Exception):
-                await consumer.stop()
+                # Start outside the lock so an unrelated consumer's slow start does not
+                # serialize others; a concurrent racer for the same key is de-duplicated.
+                await consumer.start()
 
-        return winner
+                if generation.state != _READY or self.__active is not generation:
+                    raise exc.configuration("Kafka client is not initialized")
+
+                async with self.__consumer_lock:
+                    winner = generation.consumers.setdefault(key, consumer)
+
+                if winner is not consumer:  # pragma: no cover - concurrent same-key race
+                    await asyncio.shield(generation.ledger.attempt(handle))
+
+                return winner
+
+            except asyncio.CancelledError:
+                generation.ledger.attempt(handle)
+                raise
+
+            except BaseException:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(generation.ledger.attempt(handle))
+                raise
+
+        finally:
+            self.__release_lease(generation)
 
     # ....................... #
 
@@ -417,15 +847,52 @@ class KafkaClient(KafkaClientPort):
         second failure would take the original one down with it.
         """
 
+        self.__ensure_seeded_generation()
+        owning_generation: _KafkaGeneration | None = None
+        handle: RetainedHandle | None = None
+
+        for generation in list(self.__generations):
+            found = generation.ledger.get(consumer)
+            if found is not None:
+                owning_generation = generation
+                handle = found
+                break
+
+        if handle is None:
+            for generation in list(self.__generations):
+                in_view = any(pooled is consumer for pooled in generation.consumers.values()) or (
+                    generation is self.__active
+                    and any(pooled is consumer for pooled in self.__consumers.values())
+                )
+
+                if not in_view:
+                    continue
+
+                handle = self.__track_resource(
+                    generation,
+                    consumer,
+                    "consumer",
+                    consumer.stop,
+                    "Kafka discard_consumer: consumer stop",
+                )
+                owning_generation = generation
+                break
+
+        if handle is None or owning_generation is None:
+            return
+
         async with self.__consumer_lock:
-            for key in [k for k, pooled in self.__consumers.items() if pooled is consumer]:
+            for generation in list(self.__generations):
+                for key in [
+                    key for key, pooled in generation.consumers.items() if pooled is consumer
+                ]:
+                    del generation.consumers[key]
+
+            for key in [key for key, pooled in self.__consumers.items() if pooled is consumer]:
                 del self.__consumers[key]
 
-        try:
-            await consumer.stop()
-
-        except Exception:  # pragma: no cover - discarding must never raise
-            logger.warning("Kafka discard_consumer: consumer stop failed", exc_info=True)
+        task = owning_generation.ledger.attempt(handle)
+        await asyncio.shield(task)
 
     # ....................... #
 
@@ -435,22 +902,51 @@ class KafkaClient(KafkaClientPort):
         *,
         group: str | None = None,
     ) -> AIOKafkaConsumer:
-        self.__admit_consumer()
-        consumer = AIOKafkaConsumer(
-            bootstrap_servers=self.__bootstrap,
-            group_id=group,
-            enable_auto_commit=False,
-            request_timeout_ms=int(self.__config.request_timeout.total_seconds() * 1000),
-            **self.__security_kwargs(),
-        )
-        await consumer.start()
+        generation = self.__require_active_generation()
+        self.__acquire_lease(generation)
 
-        return consumer
+        try:
+            self.__admit_consumer()
+            consumer = AIOKafkaConsumer(
+                bootstrap_servers=self.__bootstrap,
+                group_id=group,
+                enable_auto_commit=False,
+                request_timeout_ms=int(self.__config.request_timeout.total_seconds() * 1000),
+                **self.__security_kwargs(self.__config, self.__ssl_context),
+            )
+            handle = self.__track_resource(
+                generation,
+                consumer,
+                "consumer",
+                consumer.stop,
+                "Kafka new_transient_consumer: consumer stop",
+            )
+
+            try:
+                await consumer.start()
+
+                if generation.state != _READY or self.__active is not generation:
+                    raise exc.configuration("Kafka client is not initialized")
+
+                generation.ledger.transfer(handle)
+                return consumer
+
+            except asyncio.CancelledError:
+                generation.ledger.attempt(handle)
+                raise
+
+            except BaseException:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(generation.ledger.attempt(handle))
+                raise
+
+        finally:
+            self.__release_lease(generation)
 
     # ....................... #
 
     async def admin(self) -> AIOKafkaAdminClient:
-        if self.__admin is None:
+        if not self.__is_ready() or self.__admin is None:
             raise exc.configuration("Kafka client is not initialized")
 
         return self.__admin
@@ -466,4 +962,4 @@ class KafkaClient(KafkaClientPort):
     # ....................... #
 
     async def health(self) -> tuple[str, bool]:
-        return ("Kafka", self.__producer is not None)
+        return ("Kafka", self.__is_ready())

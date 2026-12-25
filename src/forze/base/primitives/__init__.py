@@ -93,6 +93,7 @@ from .projection import (
     projection_roots,
 )
 from .quantile import P2Quantile, WindowedP2Quantile
+from .retained_handles import RetainedHandle, RetainedHandleLedger
 from .runtime import RuntimeVar
 from .selector import StrKeySelector, str_key_selector
 from .sequence import AbstractSequence
@@ -174,6 +175,8 @@ __all__ = [
     "connection_string_fingerprint",
     "BoundedLruMap",
     "GuardedLifecycle",
+    "RetainedHandle",
+    "RetainedHandleLedger",
     "GuardedLruRegistry",
     "SimpleLruRegistry",
     "ContextScopedResource",

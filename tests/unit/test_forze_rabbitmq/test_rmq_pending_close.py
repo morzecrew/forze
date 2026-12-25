@@ -20,9 +20,7 @@ from forze_rabbitmq.kernel.client.value_objects import RabbitMQConfig
 class _FakePendingMessage:
     """Stand-in for an unacked aio_pika incoming message."""
 
-    def __init__(
-        self, message_id: str, *, fail_nack: bool = False, fail_ack: bool = False
-    ) -> None:
+    def __init__(self, message_id: str, *, fail_nack: bool = False, fail_ack: bool = False) -> None:
         self.message_id = message_id
         self.delivery_tag = 1
         self.fail_nack = fail_nack
@@ -110,10 +108,8 @@ class TestCloseNacksPending:
         assert channel.closed is True
 
     @pytest.mark.asyncio
-    async def test_close_survives_nack_failures(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A failing nack is logged, never raised, and never blocks others."""
+    async def test_close_survives_nack_failures(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A failing nack is logged, never raised, and cleared by the completed close."""
         stub = _LoggerStub()
         monkeypatch.setattr(
             "forze_rabbitmq.kernel.client.client.logger",
@@ -334,28 +330,28 @@ class TestPendingWatermark:
         assert len(stub.warnings) == 1
 
     @pytest.mark.asyncio
-    async def test_warning_rearms_after_map_drains(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_warning_rearms_after_map_drains(self, monkeypatch: pytest.MonkeyPatch) -> None:
         stub = _LoggerStub()
         monkeypatch.setattr("forze_rabbitmq.kernel.client.client.logger", stub)
 
         client = self._client_with_watermark(4)
         register = client._RabbitMQClient__register_pending_batch  # type: ignore[attr-defined]
-        drop = client._RabbitMQClient__drop_pending_many  # type: ignore[attr-defined]
+        drop = client._RabbitMQClient__drop_pending_entry_if_same  # type: ignore[attr-defined]
 
-        ids = await register("q", [_FakePendingMessage(f"m{i}") for i in range(5)], 0)
+        raws = [_FakePendingMessage(f"m{i}") for i in range(5)]
+        ids = await register("q", raws, 0)
+        assert ids is not None
         assert len(stub.warnings) == 1
 
-        await drop(ids)  # drains to zero -> re-arms
+        for message_id in ids:
+            entry = client._RabbitMQClient__pending[message_id]  # type: ignore[attr-defined]
+            assert await drop(message_id, entry) is True  # drains to zero -> re-arms
 
         await register("q", [_FakePendingMessage(f"n{i}") for i in range(5)], 0)
         assert len(stub.warnings) == 2
 
     @pytest.mark.asyncio
-    async def test_no_warning_below_watermark(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_no_warning_below_watermark(self, monkeypatch: pytest.MonkeyPatch) -> None:
         stub = _LoggerStub()
         monkeypatch.setattr("forze_rabbitmq.kernel.client.client.logger", stub)
 
@@ -437,15 +433,21 @@ class TestCloseCountedRequeue:
         pending["a2"] = ("qa", m_a2)
         pending["b1"] = ("qb", m_b)
 
-        counted = AsyncMock()
+        async def requeue(queue: str, raws: list[Any], **kwargs: Any) -> list[bool]:
+            on_published = kwargs.get("on_published")
+            if on_published is not None:
+                for raw in raws:
+                    on_published(raw)
+            return [True for _ in raws]
+
+        counted = AsyncMock(side_effect=requeue)
         client._RabbitMQClient__requeue_counted = counted  # type: ignore[attr-defined]
 
         await client.close()
 
         # Grouped per queue; the plain broker nack path is never taken.
         by_queue = {
-            call.args[0]: [m.message_id for m in call.args[1]]
-            for call in counted.await_args_list
+            call.args[0]: [m.message_id for m in call.args[1]] for call in counted.await_args_list
         }
         assert by_queue == {"qa": ["a1", "a2"], "qb": ["b1"]}
         assert m_a1.nack_calls == [] and m_a2.nack_calls == [] and m_b.nack_calls == []
