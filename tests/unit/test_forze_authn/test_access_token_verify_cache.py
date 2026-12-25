@@ -6,7 +6,7 @@ import secrets
 import subprocess
 import sys
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -225,6 +225,27 @@ class _SlowSigner:
 
     async def verification_key(self) -> Any:
         self.clock.advance(self.delay)
+        return self.secret
+
+    async def public_jwk(self) -> dict[str, Any] | None:
+        return None
+
+
+@attrs.define(slots=True)
+class _HookedSigner:
+    """An HS256 signer that runs *hook* inside ``verification_key()``, mid-check."""
+
+    secret: bytes
+    hook: Callable[[], None] | None = None
+    kid: str | None = None
+    algorithm: str = "HS256"
+
+    async def sign(self, signing_input: bytes) -> bytes:
+        return await Hs256Signer(secret=self.secret).sign(signing_input)
+
+    async def verification_key(self) -> Any:
+        if self.hook is not None:
+            self.hook()
         return self.secret
 
     async def public_jwk(self) -> dict[str, Any] | None:
@@ -658,6 +679,155 @@ def _hs256_policy(epoch: int) -> CryptoPolicy:
             "verify": frozenset({SuiteId("jws/hs256")}),
         },
     )
+
+
+def _floor(clock: _Clock, **record: Any) -> SecurityFloorState:
+    floor = SecurityFloorState(declared=0, policy_epoch=1)
+    floor.apply(floor_record(1, **record), now=clock.wall)
+    return floor
+
+
+async def test_a_withdrawal_during_the_key_lookup_refuses_a_cached_hit(
+    clock: _Clock,
+    decodes: list[str],
+) -> None:
+    secret = secrets.token_bytes(32)
+    policy = _hs256_policy(epoch=1)
+    floor = _floor(clock)
+    signer = _HookedSigner(secret=secret)
+    svc = AccessTokenService(
+        signer=signer,
+        config=AccessTokenConfig(issuer="it", audience="api"),
+        policy=policy,
+        floor=floor,
+    )
+    token = await svc.issue_token(principal_id=uuid4())
+    await svc.verify_token(token)
+    assert len(decodes) == 1
+
+    def withdraw() -> None:
+        floor.observe(
+            floor_record(1, withdrawn={"verify": ["jws/hs256"]}),
+            now=clock.wall,
+        )
+
+    signer.hook = withdraw
+    with pytest.raises(CoreException) as caught:
+        await svc.verify_token(token)
+
+    assert caught.value.code == "invalid_access_token"
+    assert floor.revision == 1
+
+
+@pytest.mark.parametrize("first_call", [False, True], ids=["hit", "miss"])
+@pytest.mark.parametrize("scenario", ["withdrawal", "policy", "grant_expiry"])
+async def test_authorization_reflects_state_after_the_key_lookup(
+    clock: _Clock,
+    decodes: list[str],
+    scenario: str,
+    first_call: bool,
+) -> None:
+    secret = secrets.token_bytes(32)
+    signer = _HookedSigner(secret=secret)
+    policy: CryptoPolicy | None = _hs256_policy(epoch=1)
+    floor: SecurityFloorState | None = _floor(clock)
+
+    if scenario == "grant_expiry":
+        assert floor is not None
+        grant = RecoveryGrant(
+            readmit={"verify": ["jws/hs256"]},
+            granted_at=clock.wall,
+            expires_at=clock.wall + timedelta(seconds=10),
+            granted_by=uuid4(),
+            reason="restore",
+        )
+        floor = _floor(clock, withdrawn={"verify": ["jws/hs256"]}, grants=(grant,))
+
+    svc = AccessTokenService(
+        signer=signer,
+        config=AccessTokenConfig(issuer="it", audience="api"),
+        policy=policy,
+        floor=floor,
+    )
+    token = await svc.issue_token(principal_id=uuid4())
+
+    if not first_call:
+        await svc.verify_token(token)
+        assert len(decodes) == 1
+
+    def tighten() -> None:
+        if scenario == "withdrawal":
+            assert floor is not None
+            floor.observe(
+                floor_record(1, withdrawn={"verify": ["jws/hs256"]}),
+                now=clock.wall,
+            )
+        elif scenario == "policy":
+            svc.policy = CryptoPolicy(
+                name="app/1",
+                epoch=2,
+                suites={
+                    "issue": frozenset({SuiteId("jws/hs256")}),
+                    "verify": frozenset(),
+                },
+            )
+        else:
+            clock.advance(10)
+
+    signer.hook = tighten
+    with pytest.raises(CoreException) as caught:
+        await svc.verify_token(token)
+
+    assert caught.value.code == "invalid_access_token"
+
+
+async def test_a_cached_hit_is_revalidated_against_a_tighter_caller_policy(
+    clock: _Clock,
+    decodes: list[str],
+) -> None:
+    secret = secrets.token_bytes(32)
+    svc = AccessTokenService(
+        signer=Hs256Signer(secret=secret),
+        config=AccessTokenConfig(issuer="it", audience="api"),
+        policy=_hs256_policy(epoch=1),
+    )
+    token = await svc.issue_token(principal_id=uuid4())
+    await svc.verify_token(token)
+
+    tighter = CryptoPolicy(
+        name="app/1",
+        epoch=2,
+        suites={"issue": frozenset({SuiteId("jws/hs256")}), "verify": frozenset()},
+    )
+    with pytest.raises(CoreException) as caught:
+        await svc.verify_token(token, policy=tighter)
+
+    assert caught.value.code == "invalid_access_token"
+    assert len(decodes) == 1
+
+
+async def test_a_floor_at_revision_zero_does_not_reuse_a_no_floor_entry(
+    clock: _Clock,
+    decodes: list[str],
+) -> None:
+    secret = secrets.token_bytes(32)
+    svc = AccessTokenService(
+        signer=Hs256Signer(secret=secret),
+        config=AccessTokenConfig(issuer="it", audience="api"),
+        policy=_hs256_policy(epoch=1),
+    )
+    token = await svc.issue_token(principal_id=uuid4())
+    await svc.verify_token(token)
+    assert len(decodes) == 1
+
+    floor = _floor(clock, withdrawn={"verify": ["jws/hs256"]})
+    assert floor.revision == 0
+    svc.floor = floor
+
+    with pytest.raises(CoreException) as caught:
+        await svc.verify_token(token)
+
+    assert caught.value.code == "invalid_access_token"
 
 
 async def test_a_floor_raise_misses_the_cache_and_re_decodes(
