@@ -12262,7 +12262,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
-<li>...</li>
+<li><strong>Crypto migration resume and record writes are fenced to the full target and durable attempt.</strong> Migration records persist a canonical fingerprint of the full target configuration (suites, key reference and version, surface configuration); resume refuses any target delta with <code>crypto_migration.resume_target_mismatch</code>, with legacy rows falling back to the recorded suite and key under a warning. Verify verdicts carry their explicit <code>selected</code> scope, and kit-owned record writes check the durable run's current attempt so a stale worker cannot land a checkpoint, counter or status after reclaim (#1242, #1243).</li>
 </ul>
 <h2 id="0290-2026-12-23"><a href="https://github.com/morzecrew/forze/compare/v0.28.0...v0.29.0">0.29.0</a> - 2026-12-23<a class="headerlink" href="#0290-2026-12-23" title="Permanent link">&para;</a></h2>
 <h3 id="added_1">Added<a class="headerlink" href="#added_1" title="Permanent link">&para;</a></h3>

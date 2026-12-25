@@ -7302,14 +7302,27 @@ date.</p>
 <li><strong>Start.</strong> Run <code>crypto_migration.start</code> with a migration id. Checkpoints and counters live
    in the kit-owned migration record (<code>crypto_migration_record_spec</code>, updated by CAS). The
    durable run supplies lease, fencing and resume; its journal holds ids and counts only.
-   Batches checkpoint through <code>on_batch</code>, <code>read_back</code> is on, and the kit always isolates.</li>
-<li><strong>Resume.</strong> After a crash or a store outage, recover the durable run. It continues from
-   the last recorded checkpoint; a batch written before its checkpoint is redone harmlessly.
-   A second <code>start</code> for the same migration id while one is running is refused.</li>
-<li><strong>Verify.</strong> Run <code>crypto_migration.verify</code> with the target suites and key. Each run emits
-   one <code>CryptoEvidence</code> per rewrite surface into RFC 0099's inventory, with suite counts and
-   no key ids. A verify against the mock <abbr title="Key Management Service">KMS</abbr> is marked <code>synthetic</code> and never satisfies a
-   production requirement.</li>
+   Batches checkpoint through <code>on_batch</code>, <code>read_back</code> is on, and the kit always isolates.
+   The record persists a canonical fingerprint of the full target configuration (target
+   suites, key reference and version, every surface's configuration). Every kit-owned record
+   write — checkpoint, counter, status — is conditioned on the durable run's current attempt
+   / fence: a worker whose lease was reclaimed cannot land a record write, and is refused
+   with <code>crypto_migration.durable_run_fence_lost</code>.</li>
+<li><strong>Resume.</strong> After a crash or a store outage, recover the durable run. A resume compares the
+   recorded target fingerprint (the full target configuration: suites, key reference and
+   version, every surface's configuration) with the configured target and refuses any delta
+   with <code>crypto_migration.resume_target_mismatch</code>, not only a change of suite or key. Rows
+   created before the fingerprint existed fall back to comparing the recorded suite and key
+   (logged as a warning); a successful <code>start</code> resume backfills the fingerprint. Once the
+   target matches, the run continues from the last recorded checkpoint; a batch written before
+   its checkpoint is redone harmlessly. A second <code>start</code> for the same migration id while one
+   is running is refused.</li>
+<li><strong>Verify.</strong> Run <code>crypto_migration.verify</code> with the target suites and key. The verdict
+   carries its explicit selected scope (<code>scope: selected</code>; <code>surfaces</code> lists exactly the
+   surfaces the request selected) and makes no deployment-wide claim: a verify that selects
+   a subset speaks only for those surfaces. Each run emits one <code>CryptoEvidence</code> per rewrite
+   surface into RFC 0099's inventory, with suite counts and no key ids. A verify against the
+   mock <abbr title="Key Management Service">KMS</abbr> is marked <code>synthetic</code> and never satisfies a production requirement.</li>
 </ol>
 <p>Verify's result speaks only for the deployment's own surfaces. Archives, exports, backups
 and copies a third party took are outside its view and are listed as legacy copies needing
