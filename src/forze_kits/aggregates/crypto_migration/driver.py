@@ -896,28 +896,18 @@ class CryptoMigrationDriver:
             migration_id=row.migration_id,
         )
 
-    async def start(
-        self, ctx: ExecutionContext, request: CryptoMigrationStartRequestDTO
-    ) -> CryptoMigrationStatusDTO:
-        store = self._store(ctx)
-        existing = await store.find_migration(request.migration_id)
-
-        if existing is not None and existing.status == "running" and not existing.error:
+    def _validate_resume(
+        self, row: CryptoMigrationRecord, request: CryptoMigrationStartRequestDTO
+    ) -> None:
+        if row.status == "running" and not row.error:
             raise exc.conflict(
                 f"Migration {request.migration_id!r} is already running",
                 code="crypto_migration.already_running",
             )
 
-        if existing is not None and existing.status == "completed":
-            return _status_dto(existing)
-
-        if (
-            existing is not None
-            and existing.reason is not None
-            and existing.reason != request.reason
-        ):
+        if row.reason is not None and row.reason != request.reason:
             raise exc.precondition(
-                f"Migration {request.migration_id!r} started as {existing.reason!r}; "
+                f"Migration {request.migration_id!r} started as {row.reason!r}; "
                 f"refusing to restart it as {request.reason!r}",
                 code="crypto_migration.reason_mismatch",
             )
@@ -925,8 +915,48 @@ class CryptoMigrationDriver:
         if request.reason == "compromise":
             self._check_compromise(request)
 
+        self._check_resume_target(row)
+
+    def _resume_patch(
+        self, row: CryptoMigrationRecord, request: CryptoMigrationStartRequestDTO
+    ) -> dict[str, Any]:
+        return {
+            "status": "running",
+            "error": None,
+            "reason": request.reason,
+            "target_suite": (
+                row.target_suite if row.target_suite is not None else self._current_target_suite()
+            ),
+            "target_key_id": (
+                row.target_key_id if row.target_key_id is not None else self.key.key_id
+            ),
+            "target_fingerprint": (
+                row.target_fingerprint
+                if row.target_fingerprint is not None
+                else self._target_fingerprint()
+            ),
+            "compromised_key_id": (
+                self.compromised_key.key_id
+                if request.reason == "compromise" and self.compromised_key is not None
+                else row.compromised_key_id
+            ),
+            "redeploy_attested_at": request.redeploy_attested_at,
+            "updated_at": utcnow(),
+        }
+
+    async def start(
+        self, ctx: ExecutionContext, request: CryptoMigrationStartRequestDTO
+    ) -> CryptoMigrationStatusDTO:
+        store = self._store(ctx)
+        existing = await store.find_migration(request.migration_id)
+
+        if existing is not None and existing.status == "completed":
+            return _status_dto(existing)
+
         if existing is not None:
-            self._check_resume_target(existing)
+            self._validate_resume(existing, request)
+        elif request.reason == "compromise":
+            self._check_compromise(request)
 
         selected = _select(self.surfaces, request.surfaces)
 
@@ -969,36 +999,19 @@ class CryptoMigrationDriver:
                     code="crypto_migration.already_running",
                 ) from error
         else:
-            record = await store.patch(
-                existing,
-                {
-                    "status": "running",
-                    "error": None,
-                    "reason": request.reason,
-                    "target_suite": (
-                        existing.target_suite
-                        if existing.target_suite is not None
-                        else self._current_target_suite()
-                    ),
-                    "target_key_id": (
-                        existing.target_key_id
-                        if existing.target_key_id is not None
-                        else self.key.key_id
-                    ),
-                    "target_fingerprint": (
-                        existing.target_fingerprint
-                        if existing.target_fingerprint is not None
-                        else self._target_fingerprint()
-                    ),
-                    "compromised_key_id": (
-                        self.compromised_key.key_id
-                        if request.reason == "compromise" and self.compromised_key is not None
-                        else existing.compromised_key_id
-                    ),
-                    "redeploy_attested_at": request.redeploy_attested_at,
-                    "updated_at": utcnow(),
-                },
-            )
+
+            def _resume(current: CryptoMigrationRecord) -> dict[str, Any] | None:
+                if current.status == "completed":
+                    return None
+
+                self._validate_resume(current, request)
+
+                return self._resume_patch(current, request)
+
+            record = await store.mutate_migration(request.migration_id, _resume)
+
+            if record.status == "completed":
+                return _status_dto(record)
 
         del record
         run_error: str | None = None
