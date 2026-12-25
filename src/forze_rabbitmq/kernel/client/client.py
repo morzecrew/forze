@@ -8,7 +8,7 @@ require_rabbitmq()
 
 import asyncio
 import ssl
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any, final
@@ -147,6 +147,8 @@ class RabbitMQClient(RabbitMQClientPort):
     __dead_letter_ready: bool = attrs.field(default=False, init=False)
     __poison_drop_warned_queues: set[str] = attrs.field(factory=set, init=False)
     """Queues already warned about the destructive default poison posture (once per run)."""
+    __connection_close: asyncio.Task[None] | None = attrs.field(default=None, init=False)
+    __close_requeued: dict[int, AbstractIncomingMessage] = attrs.field(factory=dict, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     __ca_file: str | None = attrs.field(default=None, init=False)
@@ -274,14 +276,26 @@ class RabbitMQClient(RabbitMQClientPort):
             if cancelled is None:
                 self.__pending_channel = None
                 connection = self.__connection
+                task = self.__connection_close
 
-                try:
-                    if connection is not None and not connection.is_closed:
-                        await connection.close()
-                except asyncio.CancelledError as error:
-                    cancelled = error
-                except Exception as e:
-                    logger.warning("RabbitMQ close: connection close failed: %s", e)
+                if task is None and connection is not None and not connection.is_closed:
+
+                    async def close_connection() -> None:
+                        try:
+                            await connection.close()
+                        except Exception as e:  # pragma: no cover - close must never raise
+                            logger.warning("RabbitMQ close: connection close failed: %s", e)
+
+                    task = asyncio.create_task(close_connection())
+                    self.__connection_close = task
+
+                if task is not None:
+                    try:
+                        await asyncio.shield(task)
+                    except asyncio.CancelledError as error:
+                        cancelled = error
+                    else:
+                        self.__connection_close = None
 
                 if cancelled is None:
                     self.__connection = None
@@ -335,7 +349,7 @@ class RabbitMQClient(RabbitMQClientPort):
                     result,
                 )
 
-        await self.__drop_pending_many([message_id for message_id, _ in entries])
+        await self.__drop_pending_entries([(message_id, raw) for message_id, (_, raw) in entries])
 
     # ....................... #
 
@@ -352,28 +366,35 @@ class RabbitMQClient(RabbitMQClientPort):
         Best-effort per queue — a failure only delays redelivery.
         """
 
-        by_queue: dict[str, list[AbstractIncomingMessage]] = {}
-        for _, (queue, message) in entries:
-            by_queue.setdefault(queue, []).append(message)
+        by_queue: dict[str, list[tuple[str, AbstractIncomingMessage]]] = {}
+        for message_id, (queue, message) in entries:
+            by_queue.setdefault(queue, []).append((message_id, message))
 
-        for queue, raws in by_queue.items():
-            try:
-                await self.__requeue_counted(queue, raws)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                logger.warning(
-                    "RabbitMQ close: counted requeue of %d pending message(s) on "
-                    "queue %s failed (broker redelivers after the connection "
-                    "drops): %s",
-                    len(raws),
-                    queue,
-                    e,
-                )
+        for queue, queue_entries in by_queue.items():
+            raws = [
+                raw for _, raw in queue_entries if self.__close_requeued.get(id(raw)) is not raw
+            ]
 
-            await self.__drop_pending_many(
-                [message_id for message_id, (entry_queue, _) in entries if entry_queue == queue]
-            )
+            if raws:
+                try:
+                    await self.__requeue_counted(
+                        queue,
+                        raws,
+                        on_published=self.__record_close_requeue,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.warning(
+                        "RabbitMQ close: counted requeue of %d pending message(s) on "
+                        "queue %s failed (broker redelivers after the connection "
+                        "drops): %s",
+                        len(raws),
+                        queue,
+                        e,
+                    )
+
+            await self.__drop_pending_entries(queue_entries)
 
     # ....................... #
 
@@ -670,6 +691,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
             purged = len(self.__pending)
             self.__pending.clear()
+            self.__close_requeued.clear()
             self.__pending_watermark_warned = False
 
         logger.warning(
@@ -1237,10 +1259,26 @@ class RabbitMQClient(RabbitMQClientPort):
 
     # ....................... #
 
-    async def __drop_pending_many(self, message_ids: Sequence[str]) -> None:
+    def __record_close_requeue(self, raw: AbstractIncomingMessage) -> None:
+        self.__close_requeued[id(raw)] = raw
+
+    # ....................... #
+
+    async def __drop_pending_entries(
+        self,
+        entries: Sequence[tuple[str, AbstractIncomingMessage]],
+    ) -> None:
         async with self.__pending_lock:
-            for mid in message_ids:
-                self.__pending.pop(mid, None)
+            for message_id, raw in entries:
+                entry = self.__pending.get(message_id)
+
+                if entry is None or entry[1] is not raw:
+                    continue
+
+                del self.__pending[message_id]
+
+                if self.__close_requeued.get(id(raw)) is raw:
+                    del self.__close_requeued[id(raw)]
 
             self.__check_pending_watermark_locked()
 
@@ -1266,9 +1304,9 @@ class RabbitMQClient(RabbitMQClientPort):
             return_exceptions=True,
         )
 
-        acked_ids: list[str] = []
+        acked_entries: list[tuple[str, AbstractIncomingMessage]] = []
 
-        for (message_id, _), result in zip(messages, results, strict=True):
+        for (message_id, message), result in zip(messages, results, strict=True):
             if isinstance(result, BaseException):
                 logger.warning(
                     "RabbitMQ ack: failed to ack message %s on queue %s; keeping it "
@@ -1278,11 +1316,11 @@ class RabbitMQClient(RabbitMQClientPort):
                     result,
                 )
             else:
-                acked_ids.append(message_id)
+                acked_entries.append((message_id, message))
 
-        await self.__drop_pending_many(acked_ids)
+        await self.__drop_pending_entries(acked_entries)
 
-        return len(acked_ids)
+        return len(acked_entries)
 
     # ....................... #
 
@@ -1313,9 +1351,9 @@ class RabbitMQClient(RabbitMQClientPort):
             # is neither counted nor forgotten — keeping it pending is what leaves a retry
             # possible, matching the plain-nack and ack paths.
             outcomes = await self.__requeue_counted(queue, [raw for _, raw in messages])
-            disposed_ids: list[str] = [
-                message_id
-                for (message_id, _), republished in zip(messages, outcomes, strict=True)
+            disposed_entries: list[tuple[str, AbstractIncomingMessage]] = [
+                (message_id, message)
+                for (message_id, message), republished in zip(messages, outcomes, strict=True)
                 if republished
             ]
 
@@ -1327,9 +1365,9 @@ class RabbitMQClient(RabbitMQClientPort):
                 return_exceptions=True,
             )
 
-            disposed_ids = []
+            disposed_entries = []
 
-            for (message_id, _), result in zip(messages, results, strict=True):
+            for (message_id, message), result in zip(messages, results, strict=True):
                 if isinstance(result, BaseException):
                     # Neither counted nor dropped: with requeue=False the caller is parking
                     # poison, and reporting — or forgetting — a park that did not happen
@@ -1345,16 +1383,20 @@ class RabbitMQClient(RabbitMQClientPort):
                     )
 
                 else:
-                    disposed_ids.append(message_id)
+                    disposed_entries.append((message_id, message))
 
-        await self.__drop_pending_many(disposed_ids)
+        await self.__drop_pending_entries(disposed_entries)
 
-        return len(disposed_ids)
+        return len(disposed_entries)
 
     # ....................... #
 
     async def __requeue_counted(
-        self, queue: str, raws: Sequence[AbstractIncomingMessage]
+        self,
+        queue: str,
+        raws: Sequence[AbstractIncomingMessage],
+        *,
+        on_published: Callable[[AbstractIncomingMessage], None] | None = None,
     ) -> list[bool]:
         """Requeue by republishing each message with an incremented ``x-forze-delivery`` header,
         then ack the original — so the delivery count survives the requeue (making
@@ -1380,36 +1422,37 @@ class RabbitMQClient(RabbitMQClientPort):
             else DeliveryMode.NOT_PERSISTENT
         )
 
-        async with self.channel() as channel:
-            await self.__declare_queue(channel, queue)
-            publish_results = await asyncio.gather(
-                *(
-                    channel.default_exchange.publish(
-                        self.__with_incremented_delivery(raw, delivery_mode),
-                        routing_key=queue,
-                    )
-                    for raw in raws
-                ),
-                return_exceptions=True,
-            )
-
-        # Ack only the originals whose republished copy is on the broker; leave a failed-republish
-        # original unacked for broker redelivery (never ack it — that would lose the message).
         republished: list[AbstractIncomingMessage] = []
         outcomes: list[bool] = []
 
-        for raw, result in zip(raws, publish_results, strict=True):
-            if isinstance(result, BaseException):
-                logger.warning(
-                    "RabbitMQ counted requeue: republish failed for message %s on queue %s; "
-                    "leaving it unacked for broker redelivery: %s",
-                    raw.message_id,
-                    queue,
-                    result,
-                )
-                outcomes.append(False)
+        async with self.channel() as channel:
+            await self.__declare_queue(channel, queue)
 
-            else:
+            # Ack only the originals whose republished copy is on the broker; leave a
+            # failed-republish original unacked for broker redelivery (never ack it — that
+            # would lose the message). Record each successful publish before the next await
+            # (next publish, channel exit, ack) so a cancelled close retry does not
+            # republish it.
+            for raw in raws:
+                try:
+                    await channel.default_exchange.publish(
+                        self.__with_incremented_delivery(raw, delivery_mode),
+                        routing_key=queue,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "RabbitMQ counted requeue: republish failed for message %s on queue %s; "
+                        "leaving it unacked for broker redelivery: %s",
+                        raw.message_id,
+                        queue,
+                        e,
+                    )
+                    outcomes.append(False)
+                    continue
+
+                if on_published is not None:
+                    on_published(raw)
+
                 republished.append(raw)
                 outcomes.append(True)
 

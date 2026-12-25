@@ -342,12 +342,14 @@ class TestPendingWatermark:
 
         client = self._client_with_watermark(4)
         register = client._RabbitMQClient__register_pending_batch  # type: ignore[attr-defined]
-        drop = client._RabbitMQClient__drop_pending_many  # type: ignore[attr-defined]
+        drop = client._RabbitMQClient__drop_pending_entries  # type: ignore[attr-defined]
 
-        ids = await register("q", [_FakePendingMessage(f"m{i}") for i in range(5)], 0)
+        raws = [_FakePendingMessage(f"m{i}") for i in range(5)]
+        ids = await register("q", raws, 0)
+        assert ids is not None
         assert len(stub.warnings) == 1
 
-        await drop(ids)  # drains to zero -> re-arms
+        await drop(list(zip(ids, raws, strict=True)))  # drains to zero -> re-arms
 
         await register("q", [_FakePendingMessage(f"n{i}") for i in range(5)], 0)
         assert len(stub.warnings) == 2

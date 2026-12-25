@@ -6,7 +6,7 @@ require_kafka()
 
 import asyncio
 import ssl
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from typing import Any, final
 
@@ -64,6 +64,7 @@ class KafkaClient(KafkaClientPort):
     __admin: AIOKafkaAdminClient | None = attrs.field(default=None, init=False)
     __consumers: dict[_ConsumerKey, AIOKafkaConsumer] = attrs.field(factory=dict, init=False)
     __consumer_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
+    __shutdowns: dict[int, asyncio.Task[None]] = attrs.field(factory=dict, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __opened: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; each later guard's leg derives from it."""
@@ -248,6 +249,32 @@ class KafkaClient(KafkaClientPort):
 
     # ....................... #
 
+    def __shutdown_task(
+        self,
+        resource: object,
+        operation: Callable[[], Awaitable[None]],
+        description: str,
+    ) -> asyncio.Task[None]:
+        key = id(resource)
+        task = self.__shutdowns.get(key)
+
+        if task is not None:
+            return task
+
+        async def run() -> None:
+            try:
+                await operation()
+            except Exception:  # pragma: no cover - close must never raise
+                logger.warning("%s failed", description, exc_info=True)
+
+        task = asyncio.create_task(run())
+        self.__shutdowns[key] = task
+        task.add_done_callback(lambda _task: self.__shutdowns.pop(key, None))
+
+        return task
+
+    # ....................... #
+
     async def __teardown(self) -> None:
         cancelled: asyncio.CancelledError | None = None
         forget = True
@@ -260,13 +287,16 @@ class KafkaClient(KafkaClientPort):
                 raise
 
             for key, consumer in consumers:
+                task = self.__shutdown_task(
+                    consumer,
+                    consumer.stop,
+                    "Kafka close: consumer stop",
+                )
                 try:
-                    await consumer.stop()
+                    await asyncio.shield(task)
                 except asyncio.CancelledError:
                     forget = False
                     raise
-                except Exception:  # pragma: no cover - close must never raise
-                    logger.warning("Kafka close: consumer stop failed", exc_info=True)
 
                 try:
                     async with self.__consumer_lock:
@@ -277,24 +307,28 @@ class KafkaClient(KafkaClientPort):
                     raise
 
             if self.__producer is not None:
+                task = self.__shutdown_task(
+                    self.__producer,
+                    self.__producer.stop,
+                    "Kafka close: producer stop",
+                )
                 try:
-                    await self.__producer.stop()
+                    await asyncio.shield(task)
                 except asyncio.CancelledError as error:
                     cancelled = error
-                except Exception:  # pragma: no cover - close must never raise
-                    logger.warning("Kafka close: producer stop failed", exc_info=True)
-                    self.__producer = None
                 else:
                     self.__producer = None
 
             if self.__admin is not None:
+                task = self.__shutdown_task(
+                    self.__admin,
+                    self.__admin.close,
+                    "Kafka close: admin close",
+                )
                 try:
-                    await self.__admin.close()
+                    await asyncio.shield(task)
                 except asyncio.CancelledError as error:
                     cancelled = cancelled or error
-                except Exception:  # pragma: no cover - close must never raise
-                    logger.warning("Kafka close: admin close failed", exc_info=True)
-                    self.__admin = None
                 else:
                     self.__admin = None
 
@@ -428,18 +462,20 @@ class KafkaClient(KafkaClientPort):
         second failure would take the original one down with it.
         """
 
-        try:
-            await consumer.stop()
-
-        except asyncio.CancelledError:
-            raise
-
-        except Exception:  # pragma: no cover - discarding must never raise
-            logger.warning("Kafka discard_consumer: consumer stop failed", exc_info=True)
-
         async with self.__consumer_lock:
             for key in [k for k, pooled in self.__consumers.items() if pooled is consumer]:
                 del self.__consumers[key]
+
+        task = self.__shutdown_task(
+            consumer,
+            consumer.stop,
+            "Kafka discard_consumer: consumer stop",
+        )
+
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            raise
 
     # ....................... #
 

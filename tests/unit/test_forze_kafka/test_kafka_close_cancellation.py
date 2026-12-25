@@ -16,18 +16,19 @@ class _StopRecorder:
         self.calls = 0
         self.hang_first = hang_first
         self.started = asyncio.Event()
+        self.release = asyncio.Event()
 
     async def stop(self) -> None:
         self.calls += 1
         if self.hang_first and self.calls == 1:
             self.started.set()
-            await asyncio.Event().wait()
+            await self.release.wait()
 
     async def close(self) -> None:
         self.calls += 1
         if self.hang_first and self.calls == 1:
             self.started.set()
-            await asyncio.Event().wait()
+            await self.release.wait()
 
 
 class _Consumer(_StopRecorder):
@@ -44,7 +45,7 @@ class _Admin(_StopRecorder):
         self.calls += 1
         if self.hang_first and self.calls == 1:
             self.started.set()
-            await asyncio.Event().wait()
+            await self.release.wait()
 
 
 class _Guard:
@@ -123,9 +124,14 @@ async def test_cancelled_consumer_stop_keeps_remaining_consumers_for_second_clos
     assert client._KafkaClient__consumers  # type: ignore[attr-defined]
     assert guard.forgotten == []
 
-    await client.close()
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not retry.done()
 
-    assert slow.calls == 2
+    slow.release.set()
+    await retry
+
+    assert slow.calls == 1
     assert other.calls == 1
     assert client._KafkaClient__consumers == {}  # type: ignore[attr-defined]
     assert producer.calls == 1
@@ -149,9 +155,14 @@ async def test_cancelled_producer_stop_keeps_producer_for_second_close() -> None
     assert client._KafkaClient__producer is producer  # type: ignore[attr-defined]
     assert guard.forgotten == []
 
-    await client.close()
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not retry.done()
 
-    assert producer.calls == 2
+    producer.release.set()
+    await retry
+
+    assert producer.calls == 1
     assert client._KafkaClient__producer is None  # type: ignore[attr-defined]
     assert guard.forgotten == [id(client)]
 
@@ -172,9 +183,14 @@ async def test_cancelled_admin_close_keeps_admin_for_second_close() -> None:
     assert client._KafkaClient__admin is admin  # type: ignore[attr-defined]
     assert guard.forgotten == []
 
-    await client.close()
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not retry.done()
 
-    assert admin.calls == 2
+    admin.release.set()
+    await retry
+
+    assert admin.calls == 1
     assert producer.calls == 1
     assert consumer.calls == 1
     assert client._KafkaClient__admin is None  # type: ignore[attr-defined]
@@ -230,7 +246,7 @@ async def test_consumer_replaced_during_stop_is_not_deleted() -> None:
 
 
 @pytest.mark.asyncio
-async def test_discard_consumer_keeps_entry_when_cancelled_during_stop() -> None:
+async def test_discard_consumer_evicts_before_stop_and_retry_awaits_release() -> None:
     consumer = _Consumer(hang_first=True)
     key = ("g", "a", ("t",))
     client, _ = _client(consumers={key: consumer})
@@ -241,12 +257,113 @@ async def test_discard_consumer_keeps_entry_when_cancelled_during_stop() -> None
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert client._KafkaClient__consumers == {key: consumer}  # type: ignore[attr-defined]
-
-    await client.discard_consumer(consumer)  # type: ignore[arg-type]
-
-    assert consumer.calls == 2
     assert client._KafkaClient__consumers == {}  # type: ignore[attr-defined]
 
-    # Idempotent: discarding a consumer that is no longer pooled is a no-op.
-    await client.discard_consumer(consumer)  # type: ignore[arg-type]
+    retry = asyncio.create_task(client.discard_consumer(consumer))  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    assert not retry.done()
+
+    consumer.release.set()
+    await retry
+
+    assert consumer.calls == 1
+    assert client._KafkaClient__consumers == {}  # type: ignore[attr-defined]
+
+
+class _ClosedBeforeCleanup:
+    """Mimic aiokafka: mark closed before awaiting cleanup; a later stop no-ops."""
+
+    def __init__(self) -> None:
+        self._closed = False
+        self.calls = 0
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.completed = False
+
+    async def stop(self) -> None:
+        self.calls += 1
+
+        if self._closed:
+            return
+
+        self._closed = True
+        self.started.set()
+        await self.release.wait()
+        self.completed = True
+
+
+class _ClosedBeforeCleanupAdmin(_ClosedBeforeCleanup):
+    async def close(self) -> None:
+        await self.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["consumer", "producer", "admin"])
+async def test_retried_close_waits_for_interrupted_release(kind: str) -> None:
+    late = _ClosedBeforeCleanup()
+    consumer = producer = admin = None
+
+    if kind == "consumer":
+        consumer = late
+    elif kind == "producer":
+        producer = late
+    else:
+        admin = _ClosedBeforeCleanupAdmin()
+        admin.release = late.release
+        admin.started = late.started
+        admin.completed = False
+        late = admin
+
+    client, guard = _client(
+        consumers={("g", "a", ("t",)): consumer} if consumer is not None else {},
+        producer=producer,  # type: ignore[arg-type]
+        admin=admin,  # type: ignore[arg-type]
+    )
+
+    task = asyncio.create_task(client.close())
+    await late.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert guard.forgotten == []
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+
+    # The retry must still be waiting for the original release, not treat the no-op second
+    # stop/close as completion and drop the cache entry / guard evidence.
+    assert not retry.done()
+
+    late.release.set()
+    await retry
+
+    assert late.completed is True
+    assert client._KafkaClient__consumers == {}  # type: ignore[attr-defined]
+    assert client._KafkaClient__producer is None  # type: ignore[attr-defined]
+    assert client._KafkaClient__admin is None  # type: ignore[attr-defined]
+    assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_discard_never_leaves_stopped_consumer_pooled() -> None:
+    consumer = _ClosedBeforeCleanup()
+    key = ("g", "a", ("t",))
+    client, _ = _client(consumers={key: consumer})
+
+    task = asyncio.create_task(client.discard_consumer(consumer))  # type: ignore[arg-type]
+    await consumer.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert key not in client._KafkaClient__consumers  # type: ignore[attr-defined]
+
+    retry = asyncio.create_task(client.discard_consumer(consumer))  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    assert not retry.done()
+
+    consumer.release.set()
+    await retry
+
+    assert consumer.completed is True
+    assert client._KafkaClient__consumers == {}  # type: ignore[attr-defined]

@@ -1,6 +1,10 @@
 """Cancellation during RabbitMQ close must not lose pending deliveries or the connection."""
 
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -23,8 +27,6 @@ class _PendingMessage:
         if self.hang_first and len(self.nack_calls) == 1:
             assert self.started is not None
             self.started.set()
-            import asyncio
-
             await asyncio.Event().wait()
 
 
@@ -45,15 +47,15 @@ class _Connection:
         self.hang_first = hang_first
         self.calls = 0
         self.started = None
+        self.release = None
 
     async def close(self) -> None:
         self.calls += 1
         if self.hang_first and self.calls == 1:
-            assert self.started is not None
+            assert self.started is not None and self.release is not None
             self.started.set()
-            import asyncio
 
-            await asyncio.Event().wait()
+            await self.release.wait()
         self.is_closed = True
 
 
@@ -67,7 +69,6 @@ def _client_with_pending(messages: list[_PendingMessage]) -> RabbitMQClient:
 
 
 async def _cancel_close(client: RabbitMQClient, started: Any) -> None:
-    import asyncio
 
     task = asyncio.create_task(client.close())
     await started.wait()
@@ -81,7 +82,6 @@ async def _cancel_close(client: RabbitMQClient, started: Any) -> None:
 
 @pytest.mark.asyncio
 async def test_cancelled_nack_keeps_pending_deliveries_for_second_close() -> None:
-    import asyncio
 
     slow = _PendingMessage("slow", hang_first=True)
     fast = _PendingMessage("fast")
@@ -101,7 +101,6 @@ async def test_cancelled_nack_keeps_pending_deliveries_for_second_close() -> Non
 
 @pytest.mark.asyncio
 async def test_cancelled_counted_requeue_keeps_pending_deliveries_for_second_close() -> None:
-    import asyncio
 
     client = _client_with_pending([_PendingMessage("a"), _PendingMessage("b")])
     client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
@@ -109,7 +108,7 @@ async def test_cancelled_counted_requeue_keeps_pending_deliveries_for_second_clo
     started = asyncio.Event()
     calls = 0
 
-    async def requeue(queue: str, raws: list[Any]) -> list[bool]:
+    async def requeue(queue: str, raws: list[Any], **kwargs: Any) -> list[bool]:
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -131,31 +130,36 @@ async def test_cancelled_counted_requeue_keeps_pending_deliveries_for_second_clo
 
 @pytest.mark.asyncio
 async def test_cancelled_connection_close_keeps_connection_for_second_close() -> None:
-    import asyncio
 
     client = RabbitMQClient()
     connection = _Connection(hang_first=True)
     connection.started = asyncio.Event()
+    connection.release = asyncio.Event()
     client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
 
     await _cancel_close(client, connection.started)
 
     assert client._RabbitMQClient__connection is connection  # type: ignore[attr-defined]
 
-    await client.close()
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not retry.done()
 
-    assert connection.calls == 2
+    connection.release.set()
+    await retry
+
+    assert connection.calls == 1
     assert connection.is_closed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
 async def test_cancelled_connection_close_keeps_delivery_registered_during_await() -> None:
-    import asyncio
 
     client = RabbitMQClient()
     connection = _Connection(hang_first=True)
     connection.started = asyncio.Event()
+    connection.release = asyncio.Event()
     client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
 
     task = asyncio.create_task(client.close())
@@ -170,7 +174,208 @@ async def test_cancelled_connection_close_keeps_delivery_registered_during_await
 
     assert set(client._RabbitMQClient__pending) == {"late"}  # type: ignore[attr-defined]
 
+    connection.release.set()
     await client.close()
 
     assert late.nack_calls == [True]
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+
+
+class _Guard:
+    def __init__(self) -> None:
+        self.forgotten: list[int] = []
+
+    def forget(self, owner: int) -> None:
+        self.forgotten.append(owner)
+
+
+class _LateConnection:
+    """Mimic aio-pika: detach transport before awaiting; a repeat close returns at once."""
+
+    is_closed = False
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.started = None
+        self.release = None
+        self.completed = False
+        self._closing = False
+        self._transport_detached = False
+
+    async def close(self) -> None:
+        self.calls += 1
+
+        if self._closing or self._transport_detached:
+            return
+
+        self._closing = True
+        self._transport_detached = True
+        assert self.started is not None and self.release is not None
+        self.started.set()
+
+        try:
+            await self.release.wait()
+            self.completed = True
+            self.is_closed = True
+        finally:
+            self._closing = False
+
+
+@pytest.mark.asyncio
+async def test_retried_close_waits_for_interrupted_connection_release() -> None:
+    client = RabbitMQClient()
+    guard = _Guard()
+    client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
+    connection = _LateConnection()
+    connection.started = asyncio.Event()
+    connection.release = asyncio.Event()
+    client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
+
+    task = asyncio.create_task(client.close())
+    await connection.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert client._RabbitMQClient__connection is connection  # type: ignore[attr-defined]
+    assert guard.forgotten == []
+
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not retry.done()
+
+    connection.release.set()
+    await retry
+
+    assert connection.completed is True
+    assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
+    assert guard.forgotten == [id(client)]
+
+
+class _RacingPending(_PendingMessage):
+    def __init__(
+        self, message_id: str, replacement: _PendingMessage, client: RabbitMQClient
+    ) -> None:
+        super().__init__(message_id)
+        self.replacement = replacement
+        self.client = client
+
+    async def nack(self, requeue: bool = True) -> None:
+        await super().nack(requeue=requeue)
+        self.client._RabbitMQClient__pending[self.message_id] = ("q", self.replacement)  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_close_drops_only_snapshotted_delivery_by_identity() -> None:
+    client = RabbitMQClient()
+    replacement = _PendingMessage("same")
+    old = _RacingPending("same", replacement, client)
+    client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending["same"] = ("q", old)  # type: ignore[attr-defined]
+
+    await client.close()
+
+    assert client._RabbitMQClient__pending == {"same": ("q", replacement)}  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_counted_close_cleanup_drops_only_snapshotted_delivery_by_identity() -> None:
+    client = RabbitMQClient()
+    replacement = _PendingMessage("same")
+    old = _PendingMessage("same")
+    client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending["same"] = ("q", old)  # type: ignore[attr-defined]
+
+    async def requeue(queue: str, raws: list[Any], **kwargs: Any) -> list[bool]:
+        client._RabbitMQClient__pending["same"] = ("q", replacement)  # type: ignore[attr-defined]
+        return [True for _ in raws]
+
+    client._RabbitMQClient__requeue_counted = requeue  # type: ignore[attr-defined]
+
+    await client.close()
+
+    assert client._RabbitMQClient__pending == {"same": ("q", replacement)}  # type: ignore[attr-defined]
+
+
+class _PublishExchange:
+    def __init__(self) -> None:
+        self.published: list[bytes] = []
+
+    async def publish(self, message: Any, routing_key: str) -> None:
+        self.published.append(message.body)
+
+
+class _PublishChannel:
+    is_closed = False
+
+    def __init__(self, exchange: _PublishExchange) -> None:
+        self.default_exchange = exchange
+
+
+class _AckHangingRaw:
+    def __init__(self, message_id: str, both_started: Any, ack_calls: list[int]) -> None:
+        self.message_id = message_id
+        self.body = message_id.encode()
+        self.content_type = "application/json"
+        self.content_encoding = None
+        self.priority = None
+        self.correlation_id = None
+        self.reply_to = None
+        self.expiration = None
+        self.timestamp = None
+        self.type = None
+        self.user_id = None
+        self.app_id = None
+        self.headers: dict[str, Any] = {}
+        self.both_started = both_started
+        self.ack_calls = ack_calls
+        self.acked = False
+        self.first_ack = asyncio.Event()
+
+    async def ack(self) -> None:
+        self.ack_calls[0] += 1
+        if self.ack_calls[0] >= 2:
+            self.both_started.set()
+        if not self.first_ack.is_set():
+            self.first_ack.set()
+            await asyncio.Event().wait()
+        self.acked = True
+
+
+@pytest.mark.asyncio
+async def test_cancelled_counted_ack_does_not_republish_on_retry() -> None:
+    client = RabbitMQClient()
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
+    client._RabbitMQClient__declare_queue = AsyncMock()  # type: ignore[attr-defined]
+
+    both_started = asyncio.Event()
+    ack_calls = [0]
+    raws = [
+        _AckHangingRaw("a", both_started, ack_calls),
+        _AckHangingRaw("b", both_started, ack_calls),
+    ]
+    for raw in raws:
+        client._RabbitMQClient__pending[raw.message_id] = ("q", raw)  # type: ignore[attr-defined]
+
+    exchange = _PublishExchange()
+    channel = _PublishChannel(exchange)
+
+    @asynccontextmanager
+    async def _channel() -> AsyncIterator[_PublishChannel]:
+        yield channel
+
+    client.channel = _channel  # type: ignore[method-assign, assignment]
+
+    task = asyncio.create_task(client.close())
+    await both_started.wait()
+    assert exchange.published == [b"a", b"b"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    await client.close()
+
+    assert exchange.published == [b"a", b"b"]
     assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
