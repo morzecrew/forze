@@ -2593,6 +2593,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#bind-the-approval-to-the-provider-key-instance" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Bind the approval to the provider key instance
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#provision-fence" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Provision fence
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#recover-an-interrupted-retirement" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7062,6 +7084,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#bind-the-approval-to-the-provider-key-instance" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Bind the approval to the provider key instance
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#provision-fence" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Provision fence
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#recover-an-interrupted-retirement" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7374,32 +7418,141 @@ ciphertext as useful to the holder of the old key.</p>
    migration or retirement code calls a destroy or schedule-deletion API.</li>
 </ol>
 <p>A tenant provisioner with <code>allow_deletion=True</code> destroys a key only on a passing retirement
-record read through the core <code>retirement_proof</code> callable (<code>RetirementProof</code>, over the core
+record read through the core <code>retirement_proof</code> (<code>RetirementProof</code>, over the core
 <code>RetirementRecord</code> and <code>retirement_gate_passes</code>). Without a passing record, <code>deprovision</code>
 leaves the key, records a pending retirement and lets the rest of the teardown run.
-<code>allow_deletion=True</code> with no <code>retirement_proof</code> refuses at construction.</p>
+<code>allow_deletion=True</code> with no <code>retirement_proof</code>, or with a plain callable that has no
+<code>begin</code>/<code>renew</code>/<code>commit</code>/<code>release</code> lifecycle hooks, refuses at construction
+(<code>core.crypto.retirement_proof_invalid</code>). While <code>allow_deletion=False</code>, any callable
+proof — including a plain callable — stays accepted, and <code>provision</code> does not consult it.</p>
+<p><code>deprovision</code> calls the proof with <code>key_instance</code>, <code>provider_created_at</code> and <code>present</code>
+keywords (the provider evidence). A lifecycle proof's call signature must accept them:</p>
+<div class="highlight"><pre><span></span><code><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span>
+    <span class="bp">self</span><span class="p">,</span>
+    <span class="n">key_ref</span><span class="p">:</span> <span class="n">KeyRef</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">key_instance</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">provider_created_at</span><span class="p">:</span> <span class="n">datetime</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+    <span class="n">present</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span><span class="p">,</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
+<p>A proof that only accepts <code>key_ref</code> is a <strong>breaking</strong> mismatch: <code>deprovision</code> raises
+<code>TypeError</code> instead of authorizing destruction.</p>
+<h3 id="bind-the-approval-to-the-provider-key-instance">Bind the approval to the provider key instance<a class="headerlink" href="#bind-the-approval-to-the-provider-key-instance" title="Permanent link">&para;</a></h3>
+<p>An approval row is keyed by <code>(kind, key_id, key_instance)</code>: <code>key_id</code> is the reusable
+name a directory resolves (Vault Transit key name, GCP CryptoKey resource name, AWS
+alias, Yandex Cloud key name), and <code>key_instance</code> is the provider-observed identity of
+the key the name currently addresses. <code>deprovision</code> reads that identity before asking
+the proof, so a fresh approval is needed for each instance:</p>
+<table>
+<thead>
+<tr>
+<th>Provider</th>
+<th><code>key_instance</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Vault Transit</td>
+<td><code>creation_time</code> plus the sorted version set</td>
+</tr>
+<tr>
+<td>AWS <abbr title="Key Management Service">KMS</abbr></td>
+<td>the CMK ARN plus <code>CreationDate</code></td>
+</tr>
+<tr>
+<td>GCP <abbr title="Key Management Service">KMS</abbr></td>
+<td>the sorted CryptoKey version resource names</td>
+</tr>
+<tr>
+<td>Yandex Cloud <abbr title="Key Management Service">KMS</abbr></td>
+<td>the provider-minted key UUID</td>
+</tr>
+</tbody>
+</table>
+<p>Vault metadata has second granularity. A key recreated in the same second with the same
+version set has the same instance string; do not delete and re-create a tenant key
+within that second, and rely on the provision fence below to keep a successor from
+being created while an approval row is non-terminal. The application owns the record
+table migration: drop the old unique index on <code>(kind, key_id)</code> and create the index
+declared by <code>crypto_migration_record_spec</code> on <code>(kind, key_id, key_instance)</code>
+(<code>skip_null</code>), or successor rows for a reused name will be rejected by the old index.</p>
+<p>Destruction targets exactly the approved instance. GCP <abbr title="Key Management Service">KMS</abbr> destroys only the version
+resource names captured at approval and does not re-list versions at execution, so a
+version rotated in after approval survives. Vault Transit deletes by key name and has no
+per-version delete endpoint (only whole-key delete, or trimming a prefix of oldest
+versions); <code>deprovision</code> therefore re-reads metadata immediately before the delete and
+refuses with <code>core.crypto.retirement_instance_changed</code> when the observed instance differs
+from the approved one, leaving the key and its pending retirement row for operator
+recovery. A rotation between that re-read and the name-addressed delete remains the
+accepted #1253-class check-then-delete race; no transactional port closes it.</p>
+<p>A consumed row (<code>consumed=True</code>) is terminal for its instance and never blocks fresh
+evidence for a successor instance. Rows created before instance binding have a
+<code>key_instance=None</code> (legacy unbound rows):</p>
+<ul>
+<li><code>deprovision</code> deletes an unbound row's reusable name only when the provider key and
+  every version predate the row's <code>operator_action_at</code>. The row is then promoted to the
+  observed instance.</li>
+<li>If the provider key cannot be proven older (missing creation time, or created at or
+  after <code>operator_action_at</code>), the unbound row is consumed and a pending row for the
+  observed instance is recorded. No deletion happens.</li>
+</ul>
+<h3 id="provision-fence">Provision fence<a class="headerlink" href="#provision-fence" title="Permanent link">&para;</a></h3>
+<p>The fence applies when <code>allow_deletion=True</code>, where a proof can authorize destruction.
+<code>provision</code> then consults the proof's <code>before_provision</code> hook (the kit's
+<code>build_retirement_proof</code> implements it as <code>MigrationRecordStore.assert_provisionable</code>).
+If any retirement row for the name is non-terminal (<code>consumed=False</code>), creation of a
+successor key under that name is refused with
+<code>crypto_migration.provision_fenced</code>, so a delayed delete-by-name cannot reach a
+replacement. With deletion enabled the fence is fail-closed: a supplied proof object
+without a callable <code>before_provision</code> hook is refused at <code>provision</code> with
+<code>core.crypto.retirement_proof_invalid</code> before any key is created, because the
+provisioner cannot prove that no non-terminal row exists. With <code>allow_deletion=False</code>,
+<code>provision</code> does not consult the proof, so a plain callable is accepted unchanged.</p>
 <h3 id="recover-an-interrupted-retirement">Recover an interrupted retirement<a class="headerlink" href="#recover-an-interrupted-retirement" title="Permanent link">&para;</a></h3>
 <p>A retirement proof claims the key's record before the provider delete starts and marks the
 operation started. After a crash, a cancelled call whose provider operation cannot be
 confirmed finished, or a store outage during the delete, the record keeps the started claim
 and <code>pending_retirement=True</code>; later <code>deprovision</code> calls leave the key and do not start a
-second delete. That fail-closed state is deliberate: a Vault Transit key name can be reused
-for a re-created tenant key, so a stale approval must not authorize a delete against the
-replacement. <code>pending_retirement=True</code> always means a key was left behind with a recorded
-recovery path; a fully consumed proof (<code>consumed=True</code>) does not record a pending
-retirement.</p>
+second delete. That fail-closed state is deliberate: a reusable name can be re-created, so
+a stale approval must not authorize a delete against the replacement. <code>pending_retirement=True</code>
+always means a key was left behind with a recorded recovery path; a fully consumed proof
+(<code>consumed=True</code>) does not record a pending retirement.</p>
+<p>At claim time the proof reconciles the provider evidence automatically, taking only
+provable branches:</p>
+<ul>
+<li><strong>Approved instance is absent</strong> (<code>present=False</code>): the approved row is consumed and no
+  pending retirement is recorded.</li>
+<li><strong>A different instance is present under the name</strong>: every unconsumed old row for the
+  name that does not hold a started claim is consumed and one pending row bound to the
+  observed instance is recorded. A started sibling keeps its claim, token and started
+  marker for operator commit or release; reconciliation never consumes it.</li>
+<li><strong>The approved instance is present and its operation already started</strong>: fail-closed.
+  The claim is never auto-released; the row stays claimed with <code>pending_retirement=True</code>.</li>
+<li><strong>The approved instance is present with only a claim (operation not started)</strong>: the
+  claim stays fail-closed until its lease expires, after which the claim-only row is
+  automatically reclaimable. The claim records <code>pending_retirement=True</code> while waiting.</li>
+<li><strong>A consumed row matches the instance</strong>: no fresh approval; the proof returns <code>False</code>
+  without recording pending retirement.</li>
+</ul>
 <p>To recover, first verify the worker process that held the claim has stopped, then inspect
-the provider key state for the record's <code>key_id</code>:</p>
+the provider key state and the rows for the record's <code>(key_id, key_instance)</code>
+(<code>MigrationRecordStore.find_retirement_rows(key_id)</code>):</p>
 <ul>
 <li><strong>Key is gone.</strong> Record the success by consuming the claim with the row's <code>claim_token</code>:
-  <code>MigrationRecordStore.commit_retirement(key_id, claim_token=...)</code>.</li>
+  <code>MigrationRecordStore.commit_retirement(key_id, claim_token=..., key_instance=...)</code>.</li>
 <li><strong>Key is still present.</strong> Release the claim with the same token:
-  <code>MigrationRecordStore.release_retirement(key_id, claim_token=...)</code>, then re-run the
-  retirement once the proof gate still passes; the next <code>deprovision</code> can claim and delete
-  the key.</li>
+  <code>MigrationRecordStore.release_retirement(key_id, claim_token=..., key_instance=...)</code>,
+  then re-run the retirement once the proof gate still passes; the next <code>deprovision</code> can
+  claim and delete the key. Passing <code>key_instance</code> is required when the row is bound so
+  the wrong instance cannot be committed or released.</li>
+<li><strong>Provider key was replaced</strong> before recovery: consume the old row by releasing it and
+  record a pending row for the new instance; a fresh passing approval is required before
+  the successor can be deleted.</li>
 </ul>
-<p>Automatic recovery needs provider key-instance identity for reusable names and is tracked
-in issue #1244.</p>
+<p>Operator proof-entry operations that capture the instance at approval time are deferred
+to the R20 work; the reconciler above covers the provable recovery branches in the
+meantime.</p>
 
 
 

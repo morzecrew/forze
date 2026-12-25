@@ -12254,7 +12254,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Version 1 cursor tokens are refused by default.</strong> <code>CursorTokenSigner</code> and <code>CursorTokenCipher</code> have <code>accept_v1</code> off unless constructed with <code>accept_v1=True</code>; the v1 branch is removed in the release after. <strong>Breaking</strong> for apps holding a version 1 cursor across the upgrade: their next request returns the uniform <code>core.validation</code> "Invalid cursor token" and pagination restarts from page one.</li>
+<li>
+<p><strong>Version 1 cursor tokens are refused by default.</strong> <code>CursorTokenSigner</code> and <code>CursorTokenCipher</code> have <code>accept_v1</code> off unless constructed with <code>accept_v1=True</code>; the v1 branch is removed in the release after. <strong>Breaking</strong> for apps holding a version 1 cursor across the upgrade: their next request returns the uniform <code>core.validation</code> "Invalid cursor token" and pagination restarts from page one.</p>
+</li>
+<li>
+<p><strong>Retirement approval binds to the provider key instance and requires a lifecycle-capable proof.</strong> <code>allow_deletion=True</code> now refuses a plain <code>retirement_proof</code> callable at construction (<strong>Breaking</strong>), lifecycle proofs receive <code>key_instance</code>, <code>provider_created_at</code> and <code>present</code> keywords on <code>__call__</code> (<strong>Breaking</strong> for proofs accepting only <code>key_ref</code>), and provisioning with <code>allow_deletion=True</code> requires the proof's <code>before_provision</code> hook and refuses a supplied proof without it, fencing any create while a retirement row for the name is non-terminal. Vault and GCP deprovision destroy only the approved provider key instance: GCP destroys the captured version set without re-listing, and Vault re-reads metadata and refuses a rotated successor with <code>core.crypto.retirement_instance_changed</code>. Retirement reconciliation reads every page of rows and preserves a started claim when another instance is observed.</p>
+</li>
 </ul>
 <h3 id="removed">Removed<a class="headerlink" href="#removed" title="Permanent link">&para;</a></h3>
 <ul>
