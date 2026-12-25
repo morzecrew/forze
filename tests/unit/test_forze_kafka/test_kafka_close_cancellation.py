@@ -1,6 +1,7 @@
 """Cancellation during Kafka close must not lose resources it has not released."""
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -540,3 +541,90 @@ async def test_cancelled_admin_close_clears_readiness_and_initialize_rebuilds(
     old.release.set()
     await client.close()
     assert admin.closed is True
+
+
+class _FailOnceResource:
+    def __init__(self, failure: BaseException) -> None:
+        self.failure = failure
+        self.calls = 0
+        self.released = False
+
+    async def stop(self) -> None:
+        self.calls += 1
+
+        if self.calls == 1:
+            raise self.failure
+
+        self.released = True
+
+    async def close(self) -> None:
+        await self.stop()
+
+
+class _FailTwiceResource(_FailOnceResource):
+    async def stop(self) -> None:
+        self.calls += 1
+
+        if self.calls <= 2:
+            raise self.failure
+
+        self.released = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["consumer", "producer", "admin"])
+@pytest.mark.parametrize(
+    "failure",
+    [lambda: asyncio.CancelledError(), lambda: RuntimeError("stop failed")],
+    ids=["cancelled", "error"],
+)
+async def test_failed_shutdown_task_is_retried_by_second_close(
+    kind: str,
+    failure: Any,
+) -> None:
+    resource = _FailOnceResource(failure())
+    client, guard = _client(
+        consumers={("g", "a", ("t",)): resource} if kind == "consumer" else {},
+        producer=resource if kind == "producer" else None,
+        admin=resource if kind == "admin" else None,
+    )
+
+    await client.close()
+
+    assert resource.calls == 1
+    assert resource.released is False
+    assert client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert guard.forgotten == []
+
+    await client.close()
+
+    assert resource.calls == 2
+    assert resource.released is True
+    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_failing_twice_stays_retryable() -> None:
+    resource = _FailTwiceResource(asyncio.CancelledError())
+    client, guard = _client(consumers={("g", "a", ("t",)): resource})
+
+    await client.close()
+
+    assert resource.calls == 1
+    assert resource.released is False
+    assert guard.forgotten == []
+
+    await client.close()
+
+    assert resource.calls == 2
+    assert resource.released is False
+    assert client._KafkaClient__shutdowns  # type: ignore[attr-defined]
+    assert guard.forgotten == []
+
+    await client.close()
+
+    assert resource.calls == 3
+    assert resource.released is True
+    assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
+    assert guard.forgotten == [id(client)]

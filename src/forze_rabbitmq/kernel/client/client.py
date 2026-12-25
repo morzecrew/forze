@@ -147,7 +147,7 @@ class RabbitMQClient(RabbitMQClientPort):
     __dead_letter_ready: bool = attrs.field(default=False, init=False)
     __poison_drop_warned_queues: set[str] = attrs.field(factory=set, init=False)
     """Queues already warned about the destructive default poison posture (once per run)."""
-    __connection_close: tuple[AbstractRobustConnection, asyncio.Task[None]] | None = attrs.field(
+    __connection_close: tuple[AbstractRobustConnection, asyncio.Task[bool]] | None = attrs.field(
         default=None, init=False
     )
     __close_requeued: dict[int, AbstractIncomingMessage] = attrs.field(factory=dict, init=False)
@@ -266,8 +266,13 @@ class RabbitMQClient(RabbitMQClientPort):
     def __forget_retired_guards(self) -> None:
         retained = self.__connection_close
 
-        if retained is not None and not retained[1].done():
-            return
+        if retained is not None:
+            task = retained[1]
+
+            if not (
+                task.done() and not task.cancelled() and task.exception() is None and task.result()
+            ):
+                return
 
         retired = self.__retired_guards
         self.__retired_guards = []
@@ -276,9 +281,44 @@ class RabbitMQClient(RabbitMQClientPort):
 
     # ....................... #
 
+    def __ensure_connection_close_task(
+        self,
+        connection: AbstractRobustConnection,
+    ) -> asyncio.Task[bool]:
+        retained = self.__connection_close
+
+        if retained is not None and retained[0] is connection:
+            task = retained[1]
+
+            if not task.done() or (
+                not task.cancelled() and task.exception() is None and task.result()
+            ):
+                return task
+
+        async def close_connection() -> bool:
+            try:
+                await connection.close()
+            except asyncio.CancelledError:
+                logger.warning("RabbitMQ close: connection close was interrupted")
+                return False
+            except Exception as e:  # pragma: no cover - close must never raise
+                logger.warning("RabbitMQ close: connection close failed: %s", e)
+                return False
+
+            return True
+
+        task = asyncio.create_task(close_connection())
+        self.__connection_close = (connection, task)
+        task.add_done_callback(lambda _task: self.__forget_retired_guards())
+
+        return task
+
+    # ....................... #
+
     async def __teardown(self) -> None:
         cancelled: asyncio.CancelledError | None = None
         forget = False
+        failed = False
         try:
             # Return unacked deliveries to the broker *before* tearing the
             # channel down: nack(requeue=True) makes them redeliverable
@@ -304,38 +344,39 @@ class RabbitMQClient(RabbitMQClientPort):
                 retained = self.__connection_close
 
                 if retained is not None and retained[0] is not connection:
+                    old_task = self.__ensure_connection_close_task(retained[0])
                     try:
-                        await asyncio.shield(retained[1])
+                        released = await asyncio.shield(old_task)
                     except asyncio.CancelledError as error:
                         cancelled = error
                     else:
-                        self.__connection_close = None
+                        if released:
+                            self.__connection_close = None
+                        else:
+                            failed = True
 
-                if cancelled is None:
+                if cancelled is None and not failed:
                     retained = self.__connection_close
-                    task = retained[1] if retained is not None else None
+                    task: asyncio.Task[bool] | None = None
 
-                    if task is None and connection is not None and not connection.is_closed:
-
-                        async def close_connection() -> None:
-                            try:
-                                await connection.close()
-                            except Exception as e:  # pragma: no cover - close must never raise
-                                logger.warning("RabbitMQ close: connection close failed: %s", e)
-
-                        task = asyncio.create_task(close_connection())
-                        self.__connection_close = (connection, task)
-                        task.add_done_callback(lambda _task: self.__forget_retired_guards())
+                    if connection is not None and (
+                        (retained is not None and retained[0] is connection)
+                        or not connection.is_closed
+                    ):
+                        task = self.__ensure_connection_close_task(connection)
 
                     if task is not None:
                         try:
-                            await asyncio.shield(task)
+                            released = await asyncio.shield(task)
                         except asyncio.CancelledError as error:
                             cancelled = error
                         else:
-                            self.__connection_close = None
+                            if released:
+                                self.__connection_close = None
+                            else:
+                                failed = True
 
-                    if cancelled is None:
+                    if cancelled is None and not failed:
                         self.__connection = None
                         self.__close_requeued.clear()
                         logger.trace("RabbitMQ connection closed")

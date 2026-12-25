@@ -2596,7 +2596,14 @@ class TestReworkCoverage:
 
         channel.close.assert_awaited_once()
         connection.close.assert_awaited_once()
-        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+        # A failed connection close leaves the release unconfirmed, so the client keeps
+        # both the connection and its evidence for a retry instead of forgetting them.
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+        await client.close()
+
+        assert connection.close.await_count == 2
+        assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
 
     async def test_redis_ping_failure_forgets_and_close_stops_the_hub(
         self, monkeypatch: pytest.MonkeyPatch

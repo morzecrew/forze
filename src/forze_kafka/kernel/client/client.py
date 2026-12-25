@@ -38,6 +38,13 @@ _ConsumerKey = tuple[str, str, tuple[str, ...]]
 """Pool key for a data-plane consumer: ``(group, member, sorted topics)``."""
 
 
+@attrs.define(slots=True)
+class _KafkaShutdown:
+    operation: Callable[[], Awaitable[None]]
+    description: str
+    task: asyncio.Task[bool] | None = None
+
+
 # ....................... #
 
 
@@ -64,7 +71,7 @@ class KafkaClient(KafkaClientPort):
     __admin: AIOKafkaAdminClient | None = attrs.field(default=None, init=False)
     __consumers: dict[_ConsumerKey, AIOKafkaConsumer] = attrs.field(factory=dict, init=False)
     __consumer_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
-    __shutdowns: dict[int, asyncio.Task[None]] = attrs.field(factory=dict, init=False)
+    __shutdowns: dict[int, _KafkaShutdown] = attrs.field(factory=dict, init=False)
     __retired_guards: list[TransportGuard] = attrs.field(factory=list, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __opened: TransportLeg | None = attrs.field(default=None, init=False)
@@ -253,34 +260,54 @@ class KafkaClient(KafkaClientPort):
 
     # ....................... #
 
+    def __ensure_shutdown_task(
+        self,
+        key: int,
+        record: _KafkaShutdown,
+    ) -> asyncio.Task[bool]:
+        task = record.task
+
+        if task is not None and not task.done():
+            return task
+
+        async def run() -> bool:
+            try:
+                await record.operation()
+            except asyncio.CancelledError:
+                logger.warning("%s was interrupted", record.description)
+                return False
+            except Exception:  # pragma: no cover - close must never raise
+                logger.warning("%s failed", record.description, exc_info=True)
+                return False
+
+            # Only a confirmed release leaves the record; a failed or cancelled one stays
+            # for the next close to retry with a fresh task.
+            self.__shutdowns.pop(key, None)
+
+            return True
+
+        task = asyncio.create_task(run())
+        record.task = task
+        task.add_done_callback(lambda _task: self.__forget_retired_guards())
+
+        return task
+
+    # ....................... #
+
     def __shutdown_task(
         self,
         resource: object,
         operation: Callable[[], Awaitable[None]],
         description: str,
-    ) -> asyncio.Task[None]:
+    ) -> asyncio.Task[bool]:
         key = id(resource)
-        task = self.__shutdowns.get(key)
+        record = self.__shutdowns.get(key)
 
-        if task is not None:
-            return task
+        if record is None:
+            record = _KafkaShutdown(operation=operation, description=description)
+            self.__shutdowns[key] = record
 
-        async def run() -> None:
-            try:
-                await operation()
-            except Exception:  # pragma: no cover - close must never raise
-                logger.warning("%s failed", description, exc_info=True)
-
-        task = asyncio.create_task(run())
-        self.__shutdowns[key] = task
-
-        def discard(_task: asyncio.Task[None]) -> None:
-            self.__shutdowns.pop(key, None)
-            self.__forget_retired_guards()
-
-        task.add_done_callback(discard)
-
-        return task
+        return self.__ensure_shutdown_task(key, record)
 
     # ....................... #
 
@@ -314,21 +341,37 @@ class KafkaClient(KafkaClientPort):
 
     # ....................... #
 
-    async def __drain_shutdowns(self) -> None:
-        """Wait for retained shutdowns whose owning-map entry is already gone."""
+    async def __drain_shutdowns(self, skip: set[int]) -> bool:
+        """Wait for retained shutdowns whose owning-map entry is already gone.
 
-        while self.__shutdowns:
-            pending = list(self.__shutdowns.items())
+        Returns whether every retained shutdown released its resource. A shutdown that
+        failed this teardown is left for the next close instead of retried in a loop; one
+        retained by an earlier close is retried here with a fresh task.
+        """
 
-            for key, task in pending:
-                await asyncio.shield(task)
-                self.__shutdowns.pop(key, None)
+        failed = set(skip)
+
+        while True:
+            pending = [
+                (key, record) for key, record in self.__shutdowns.items() if key not in failed
+            ]
+
+            if not pending:
+                return not self.__shutdowns
+
+            for key, record in pending:
+                task = self.__ensure_shutdown_task(key, record)
+                released = await asyncio.shield(task)
+
+                if not released:
+                    failed.add(key)
 
     # ....................... #
 
     async def __teardown(self) -> None:
         cancelled: asyncio.CancelledError | None = None
         forget = True
+        failed: set[int] = set()
         try:
             try:
                 async with self.__consumer_lock:
@@ -352,10 +395,14 @@ class KafkaClient(KafkaClientPort):
                     "Kafka close: consumer stop",
                 )
                 try:
-                    await asyncio.shield(task)
+                    released = await asyncio.shield(task)
                 except asyncio.CancelledError:
                     forget = False
                     raise
+
+                if not released:
+                    forget = False
+                    failed.add(id(consumer))
 
             if self.__producer is not None:
                 producer = self.__producer
@@ -366,9 +413,13 @@ class KafkaClient(KafkaClientPort):
                     "Kafka close: producer stop",
                 )
                 try:
-                    await asyncio.shield(task)
+                    released = await asyncio.shield(task)
                 except asyncio.CancelledError as error:
                     cancelled = error
+                else:
+                    if not released:
+                        forget = False
+                        failed.add(id(producer))
 
             if self.__admin is not None:
                 admin = self.__admin
@@ -379,15 +430,22 @@ class KafkaClient(KafkaClientPort):
                     "Kafka close: admin close",
                 )
                 try:
-                    await asyncio.shield(task)
+                    released = await asyncio.shield(task)
                 except asyncio.CancelledError as error:
                     cancelled = cancelled or error
+                else:
+                    if not released:
+                        forget = False
+                        failed.add(id(admin))
 
             if cancelled is None:
                 try:
-                    await self.__drain_shutdowns()
+                    drained = await self.__drain_shutdowns(failed)
                 except asyncio.CancelledError as error:
                     cancelled = error
+                else:
+                    if not drained:
+                        forget = False
 
         finally:
             if forget and cancelled is None:
