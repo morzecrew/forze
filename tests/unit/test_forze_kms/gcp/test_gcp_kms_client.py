@@ -358,6 +358,25 @@ class TestKeyAdministration:
         assert destroyed_names == list(approved)
         inner.list_crypto_key_versions.assert_not_awaited()
 
+    async def test_destroy_versions_destroys_an_approved_disabled_version(self) -> None:
+        """An approved DISABLED version is destroyed, not filtered out by state.
+
+        The approved set captured at retirement is authoritative; the client makes no
+        state check of its own. Version 2 was DISABLED when the set was approved.
+        """
+
+        approved = (f"{_KEY}/1", f"{_KEY}/2")
+        inner = _gcp()
+        inner.destroy_crypto_key_version = AsyncMock()
+
+        count = await _client_with(inner).destroy_crypto_key_versions(_KEY, approved)
+
+        assert count == 2
+        destroyed_names = [
+            call.kwargs["name"] for call in inner.destroy_crypto_key_version.await_args_list
+        ]
+        assert destroyed_names == list(approved)
+
     async def test_destroy_versions_reraises_other_preconditions(self) -> None:
         inner = _gcp()
         inner.destroy_crypto_key_version = AsyncMock(
