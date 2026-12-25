@@ -113,6 +113,32 @@ async def _cancel_close(client: RabbitMQClient, started: Any) -> None:
         await task
 
 
+def _forgotten_once(owners: list[Any]) -> Any:
+    assert len(owners) == 1
+    owner = owners[0]
+    assert not isinstance(owner, int)
+    assert type(owner).__name__ == "_RMQGeneration"
+    return owner
+
+
+def _mark_published(
+    client: RabbitMQClient,
+    raw: Any,
+    *,
+    queue: str = "q",
+) -> Any:
+    owner = client._RabbitMQClient__ensure_seeded_generation(force=True)  # type: ignore[attr-defined]
+    entry = rmq_module._PendingDelivery(
+        queue=queue,
+        raw=raw,
+        connection_generation=owner,
+        pending_generation=owner.pending_generation,
+        published=True,
+    )
+    client._RabbitMQClient__pending[raw.message_id] = entry  # type: ignore[attr-defined]
+    return entry
+
+
 # ----------------------- #
 
 
@@ -298,7 +324,7 @@ async def test_retried_close_waits_for_interrupted_connection_release() -> None:
 
     assert connection.completed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -329,7 +355,7 @@ async def test_cancelled_retry_keeps_guard_while_closed_early_connection_release
 
     assert connection.completed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -363,7 +389,8 @@ async def test_close_drains_retained_old_connection_task_before_closing_replacem
     assert replacement.calls == 1
     assert replacement.is_closed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
-    assert guard.forgotten == [id(client)]
+    assert len(guard.forgotten) == 2
+    assert guard.forgotten[0] is not guard.forgotten[1]
 
 
 @pytest.mark.asyncio
@@ -397,7 +424,13 @@ class _RacingPending(_PendingMessage):
 
     async def nack(self, requeue: bool = True) -> None:
         await super().nack(requeue=requeue)
-        self.client._RabbitMQClient__pending[self.message_id] = ("q", self.replacement)  # type: ignore[attr-defined]
+        owner = self.client._RabbitMQClient__ensure_seeded_generation(force=True)  # type: ignore[attr-defined]
+        self.client._RabbitMQClient__pending[self.message_id] = rmq_module._PendingDelivery(  # type: ignore[attr-defined]
+            queue="q",
+            raw=self.replacement,
+            connection_generation=owner,
+            pending_generation=owner.pending_generation,
+        )
 
 
 @pytest.mark.asyncio
@@ -412,7 +445,9 @@ async def test_close_drops_only_snapshotted_delivery_by_identity() -> None:
 
     await client.close()
 
-    assert client._RabbitMQClient__pending == {"same": ("q", replacement)}  # type: ignore[attr-defined]
+    entry = client._RabbitMQClient__pending["same"]  # type: ignore[attr-defined]
+    assert entry.queue == "q"
+    assert entry.raw is replacement
 
 
 @pytest.mark.asyncio
@@ -427,14 +462,22 @@ async def test_counted_close_cleanup_drops_only_snapshotted_delivery_by_identity
     client._RabbitMQClient__pending["same"] = ("q", old)  # type: ignore[attr-defined]
 
     async def requeue(queue: str, raws: list[Any], **kwargs: Any) -> list[bool]:
-        client._RabbitMQClient__pending["same"] = ("q", replacement)  # type: ignore[attr-defined]
+        owner = client._RabbitMQClient__ensure_seeded_generation(force=True)  # type: ignore[attr-defined]
+        client._RabbitMQClient__pending["same"] = rmq_module._PendingDelivery(  # type: ignore[attr-defined]
+            queue="q",
+            raw=replacement,
+            connection_generation=owner,
+            pending_generation=owner.pending_generation,
+        )
         return [True for _ in raws]
 
     client._RabbitMQClient__requeue_counted = requeue  # type: ignore[attr-defined]
 
     await client.close()
 
-    assert client._RabbitMQClient__pending == {"same": ("q", replacement)}  # type: ignore[attr-defined]
+    entry = client._RabbitMQClient__pending["same"]  # type: ignore[attr-defined]
+    assert entry.queue == "q"
+    assert entry.raw is replacement
 
 
 class _PublishExchange:
@@ -647,7 +690,6 @@ async def test_counted_close_clears_progress_when_pending_entry_missing_or_repla
     await client.close()
 
     assert original.acked is True
-    assert client._RabbitMQClient__close_requeued == {}  # type: ignore[attr-defined]
     expected = {"same": ("q", new)} if replacement else {}
     assert client._RabbitMQClient__pending == expected  # type: ignore[attr-defined]
 
@@ -687,7 +729,10 @@ async def test_failed_connection_close_is_retried_by_second_close(failure: Any) 
     assert connection.calls == 1
     assert connection.is_closed is False
     assert client._RabbitMQClient__connection is connection  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__connection_close is not None  # type: ignore[attr-defined]
+    assert any(
+        handle.connection is connection
+        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+    )
     assert guard.forgotten == []
 
     await client.close()
@@ -695,8 +740,8 @@ async def test_failed_connection_close_is_retried_by_second_close(failure: Any) 
     assert connection.calls == 2
     assert connection.is_closed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__connection_close is None  # type: ignore[attr-defined]
-    assert guard.forgotten == [id(client)]
+    assert client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -715,21 +760,22 @@ async def test_failed_old_connection_close_is_retried_before_replacement() -> No
     client._RabbitMQClient__connection = replacement  # type: ignore[attr-defined]
     await client.close()
 
+    # A predecessor failure must not skip closing the healthy replacement; both
+    # handles stay retained until each release confirms.
     assert old.calls == 2
     assert old.is_closed is False
-    assert replacement.calls == 0
-    assert client._RabbitMQClient__connection is replacement  # type: ignore[attr-defined]
-    assert guard.forgotten == []
+    assert replacement.calls == 1
+    assert replacement.is_closed is True
+    assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
+    assert _forgotten_once(guard.forgotten)
 
     await client.close()
 
     assert old.calls == 3
     assert old.is_closed is True
     assert replacement.calls == 1
-    assert replacement.is_closed is True
-    assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__connection_close is None  # type: ignore[attr-defined]
-    assert guard.forgotten == [id(client)]
+    assert client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+    assert len(guard.forgotten) == 2
 
 
 class _FailOnceChannel:
@@ -783,7 +829,7 @@ async def test_failed_pending_channel_close_is_retried_without_connection(
     assert channel.calls == 2
     assert channel.is_closed is True
     assert client._RabbitMQClient__pending_channel is None  # type: ignore[attr-defined]
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
 
 
 class _EvidenceGuard:
@@ -803,13 +849,15 @@ async def test_retired_guard_cleanup_keeps_active_evidence() -> None:
     stale = _EvidenceGuard(object())
     client = RabbitMQClient()
     client._RabbitMQClient__guard = active  # type: ignore[attr-defined]
-    client._RabbitMQClient__retired_guards = [active, shared, stale]  # type: ignore[attr-defined]
+    generation = client._RabbitMQClient__ensure_seeded_generation(force=True)  # type: ignore[attr-defined]
+    assert generation is not None
+    generation.bind(shared)
 
-    client._RabbitMQClient__forget_retired_guards()  # type: ignore[attr-defined]
+    await client.close()
 
-    assert active.forgotten == []
-    assert shared.forgotten == []
-    assert stale.forgotten == [id(client)]
+    assert _forgotten_once(active.forgotten) is generation
+    assert _forgotten_once(shared.forgotten) is generation
+    assert stale.forgotten == []
 
 
 class _ReadyWhileClosingConnection(_LateConnection):
@@ -881,7 +929,11 @@ async def test_replacement_connection_does_not_dispose_predecessor_pending(
     await client.initialize("amqp://replacement.example/")
 
     assert connect.await_count == 1
-    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+    # Predecessor pending stays bound to the old connection until its release confirms.
+    entry = client._RabbitMQClient__pending["old"]  # type: ignore[attr-defined]
+    assert entry.queue == "old-queue"
+    assert entry.raw is original
+    assert entry.connection_generation is not client._RabbitMQClient__active  # type: ignore[attr-defined]
 
     exchange = _PublishExchange()
     _use_publish_channel(client, exchange)
@@ -898,7 +950,14 @@ async def test_replacement_connection_does_not_dispose_predecessor_pending(
             await retry
 
         old.release.set()
-        await asyncio.sleep(0)
+
+        for _ in range(50):
+            await asyncio.sleep(0)
+
+            if not client._RabbitMQClient__pending:  # type: ignore[attr-defined]
+                break
+
+        assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
 
 
 class _AckFailOnceRaw(_CloseRaw):
@@ -916,7 +975,7 @@ class _AckFailOnceRaw(_CloseRaw):
 
 
 @pytest.mark.asyncio
-async def test_counted_close_keeps_failed_ack_pending_and_retries_without_republish() -> None:
+async def test_counted_close_drops_published_delivery_when_ack_fails() -> None:
     client = RabbitMQClient()
     client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
     channel = _FailOnceChannel(RuntimeError("channel close failed"))
@@ -929,18 +988,17 @@ async def test_counted_close_keeps_failed_ack_pending_and_retries_without_republ
 
     await client.close()
 
+    # Publish confirmation is terminal for retention; a failed original ack is a
+    # duplicate-suppression loss, never a permanently pending entry.
     assert exchange.published == [b"a"]
     assert raw.ack_calls == 1
-    assert set(client._RabbitMQClient__pending) == {"a"}  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__close_requeued.get(id(raw)) is raw  # type: ignore[attr-defined]
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
 
     await client.close()
 
-    assert raw.ack_calls == 2
-    assert raw.acked is True
+    assert raw.ack_calls == 1
     assert exchange.published == [b"a"]
     assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__close_requeued == {}  # type: ignore[attr-defined]
 
 
 class _FailNackRaw(_CloseRaw):
@@ -977,8 +1035,7 @@ async def test_completed_close_clears_pending_after_failed_disposition(
     await client.close()
 
     assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__close_requeued == {}  # type: ignore[attr-defined]
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -1015,28 +1072,25 @@ async def test_public_nack_does_not_republish_delivery_recorded_by_interrupted_c
 
 
 @pytest.mark.asyncio
-async def test_public_nack_keeps_recorded_delivery_when_ack_fails() -> None:
+async def test_public_nack_drops_published_delivery_when_ack_fails() -> None:
     client = RabbitMQClient()
     client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
     client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
     client._RabbitMQClient__declare_queue = AsyncMock()  # type: ignore[attr-defined]
     raw = _AckFailOnceRaw("a")
-    client._RabbitMQClient__pending["a"] = ("q", raw)  # type: ignore[attr-defined]
-    client._RabbitMQClient__close_requeued[id(raw)] = raw  # type: ignore[attr-defined]
+    _mark_published(client, raw)
     exchange = _PublishExchange()
     _use_publish_channel(client, exchange)
 
-    assert await client.nack("q", ["a"], requeue=True) == 0
-    assert exchange.published == []
-    assert set(client._RabbitMQClient__pending) == {"a"}  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__close_requeued.get(id(raw)) is raw  # type: ignore[attr-defined]
-
+    # Once a copy was published, the original ack only suppresses a duplicate;
+    # its failure never resurrects republish eligibility or retention.
     assert await client.nack("q", ["a"], requeue=True) == 1
-    assert raw.ack_calls == 2
-    assert raw.acked is True
     assert exchange.published == []
+    assert raw.ack_calls == 1
+    assert raw.acked is False
     assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__close_requeued == {}  # type: ignore[attr-defined]
+
+    assert await client.nack("q", ["a"], requeue=True) == 0
 
 
 @pytest.mark.asyncio
@@ -1062,7 +1116,7 @@ async def test_background_connection_close_completion_forgets_active_guard() -> 
             break
 
     assert connection.completed is True
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -1090,9 +1144,7 @@ async def test_cancelled_pending_clear_keeps_then_releases_guard() -> None:
             await closing
 
         assert guard.forgotten == []
-        assert (
-            client._RabbitMQClient__deferred_guard_forget is not None  # type: ignore[attr-defined]
-        )
+        assert client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
     finally:
         lock.release()
 
@@ -1102,7 +1154,7 @@ async def test_cancelled_pending_clear_keeps_then_releases_guard() -> None:
         if guard.forgotten:
             break
 
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
     assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
 
 
@@ -1111,7 +1163,6 @@ async def test_cancelled_pending_clear_after_guard_forgotten_does_not_defer() ->
     client = RabbitMQClient()
     guard = _Guard()
     client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
-    client._RabbitMQClient__guard_forgotten_epoch = 0  # type: ignore[attr-defined]
     connection = _Connection()
     client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
     lock = client._RabbitMQClient__pending_channel_lock  # type: ignore[attr-defined]
@@ -1130,14 +1181,17 @@ async def test_cancelled_pending_clear_after_guard_forgotten_does_not_defer() ->
         with pytest.raises(asyncio.CancelledError):
             await closing
 
-        assert client._RabbitMQClient__deferred_guard_forget is None  # type: ignore[attr-defined]
+        assert guard.forgotten == []
     finally:
         lock.release()
 
-    for _ in range(10):
+    for _ in range(50):
         await asyncio.sleep(0)
 
-    assert guard.forgotten == []
+        if guard.forgotten:
+            break
+
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -1145,25 +1199,24 @@ async def test_deferred_guard_cleanup_waits_for_confirmation_task() -> None:
     client = RabbitMQClient()
     guard = _Guard()
     client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
-    started = asyncio.Event()
-    release = asyncio.Event()
+    connection = _LateConnection()
+    connection.started = asyncio.Event()
+    connection.release = asyncio.Event()
+    client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
 
-    async def confirm() -> bool:
-        started.set()
-        await release.wait()
-        return True
-
-    task = asyncio.create_task(confirm())
-    await started.wait()
-    client._RabbitMQClient__deferred_guard_forget = (guard, 0, task)  # type: ignore[attr-defined]
-    client._RabbitMQClient__forget_deferred_guard()  # type: ignore[attr-defined]
+    await _cancel_close(client, connection.started)
     assert guard.forgotten == []
 
-    release.set()
-    await task
-    client._RabbitMQClient__forget_deferred_guard()  # type: ignore[attr-defined]
+    connection.release.set()
 
-    assert guard.forgotten == [id(client)]
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if guard.forgotten:
+            break
+
+    assert connection.completed is True
+    assert _forgotten_once(guard.forgotten)
 
 
 class _NackTrackingRaw(_CloseRaw):
@@ -1181,21 +1234,25 @@ class _NackTrackingRaw(_CloseRaw):
     [(False, True), (True, False)],
     ids=["terminal", "uncounted"],
 )
-async def test_plain_nack_does_not_touch_delivery_recorded_by_interrupted_close(
+async def test_plain_nack_honors_terminal_reject_and_acks_requeue_copy(
     requeue: bool,
     count: bool,
 ) -> None:
     client = RabbitMQClient()
     client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
     raw = _NackTrackingRaw("a")
-    client._RabbitMQClient__pending["a"] = ("q", raw)  # type: ignore[attr-defined]
-    client._RabbitMQClient__close_requeued[id(raw)] = raw  # type: ignore[attr-defined]
+    _mark_published(client, raw)
 
     assert await client.nack("q", ["a"], requeue=requeue, count=count) == 1
-    assert raw.nack_calls == []
-    assert raw.acked is True
+
+    if requeue:
+        assert raw.nack_calls == []
+        assert raw.acked is True
+    else:
+        assert raw.nack_calls == [False]
+        assert raw.acked is False
+
     assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
-    assert client._RabbitMQClient__close_requeued == {}  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -1287,13 +1344,16 @@ async def test_cancelled_initialize_during_pending_clear_keeps_evidence_until_re
     assert guard.forgotten == []
 
     connection.release.set()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    clear_release.set()
+
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if guard.forgotten:
+            break
 
     assert connection.completed is True
-    assert guard.forgotten == [id(client)]
-
-    clear_release.set()
+    assert _forgotten_once(guard.forgotten)
     await client.close()
 
 
@@ -1317,6 +1377,7 @@ async def test_cancelled_setup_keeps_same_guard_across_older_and_new_releases(
         transport_guard=guard,
         transport_target="forze_rabbitmq:RabbitMQClient",
     )
+    old_token = client._RabbitMQClient__generations[0]  # type: ignore[attr-defined]
     closing = asyncio.create_task(client.close())
     await old.started.wait()
     closing.cancel()
@@ -1348,23 +1409,30 @@ async def test_cancelled_setup_keeps_same_guard_across_older_and_new_releases(
     assert guard.forgotten == []
 
     old.release.set()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    assert old.completed is True
-    assert new.is_closed is False
-    assert guard.forgotten == []
+    clear_release.set()
 
-    new.release.set()
     for _ in range(50):
         await asyncio.sleep(0)
 
-        if guard.forgotten:
+        if old_token in guard.forgotten:
+            break
+
+    assert old.completed is True
+    assert new.is_closed is False
+    assert old_token in guard.forgotten
+    assert len(guard.forgotten) == 1
+
+    new.release.set()
+
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if len(guard.forgotten) == 2:
             break
 
     assert new.completed is True
-    assert guard.forgotten == [id(client)]
-
-    clear_release.set()
+    assert len(guard.forgotten) == 2
+    assert old_token in guard.forgotten
     await client.close()
 
 
@@ -1413,7 +1481,7 @@ async def test_failed_setup_connection_release_keeps_guard_until_retry(
 
     assert connection.calls == 2
     assert connection.is_closed is True
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -1431,12 +1499,12 @@ async def test_failed_reconnect_before_open_keeps_guard_until_prior_release(
         transport_guard=guard,
         transport_target="forze_rabbitmq:RabbitMQClient",
     )
+    old_token = client._RabbitMQClient__generations[0]  # type: ignore[attr-defined]
     closing = asyncio.create_task(client.close())
     await old.started.wait()
     closing.cancel()
     with pytest.raises(asyncio.CancelledError):
         await closing
-    client._RabbitMQClient__deferred_guard_forget = None  # type: ignore[attr-defined]
     monkeypatch.setattr(
         rmq_module,
         "connect_robust",
@@ -1450,17 +1518,20 @@ async def test_failed_reconnect_before_open_keeps_guard_until_prior_release(
             transport_target="forze_rabbitmq:RabbitMQClient",
         )
 
-    assert guard.forgotten == []
+    # Only the failed replacement's token is forgotten; the predecessor stays live.
+    assert _forgotten_once(guard.forgotten) is not old_token
+    assert old_token not in guard.forgotten
 
     old.release.set()
     for _ in range(50):
         await asyncio.sleep(0)
 
-        if guard.forgotten:
+        if old_token in guard.forgotten:
             break
 
     assert old.completed is True
-    assert guard.forgotten == [id(client)]
+    assert old_token in guard.forgotten
+    assert len(guard.forgotten) == 2
     await client.close()
 
 
@@ -1481,6 +1552,7 @@ async def test_failed_reconnect_with_shared_evidence_retires_new_guard(
         transport_guard=guard,
         transport_target="forze_rabbitmq:RabbitMQClient",
     )
+    old_token = client._RabbitMQClient__generations[0]  # type: ignore[attr-defined]
     closing = asyncio.create_task(client.close())
     await old.started.wait()
     closing.cancel()
@@ -1500,18 +1572,17 @@ async def test_failed_reconnect_with_shared_evidence_retires_new_guard(
         )
 
     assert guard.forgotten == []
-    assert replacement.forgotten == []
+    assert _forgotten_once(replacement.forgotten) is not old_token
 
     old.release.set()
     for _ in range(50):
         await asyncio.sleep(0)
 
-        if guard.forgotten:
+        if old_token in guard.forgotten:
             break
 
-    assert guard.forgotten == [id(client)]
-    assert replacement.forgotten == []
-    assert client._RabbitMQClient__retired_guards == []  # type: ignore[attr-defined]
+    assert _forgotten_once(guard.forgotten) is old_token
+    assert len(replacement.forgotten) == 1
     await client.close()
 
 
@@ -1535,8 +1606,7 @@ async def test_failed_setup_without_connection_forgets_same_guard_immediately(
             transport_target="forze_rabbitmq:RabbitMQClient",
         )
 
-    assert guard.forgotten == [id(client)]
-    assert client._RabbitMQClient__guard_forgotten_epoch == 0  # type: ignore[attr-defined]
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -1580,6 +1650,8 @@ async def test_cancelled_close_keeps_guard_while_setup_release_still_in_flight(
     assert guard.forgotten == []
 
     connection.release.set()
+    clear_release.set()
+
     for _ in range(50):
         await asyncio.sleep(0)
 
@@ -1587,9 +1659,7 @@ async def test_cancelled_close_keeps_guard_while_setup_release_still_in_flight(
             break
 
     assert connection.completed is True
-    assert guard.forgotten == [id(client)]
-
-    clear_release.set()
+    assert _forgotten_once(guard.forgotten)
     await client.close()
 
 
@@ -1599,22 +1669,39 @@ async def test_ensure_close_preserves_unfinished_previous_release() -> None:
     old = _LateConnection()
     old.started = asyncio.Event()
     old.release = asyncio.Event()
-    old_close = asyncio.create_task(old.close())
+    client._RabbitMQClient__connection = old  # type: ignore[attr-defined]
+
+    closing = asyncio.create_task(client.close())
     await old.started.wait()
-    client._RabbitMQClient__connection_close = (old, old_close)  # type: ignore[attr-defined]
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
 
     replacement = _Connection()
-    replacement_close = client._RabbitMQClient__ensure_connection_close_task(  # type: ignore[attr-defined]
-        replacement
+    generation = client._RabbitMQClient__ensure_seeded_generation(force=True)  # type: ignore[attr-defined]
+    assert generation is not None
+    handle = client._RabbitMQClient__register_connection_handle(  # type: ignore[attr-defined]
+        generation, replacement
+    )
+    replacement_close = client._RabbitMQClient__ensure_connection_handle_task(  # type: ignore[attr-defined]
+        handle
     )
 
-    assert client._RabbitMQClient__older_connection_closes == [  # type: ignore[attr-defined]
-        (old, old_close)
-    ]
+    assert any(
+        handle.connection is old
+        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+    )
     assert await replacement_close is True
 
     old.release.set()
-    await old_close
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if old.completed:
+            break
+
+    assert old.completed is True
+    await client.close()
 
 
 @pytest.mark.asyncio
@@ -1636,7 +1723,7 @@ async def test_failed_setup_without_connection_forgets_new_guard_immediately(
             transport_target="forze_rabbitmq:RabbitMQClient",
         )
 
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
 
 
 @pytest.mark.asyncio
@@ -1651,6 +1738,7 @@ async def test_failed_initialize_waits_for_prior_cancelled_close_clear_task(
         transport_guard=guard,
         transport_target="forze_rabbitmq:RabbitMQClient",
     )
+    old_token = client._RabbitMQClient__generations[0]  # type: ignore[attr-defined]
     clear_started = asyncio.Event()
     clear_release = asyncio.Event()
 
@@ -1679,16 +1767,19 @@ async def test_failed_initialize_waits_for_prior_cancelled_close_clear_task(
             transport_target="forze_rabbitmq:RabbitMQClient",
         )
 
-    assert guard.forgotten == []
+    # Only the failed new generation's token is forgotten immediately.
+    assert _forgotten_once(guard.forgotten) is not old_token
+    assert old_token not in guard.forgotten
 
     clear_release.set()
     for _ in range(50):
         await asyncio.sleep(0)
 
-        if guard.forgotten:
+        if old_token in guard.forgotten:
             break
 
-    assert guard.forgotten == [id(client)]
+    assert old_token in guard.forgotten
+    assert len(guard.forgotten) == 2
     await client.close()
 
 
@@ -1766,6 +1857,326 @@ async def test_failed_initialize_keeps_prior_clear_task_and_new_release(
         if guard.forgotten:
             break
 
-    assert guard.forgotten == [id(client)]
+    assert _forgotten_once(guard.forgotten)
     second_clear_release.set()
     await client.close()
+
+
+# ----------------------- #
+# Whole-class teardown probes (P2, P3, P4, P5, P8, P9).
+
+
+@pytest.mark.asyncio
+async def test_p2_rmq_predecessor_handle_survives_replacement_install(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = RabbitMQClient()
+    guard = _Guard()
+    client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
+    old = _LateConnection()
+    old.started = asyncio.Event()
+    old.release = asyncio.Event()
+    client._RabbitMQClient__connection = old  # type: ignore[attr-defined]
+
+    await _cancel_close(client, old.started)
+    assert old.calls == 1
+    assert not old.completed
+
+    replacement = _Connection()
+    monkeypatch.setattr(rmq_module, "connect_robust", AsyncMock(return_value=replacement))
+    await client.initialize("amqp://replacement.example/")
+
+    assert any(
+        handle.connection is old
+        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+    )
+    assert old.completed is False
+
+    old.release.set()
+
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if old.completed and not any(
+            handle.connection is old
+            for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+        ):
+            break
+
+    assert old.completed is True
+    assert not any(
+        handle.connection is old
+        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+    )
+    assert guard.forgotten
+    assert all(type(owner).__name__ == "_RMQGeneration" for owner in guard.forgotten)
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_p3_rmq_predecessor_failure_still_closes_replacement() -> None:
+    client = RabbitMQClient()
+    guard = _Guard()
+    client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
+    old = _FailOnceConnection(asyncio.CancelledError(), failures=2)
+    client._RabbitMQClient__connection = old  # type: ignore[attr-defined]
+
+    await client.close()
+    assert old.calls == 1
+    assert old.is_closed is False
+    assert guard.forgotten == []
+
+    replacement = _Connection()
+    client._RabbitMQClient__connection = replacement  # type: ignore[attr-defined]
+    await client.close()
+
+    assert old.calls == 2
+    assert old.is_closed is False
+    assert replacement.calls == 1
+    assert replacement.is_closed is True
+    assert len(guard.forgotten) == 1
+    assert any(
+        handle.connection is old
+        for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+    )
+
+    await client.close()
+    assert old.calls == 3
+    assert old.is_closed is True
+    assert client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+    assert len(guard.forgotten) == 2
+
+
+class _ProbePublishChannel(_PublishChannel):
+    def __init__(self, exchange: _PublishExchange) -> None:
+        super().__init__(exchange)
+        self.closed = False
+
+    async def set_qos(self, prefetch_count: int) -> None:
+        del prefetch_count
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _BlockingPublishConnection:
+    is_closed = False
+
+    def __init__(self, exchange: _PublishExchange) -> None:
+        self.exchange = exchange
+        self.close_started = asyncio.Event()
+        self.nack_started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls = 0
+        self.close_calls = 0
+
+    async def channel(self, publisher_confirms: bool = True) -> _ProbePublishChannel:
+        del publisher_confirms
+        self.calls += 1
+
+        if self.calls == 1:
+            self.close_started.set()
+        else:
+            self.nack_started.set()
+
+        await self.release.wait()
+        return _ProbePublishChannel(self.exchange)
+
+    async def close(self) -> None:
+        self.close_calls += 1
+        self.is_closed = True
+
+
+class _TrackedReplacementConnection(_Connection):
+    def __init__(self) -> None:
+        super().__init__()
+        self.channel_calls = 0
+
+    async def channel(self, publisher_confirms: bool = True) -> _Channel:
+        del publisher_confirms
+        self.channel_calls += 1
+        return _Channel()
+
+
+@pytest.mark.asyncio
+async def test_p4_rmq_snapshot_cannot_publish_after_connection_replacement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = RabbitMQClient()
+    exchange = _PublishExchange()
+    old_connection = _BlockingPublishConnection(exchange)
+    replacement = _TrackedReplacementConnection()
+    connections = iter([old_connection, replacement])
+    monkeypatch.setattr(
+        rmq_module,
+        "connect_robust",
+        AsyncMock(side_effect=lambda *a, **k: next(connections)),
+    )
+    await client.initialize("amqp://old.example/")
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    client._RabbitMQClient__declare_queue = AsyncMock()  # type: ignore[attr-defined]
+    raw = _CloseRaw("old")
+    client._RabbitMQClient__pending["old"] = ("q", raw)  # type: ignore[attr-defined]
+
+    closing = asyncio.create_task(client.close())
+    await old_connection.close_started.wait()
+    closing.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+
+    assert exchange.published == []
+
+    nacking = asyncio.create_task(client.nack("q", ["old"], requeue=True))
+    await old_connection.nack_started.wait()
+
+    await client.initialize("amqp://replacement.example/")
+    old_connection.release.set()
+    nacked = await nacking
+
+    assert nacked == 0
+    assert exchange.published == []
+    assert raw.ack_calls == 0
+    assert replacement.channel_calls == 0
+    assert "old" in client._RabbitMQClient__pending  # type: ignore[attr-defined]
+
+    await client.close()
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+    assert old_connection.close_calls == 1
+
+
+class _AckHangsThenFails(_CloseRaw):
+    def __init__(self, message_id: str) -> None:
+        super().__init__(message_id)
+        self.ack_started = asyncio.Event()
+        self.ack_calls = 0
+
+    async def ack(self) -> None:
+        self.ack_calls += 1
+
+        if self.ack_calls == 1:
+            self.ack_started.set()
+            await asyncio.Event().wait()
+
+        raise RuntimeError("ambiguous ack")
+
+
+@pytest.mark.asyncio
+async def test_p5_rmq_cancelled_publish_never_republishes_when_ack_is_ambiguous() -> None:
+    client = RabbitMQClient()
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
+    client._RabbitMQClient__declare_queue = AsyncMock()  # type: ignore[attr-defined]
+    raw = _AckHangsThenFails("a")
+    client._RabbitMQClient__pending["a"] = ("q", raw)  # type: ignore[attr-defined]
+    exchange = _PublishExchange()
+    _use_publish_channel(client, exchange)
+
+    closing = asyncio.create_task(client.close())
+    await raw.ack_started.wait()
+    closing.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+
+    assert exchange.published == [b"a"]
+    assert set(client._RabbitMQClient__pending) == {"a"}  # type: ignore[attr-defined]
+
+    assert await client.nack("q", ["a"], requeue=True) == 1
+    assert raw.ack_calls == 2
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+    assert exchange.published == [b"a"]
+
+    await client.close()
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+    assert exchange.published == [b"a"]
+
+
+class _AckHangsThenSucceeds(_CloseRaw):
+    def __init__(self, message_id: str) -> None:
+        super().__init__(message_id)
+        self.ack_started = asyncio.Event()
+        self.ack_calls = 0
+        self.nack_calls: list[bool] = []
+
+    async def ack(self) -> None:
+        self.ack_calls += 1
+
+        if self.ack_calls == 1:
+            self.ack_started.set()
+            await asyncio.Event().wait()
+
+        self.acked = True
+
+    async def nack(self, requeue: bool = True) -> None:
+        self.nack_calls.append(requeue)
+
+
+@pytest.mark.asyncio
+async def test_p8_rmq_terminal_nack_rejects_published_original_on_broker() -> None:
+    client = RabbitMQClient()
+    client._RabbitMQClient__config = RabbitMQConfig(redelivery_counting=True)  # type: ignore[attr-defined]
+    client._RabbitMQClient__pending_channel = _Channel()  # type: ignore[attr-defined]
+    client._RabbitMQClient__declare_queue = AsyncMock()  # type: ignore[attr-defined]
+    raw = _AckHangsThenSucceeds("a")
+    client._RabbitMQClient__pending["a"] = ("q", raw)  # type: ignore[attr-defined]
+    exchange = _PublishExchange()
+    _use_publish_channel(client, exchange)
+
+    closing = asyncio.create_task(client.close())
+    await raw.ack_started.wait()
+    closing.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+
+    assert await client.nack("q", ["a"], requeue=False) == 1
+    assert raw.nack_calls == [False]
+    assert raw.ack_calls == 1
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_p9_rmq_background_release_purges_old_generation_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = RabbitMQClient()
+    old = _LateConnection()
+    old.started = asyncio.Event()
+    old.release = asyncio.Event()
+    replacement = _Connection()
+    connections = iter([old, replacement])
+    monkeypatch.setattr(
+        rmq_module,
+        "connect_robust",
+        AsyncMock(side_effect=lambda *a, **k: next(connections)),
+    )
+    await client.initialize("amqp://old.example/")
+
+    closing = asyncio.create_task(client.close())
+    await old.started.wait()
+    old_message = _PendingMessage("old")
+    client._RabbitMQClient__pending["old"] = ("q", old_message)  # type: ignore[attr-defined]
+    closing.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+
+    await client.initialize("amqp://new.example/")
+    assert "old" in client._RabbitMQClient__pending  # type: ignore[attr-defined]
+
+    new_message = _PendingMessage("new")
+    client._RabbitMQClient__pending["new"] = ("q", new_message)  # type: ignore[attr-defined]
+    old.release.set()
+
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if "old" not in client._RabbitMQClient__pending:  # type: ignore[attr-defined]
+            break
+
+    assert set(client._RabbitMQClient__pending) == {"new"}  # type: ignore[attr-defined]
+    assert old_message.nack_calls == []
+    await client.close()
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
