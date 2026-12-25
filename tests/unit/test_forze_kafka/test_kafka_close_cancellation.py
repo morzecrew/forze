@@ -76,6 +76,14 @@ class _CancelOnSecondLock:
         self._lock.release()
 
 
+class _CancelOnFirstLock:
+    async def __aenter__(self) -> None:
+        raise asyncio.CancelledError
+
+    async def __aexit__(self, *args: object) -> None:
+        pass
+
+
 def _client(
     *,
     consumers: dict[tuple[str, str, tuple[str, ...]], _Consumer] | None = None,
@@ -227,6 +235,35 @@ async def test_cancelled_consumer_removal_keeps_entry_and_guard() -> None:
 
     assert consumer.calls == 1
     assert client._KafkaClient__consumers == {}  # type: ignore[attr-defined]
+    assert producer.calls == 1
+    assert admin.calls == 1
+    assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_close_snapshot_keeps_resources_and_guard_for_retry() -> None:
+    consumer = _Consumer()
+    producer = _Producer()
+    admin = _Admin()
+    client, guard = _client(
+        consumers={("g", "a", ("t",)): consumer},
+        producer=producer,
+        admin=admin,
+    )
+    client._KafkaClient__consumer_lock = _CancelOnFirstLock()  # type: ignore[attr-defined]
+
+    with pytest.raises(asyncio.CancelledError):
+        await client.close()
+
+    assert consumer.calls == 0
+    assert producer.calls == 0
+    assert admin.calls == 0
+    assert guard.forgotten == []
+
+    client._KafkaClient__consumer_lock = asyncio.Lock()  # type: ignore[attr-defined]
+    await client.close()
+
+    assert consumer.calls == 1
     assert producer.calls == 1
     assert admin.calls == 1
     assert guard.forgotten == [id(client)]
@@ -628,3 +665,75 @@ async def test_shutdown_failing_twice_stays_retryable() -> None:
     assert resource.released is True
     assert client._KafkaClient__shutdowns == {}  # type: ignore[attr-defined]
     assert guard.forgotten == [id(client)]
+
+
+class _EvidenceGuard:
+    def __init__(self, evidence: object) -> None:
+        self.evidence = evidence
+        self.forgotten: list[int] = []
+
+    def forget(self, owner: int) -> None:
+        self.forgotten.append(owner)
+
+
+@pytest.mark.asyncio
+async def test_retired_guard_cleanup_keeps_active_evidence() -> None:
+    evidence = object()
+    active = _EvidenceGuard(evidence)
+    shared = _EvidenceGuard(evidence)
+    stale = _EvidenceGuard(object())
+    client = KafkaClient()
+    client._KafkaClient__guard = active  # type: ignore[attr-defined]
+    client._KafkaClient__consumer_guard = active  # type: ignore[attr-defined]
+    client._KafkaClient__retired_guards = [active, shared, stale]  # type: ignore[attr-defined]
+
+    client._KafkaClient__forget_retired_guards()  # type: ignore[attr-defined]
+
+    assert active.forgotten == []
+    assert shared.forgotten == []
+    assert stale.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_background_shutdown_completion_forgets_active_guard() -> None:
+    producer = _ClosedBeforeCleanup()
+    client, guard = _client(producer=producer)  # type: ignore[arg-type]
+
+    await _cancel_close(client, producer.started)
+
+    assert guard.forgotten == []
+
+    producer.release.set()
+
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if guard.forgotten:
+            break
+
+    assert producer.completed is True
+    assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_background_shutdown_completion_forgets_both_active_guards() -> None:
+    producer = _ClosedBeforeCleanup()
+    client, guard = _client(producer=producer)  # type: ignore[arg-type]
+    other = _Guard()
+    client._KafkaClient__consumer_guard = other  # type: ignore[attr-defined]
+
+    await _cancel_close(client, producer.started)
+
+    assert guard.forgotten == []
+    assert other.forgotten == []
+
+    producer.release.set()
+
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+        if guard.forgotten and other.forgotten:
+            break
+
+    assert guard.forgotten == [id(client)]
+    assert other.forgotten == [id(client)]

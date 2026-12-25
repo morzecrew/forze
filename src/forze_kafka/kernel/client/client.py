@@ -73,6 +73,11 @@ class KafkaClient(KafkaClientPort):
     __consumer_lock: asyncio.Lock = attrs.field(factory=asyncio.Lock, init=False)
     __shutdowns: dict[int, _KafkaShutdown] = attrs.field(factory=dict, init=False)
     __retired_guards: list[TransportGuard] = attrs.field(factory=list, init=False)
+    __admission_epoch: int = attrs.field(default=0, init=False)
+    __guard_forgotten_epoch: int | None = attrs.field(default=None, init=False)
+    __deferred_guard_forget: tuple[TransportGuard, TransportGuard, int] | None = attrs.field(
+        default=None, init=False
+    )
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __opened: TransportLeg | None = attrs.field(default=None, init=False)
     """The leg admitted when the client opened; each later guard's leg derives from it."""
@@ -128,6 +133,7 @@ class KafkaClient(KafkaClientPort):
         async def setup() -> None:
             nonlocal opened
             previous_guards = (self.__guard, self.__consumer_guard)
+            previous_epoch = self.__admission_epoch
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
             context = transport.context(config, policy)
@@ -142,6 +148,7 @@ class KafkaClient(KafkaClientPort):
                     context=context,
                     owner=id(self),
                 )
+                self.__admission_epoch += 1
                 self.__opened = self.__leg = leg
                 self.__guard = self.__consumer_guard = guard
                 self.__ca_file = guard.policy.ca_file
@@ -178,6 +185,7 @@ class KafkaClient(KafkaClientPort):
             except BaseException:
                 guard.forget(id(self))
                 self.__guard, self.__consumer_guard = previous_guards
+                self.__admission_epoch = previous_epoch
                 raise
 
             # Publish both only once both started — the ready lambda then flips.
@@ -213,6 +221,7 @@ class KafkaClient(KafkaClientPort):
                     previous.forget(id(self))
 
                 transport_guard.admit(leg, owner=id(self), context=self.__ssl_context)
+                self.__admission_epoch += 1
             self.__guard = transport_guard
 
     # ....................... #
@@ -288,7 +297,7 @@ class KafkaClient(KafkaClientPort):
 
         task = asyncio.create_task(run())
         record.task = task
-        task.add_done_callback(lambda _task: self.__forget_retired_guards())
+        task.add_done_callback(lambda _task: self.__on_shutdown_done())
 
         return task
 
@@ -334,10 +343,51 @@ class KafkaClient(KafkaClientPort):
         if self.__shutdowns:
             return
 
+        active_evidence = {
+            id(guard.evidence)
+            for guard in (self.__guard, self.__consumer_guard)
+            if getattr(guard, "evidence", None) is not None
+        }
         retired = self.__retired_guards
         self.__retired_guards = []
         for guard in retired:
+            evidence = getattr(guard, "evidence", None)
+
+            if evidence is not None and id(evidence) in active_evidence:
+                continue
+
             guard.forget(id(self))
+
+    # ....................... #
+
+    def __forget_deferred_guard(self) -> None:
+        deferred = self.__deferred_guard_forget
+
+        if deferred is None or self.__shutdowns:
+            return
+
+        if self.__producer is not None or self.__admin is not None or self.__consumers:
+            return
+
+        self.__deferred_guard_forget = None
+        guard, consumer_guard, epoch = deferred
+
+        if epoch != self.__admission_epoch:
+            return
+
+        guard.forget(id(self))
+
+        if consumer_guard is not guard:
+            consumer_guard.forget(id(self))
+
+        self.__guard_forgotten_epoch = epoch
+        self.__forget_retired_guards()
+
+    # ....................... #
+
+    def __on_shutdown_done(self) -> None:
+        self.__forget_deferred_guard()
+        self.__forget_retired_guards()
 
     # ....................... #
 
@@ -376,8 +426,9 @@ class KafkaClient(KafkaClientPort):
             try:
                 async with self.__consumer_lock:
                     consumers = list(self.__consumers.items())
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as error:
                 forget = False
+                cancelled = error
                 raise
 
             for key, consumer in consumers:
@@ -385,8 +436,9 @@ class KafkaClient(KafkaClientPort):
                     async with self.__consumer_lock:
                         if self.__consumers.get(key) is consumer:
                             del self.__consumers[key]
-                except asyncio.CancelledError:
+                except asyncio.CancelledError as error:
                     forget = False
+                    cancelled = error
                     raise
 
                 task = self.__shutdown_task(
@@ -396,8 +448,9 @@ class KafkaClient(KafkaClientPort):
                 )
                 try:
                     released = await asyncio.shield(task)
-                except asyncio.CancelledError:
+                except asyncio.CancelledError as error:
                     forget = False
+                    cancelled = error
                     raise
 
                 if not released:
@@ -449,11 +502,24 @@ class KafkaClient(KafkaClientPort):
 
         finally:
             if forget and cancelled is None:
-                self.__guard.forget(id(self))
+                self.__deferred_guard_forget = None
 
-                if self.__consumer_guard is not self.__guard:
-                    self.__consumer_guard.forget(id(self))
+                if self.__guard_forgotten_epoch != self.__admission_epoch:
+                    self.__guard.forget(id(self))
+
+                    if self.__consumer_guard is not self.__guard:
+                        self.__consumer_guard.forget(id(self))
+
+                    self.__guard_forgotten_epoch = self.__admission_epoch
+
                 self.__forget_retired_guards()
+            elif cancelled is not None and self.__guard_forgotten_epoch != self.__admission_epoch:
+                self.__deferred_guard_forget = (
+                    self.__guard,
+                    self.__consumer_guard,
+                    self.__admission_epoch,
+                )
+                self.__forget_deferred_guard()
 
         if cancelled is not None:
             raise cancelled

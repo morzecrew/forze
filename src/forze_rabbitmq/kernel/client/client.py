@@ -152,6 +152,11 @@ class RabbitMQClient(RabbitMQClientPort):
     )
     __close_requeued: dict[int, AbstractIncomingMessage] = attrs.field(factory=dict, init=False)
     __retired_guards: list[TransportGuard] = attrs.field(factory=list, init=False)
+    __admission_epoch: int = attrs.field(default=0, init=False)
+    __guard_forgotten_epoch: int | None = attrs.field(default=None, init=False)
+    __deferred_guard_forget: tuple[TransportGuard, int] | None = attrs.field(
+        default=None, init=False
+    )
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     __ca_file: str | None = attrs.field(default=None, init=False)
@@ -194,6 +199,7 @@ class RabbitMQClient(RabbitMQClientPort):
         async def setup() -> None:
             nonlocal opened
             previous_guard = self.__guard
+            previous_epoch = self.__admission_epoch
             resolved_dsn = dsn.get_secret_value() if isinstance(dsn, SecretStr) else dsn
             guard = transport_guard or DEFAULT_TRANSPORT_GUARD
             policy = guard.policy_for(transport_target)
@@ -202,6 +208,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
             try:
                 guard.admit(leg, owner=id(self), context=context)
+                self.__admission_epoch += 1
                 self.__leg, self.__ca_file, self.__context, self.__guard = (
                     leg,
                     guard.policy.ca_file,
@@ -210,11 +217,13 @@ class RabbitMQClient(RabbitMQClientPort):
                 )
                 opened = True
                 self.__config = config
-                self.__connection = await connect_robust(
+                connection = await connect_robust(
                     _with_heartbeat(resolved_dsn, config.heartbeat),
                     timeout=config.connect_timeout.total_seconds(),
                     ssl_context=context,
                 )
+                await self.__clear_pending()
+                self.__connection = connection
                 if (
                     previous_guard is not guard
                     and previous_guard.evidence is not guard.evidence
@@ -226,13 +235,14 @@ class RabbitMQClient(RabbitMQClientPort):
             except BaseException:
                 guard.forget(id(self))
                 self.__guard = previous_guard
+                self.__admission_epoch = previous_epoch
                 raise
 
             logger.trace("RabbitMQ connection opened")
 
         await self.__lifecycle.initialize(
             setup,
-            ready=lambda: self.__connection is not None and not self.__connection.is_closed,
+            ready=self.__is_connection_ready,
         )
 
         # Opened by an earlier call: a guard this one brings judges the open leg too.
@@ -254,12 +264,25 @@ class RabbitMQClient(RabbitMQClientPort):
                     previous.forget(id(self))
 
                 transport_guard.admit(leg, owner=id(self), context=self.__context)
+                self.__admission_epoch += 1
             self.__guard = transport_guard
 
     # ....................... #
 
     async def close(self) -> None:
         await self.__lifecycle.close(self.__teardown)
+
+    # ....................... #
+
+    def __is_connection_ready(self) -> bool:
+        connection = self.__connection
+
+        if connection is None or connection.is_closed:
+            return False
+
+        retained = self.__connection_close
+
+        return retained is None or retained[0] is not connection
 
     # ....................... #
 
@@ -274,10 +297,56 @@ class RabbitMQClient(RabbitMQClientPort):
             ):
                 return
 
+        active_evidence = getattr(self.__guard, "evidence", None)
         retired = self.__retired_guards
         self.__retired_guards = []
         for guard in retired:
+            evidence = getattr(guard, "evidence", None)
+
+            if evidence is not None and active_evidence is not None and evidence is active_evidence:
+                continue
+
             guard.forget(id(self))
+
+    # ....................... #
+
+    def __forget_deferred_guard(self) -> None:
+        deferred = self.__deferred_guard_forget
+
+        if deferred is None:
+            return
+
+        guard, epoch = deferred
+        retained = self.__connection_close
+
+        if retained is None:
+            return
+
+        task = retained[1]
+
+        if not (
+            task.done() and not task.cancelled() and task.exception() is None and task.result()
+        ):
+            return
+
+        if epoch != self.__admission_epoch:
+            self.__deferred_guard_forget = None
+            return
+
+        if self.__is_connection_ready():
+            return
+
+        self.__deferred_guard_forget = None
+
+        guard.forget(id(self))
+        self.__guard_forgotten_epoch = epoch
+        self.__forget_retired_guards()
+
+    # ....................... #
+
+    def __on_connection_close_done(self) -> None:
+        self.__forget_deferred_guard()
+        self.__forget_retired_guards()
 
     # ....................... #
 
@@ -309,9 +378,20 @@ class RabbitMQClient(RabbitMQClientPort):
 
         task = asyncio.create_task(close_connection())
         self.__connection_close = (connection, task)
-        task.add_done_callback(lambda _task: self.__forget_retired_guards())
+        task.add_done_callback(lambda _task: self.__on_connection_close_done())
 
         return task
+
+    # ....................... #
+
+    async def __clear_pending(self) -> None:
+        async with self.__pending_channel_lock:
+            async with self.__pending_lock:
+                self.__pending_generation += 1
+                self.__pending.clear()
+                self.__close_requeued.clear()
+                self.__pending_watermark_warned = False
+            self.__pending_channel = None
 
     # ....................... #
 
@@ -385,8 +465,7 @@ class RabbitMQClient(RabbitMQClientPort):
                             failed = True
                         else:
                             self.__connection = None
-                            self.__pending_channel = None
-                            self.__close_requeued.clear()
+                            await asyncio.shield(self.__clear_pending())
                             logger.trace("RabbitMQ connection closed")
                             forget = True
 
@@ -398,8 +477,20 @@ class RabbitMQClient(RabbitMQClientPort):
 
         finally:
             if forget:
-                self.__guard.forget(id(self))
+                self.__deferred_guard_forget = None
+
+                if self.__guard_forgotten_epoch != self.__admission_epoch:
+                    self.__guard.forget(id(self))
+                    self.__guard_forgotten_epoch = self.__admission_epoch
+
                 self.__forget_retired_guards()
+            elif (
+                cancelled is not None
+                and self.__connection_close is not None
+                and self.__guard_forgotten_epoch != self.__admission_epoch
+            ):
+                self.__deferred_guard_forget = (self.__guard, self.__admission_epoch)
+                self.__forget_deferred_guard()
 
         if cancelled is not None:
             raise cancelled
@@ -464,26 +555,28 @@ class RabbitMQClient(RabbitMQClientPort):
             by_queue.setdefault(queue, []).append((message_id, message))
 
         for queue, queue_entries in by_queue.items():
-            recorded = [
-                raw for _, raw in queue_entries if self.__close_requeued.get(id(raw)) is raw
-            ]
-
-            if recorded:
-                await asyncio.gather(
-                    *(raw.ack() for raw in recorded),
-                    return_exceptions=True,
-                )
+            recorded_ids = {
+                id(raw) for _, raw in queue_entries if self.__close_requeued.get(id(raw)) is raw
+            }
+            recorded_acked = await self.__ack_recorded(queue, queue_entries)
+            if recorded_acked:
+                await self.__drop_pending_entries(recorded_acked)
 
             raws = [
-                raw for _, raw in queue_entries if self.__close_requeued.get(id(raw)) is not raw
+                (message_id, raw)
+                for message_id, raw in queue_entries
+                if id(raw) not in recorded_ids
             ]
+            raw_ids = {id(raw): message_id for message_id, raw in raws}
+            newly_acked: list[AbstractIncomingMessage] = []
 
             if raws:
                 try:
                     await self.__requeue_counted(
                         queue,
-                        raws,
+                        [raw for _, raw in raws],
                         on_published=self.__record_close_requeue,
+                        on_acked=newly_acked.append,
                     )
                 except asyncio.CancelledError:
                     raise
@@ -497,21 +590,18 @@ class RabbitMQClient(RabbitMQClientPort):
                         e,
                     )
 
-            await self.__drop_pending_entries(
-                [
-                    (message_id, raw)
-                    for message_id, raw in queue_entries
-                    if self.__close_requeued.get(id(raw)) is raw
-                ]
-            )
+            if newly_acked:
+                await self.__drop_pending_entries([(raw_ids[id(raw)], raw) for raw in newly_acked])
 
     # ....................... #
 
     def __require_connection(self) -> AbstractRobustConnection:
-        if self.__connection is None or self.__connection.is_closed:
+        connection = self.__connection
+
+        if connection is None or not self.__is_connection_ready():
             raise exc.internal("RabbitMQ client is not initialized")
 
-        return self.__connection
+        return connection
 
     # ....................... #
 
@@ -1377,6 +1467,42 @@ class RabbitMQClient(RabbitMQClientPort):
 
     # ....................... #
 
+    async def __ack_recorded(
+        self,
+        queue: str,
+        entries: Sequence[tuple[str, AbstractIncomingMessage]],
+    ) -> list[tuple[str, AbstractIncomingMessage]]:
+        recorded = [
+            (message_id, raw)
+            for message_id, raw in entries
+            if self.__close_requeued.get(id(raw)) is raw
+        ]
+
+        if not recorded:
+            return []
+
+        results = await asyncio.gather(
+            *(raw.ack() for _, raw in recorded),
+            return_exceptions=True,
+        )
+        acked: list[tuple[str, AbstractIncomingMessage]] = []
+
+        for (message_id, raw), result in zip(recorded, results, strict=True):
+            if isinstance(result, BaseException):
+                logger.warning(
+                    "RabbitMQ: failed to ack recorded message %s on queue %s; "
+                    "keeping it pending for retry: %s",
+                    message_id,
+                    queue,
+                    result,
+                )
+            else:
+                acked.append((message_id, raw))
+
+        return acked
+
+    # ....................... #
+
     async def __drop_pending_entries(
         self,
         entries: Sequence[tuple[str, AbstractIncomingMessage]],
@@ -1461,12 +1587,29 @@ class RabbitMQClient(RabbitMQClientPort):
             # whose republish failed is still sitting unacked with nothing published, so it
             # is neither counted nor forgotten — keeping it pending is what leaves a retry
             # possible, matching the plain-nack and ack paths.
-            outcomes = await self.__requeue_counted(queue, [raw for _, raw in messages])
-            disposed_entries: list[tuple[str, AbstractIncomingMessage]] = [
+            recorded_entries = [
                 (message_id, message)
-                for (message_id, message), republished in zip(messages, outcomes, strict=True)
-                if republished
+                for message_id, message in messages
+                if self.__close_requeued.get(id(message)) is message
             ]
+            unrecorded_entries = [
+                (message_id, message)
+                for message_id, message in messages
+                if self.__close_requeued.get(id(message)) is not message
+            ]
+            disposed_entries = await self.__ack_recorded(queue, recorded_entries)
+
+            if unrecorded_entries:
+                outcomes = await self.__requeue_counted(
+                    queue, [raw for _, raw in unrecorded_entries]
+                )
+                disposed_entries.extend(
+                    (message_id, message)
+                    for (message_id, message), republished in zip(
+                        unrecorded_entries, outcomes, strict=True
+                    )
+                    if republished
+                )
 
         else:
             # return_exceptions mirrors ack(): one failed nack must not strand the rest in
@@ -1508,6 +1651,7 @@ class RabbitMQClient(RabbitMQClientPort):
         raws: Sequence[AbstractIncomingMessage],
         *,
         on_published: Callable[[AbstractIncomingMessage], None] | None = None,
+        on_acked: Callable[[AbstractIncomingMessage], None] | None = None,
     ) -> list[bool]:
         """Requeue by republishing each message with an incremented ``x-forze-delivery`` header,
         then ack the original — so the delivery count survives the requeue (making
@@ -1569,7 +1713,22 @@ class RabbitMQClient(RabbitMQClientPort):
 
         # Best-effort acks: a failed ack just redelivers the original (inbox dedup collapses it).
         if republished:
-            await asyncio.gather(*(raw.ack() for raw in republished), return_exceptions=True)
+            results = await asyncio.gather(
+                *(raw.ack() for raw in republished), return_exceptions=True
+            )
+
+            if on_acked is not None:
+                for raw, result in zip(republished, results, strict=True):
+                    if isinstance(result, BaseException):
+                        logger.warning(
+                            "RabbitMQ counted requeue: failed to ack original message %s "
+                            "on queue %s: %s",
+                            raw.message_id,
+                            queue,
+                            result,
+                        )
+                    else:
+                        on_acked(raw)
 
         return outcomes
 
