@@ -46,9 +46,10 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
 
     Pair with the keyring's :class:`KeyDirectoryPort`: ``provision`` resolves the tenant
     to its :class:`KeyRef` — a CryptoKey resource name — and creates that key (idempotent:
-    an existing key is a no-op). Teardown is opt-in via ``allow_deletion`` (default off):
-    destroying a tenant's KEK makes every value wrapped under it unrecoverable, so it is
-    never done implicitly.
+    an existing key is a no-op, except an existing key with zero versions, which the
+    version-list reader cannot distinguish from absent and which is still fenced).
+    Teardown is opt-in via ``allow_deletion`` (default off): destroying a tenant's KEK
+    makes every value wrapped under it unrecoverable, so it is never done implicitly.
     """
 
     client: GcpKmsClientPort
@@ -109,13 +110,21 @@ class GcpKmsTenantProvisioner(TenantProvisionerPort):
 
         proof = self.retirement_proof
 
-        if self.allow_deletion and proof is not None:
-            if not isinstance(proof, RetirementProof):
-                raise exc.configuration(
-                    "GCP KMS tenant provision requires retirement_proof.before_provision",
-                    code="core.crypto.retirement_proof_invalid",
-                )
+        if self.allow_deletion and proof is not None and not isinstance(proof, RetirementProof):
+            raise exc.configuration(
+                "GCP KMS tenant provision requires retirement_proof.before_provision",
+                code="core.crypto.retirement_proof_invalid",
+            )
 
+        # An existing key is a no-op retry even under a provision fence; the fence
+        # guards creation, not returning an already-provisioned tenant.
+        # shortcut: list_crypto_key_versions returns () for both absent and existing
+        # zero-version keys, so an existing empty CryptoKey is still fenced/created;
+        # upgrade with a describe/get reader when the GCP client exposes one.
+        if await self.client.list_crypto_key_versions(key_name):
+            return None
+
+        if self.allow_deletion and proof is not None:
             await proof.before_provision(KeyRef(key_id=key_name))
 
         await self.client.ensure_crypto_key(parent, crypto_key_id)

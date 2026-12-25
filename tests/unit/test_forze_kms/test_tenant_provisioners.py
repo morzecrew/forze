@@ -273,9 +273,33 @@ def _gcp(**kwargs: object) -> tuple[MagicMock, GcpKmsTenantProvisioner]:
 
 async def test_gcp_provision_splits_the_resource_name_and_creates_the_key() -> None:
     client, provisioner = _gcp()
+    client.list_crypto_key_versions = AsyncMock(return_value=())
 
     await provisioner.provision(_TENANT)
 
+    client.ensure_crypto_key.assert_awaited_once_with(_GCP_RING, f"tenant-{_TENANT.tenant_id}")
+
+
+async def test_gcp_existing_key_provision_is_a_noop_before_the_fence() -> None:
+    proof = LifecycleProof()
+    client, provisioner = _gcp(allow_deletion=True, retirement_proof=proof)
+
+    await provisioner.provision(_TENANT)
+
+    client.ensure_crypto_key.assert_not_awaited()
+    assert proof.provision_checks == []
+
+
+async def test_gcp_zero_version_existing_key_is_still_fenced_and_created() -> None:
+    """Accepted residual: an empty existing CryptoKey is indistinguishable from absent."""
+
+    proof = LifecycleProof()
+    client, provisioner = _gcp(allow_deletion=True, retirement_proof=proof)
+    client.list_crypto_key_versions = AsyncMock(return_value=())
+
+    await provisioner.provision(_TENANT)
+
+    assert proof.provision_checks
     client.ensure_crypto_key.assert_awaited_once_with(_GCP_RING, f"tenant-{_TENANT.tenant_id}")
 
 
@@ -698,6 +722,7 @@ async def test_provision_accepts_a_plain_callable_when_deletion_is_off() -> None
     aws_client.create_key_with_alias.assert_awaited_once()
 
     gcp_client, gcp = _gcp(retirement_proof=plain)
+    gcp_client.list_crypto_key_versions = AsyncMock(return_value=())
     await gcp.provision(_TENANT)
     gcp_client.ensure_crypto_key.assert_awaited_once()
 
@@ -726,6 +751,7 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
                 allow_deletion=True,
                 retirement_proof=LifecycleProof(before_provision=fence)
             )
+            client.list_crypto_key_versions = AsyncMock(return_value=())
             created = client.ensure_crypto_key
         else:
             client, _, provisioner = _yc(
@@ -751,6 +777,7 @@ async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal(
                 allow_deletion=True,
                 retirement_proof=LifecycleProof(before_provision=refuse)
             )
+            client2.list_crypto_key_versions = AsyncMock(return_value=())
             created2 = client2.ensure_crypto_key
         else:
             client2, _, provisioner2 = _yc(
