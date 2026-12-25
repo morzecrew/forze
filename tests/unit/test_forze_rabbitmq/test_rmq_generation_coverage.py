@@ -203,9 +203,9 @@ async def test_connection_handle_task_reuses_running_task() -> None:
     client, guard, generation = _seed(connection=connection)
     handle = client._RabbitMQClient__connection_handles[0]  # type: ignore[attr-defined]
 
-    first = client._RabbitMQClient__ensure_connection_handle_task(handle)  # type: ignore[attr-defined]
+    first = generation.ledger.attempt(handle)
     await connection.close_started.wait()
-    second = client._RabbitMQClient__ensure_connection_handle_task(handle)  # type: ignore[attr-defined]
+    second = generation.ledger.attempt(handle)
     assert second is first
 
     generation.state = "closing"
@@ -216,42 +216,33 @@ async def test_connection_handle_task_reuses_running_task() -> None:
 
 
 @pytest.mark.asyncio
-async def test_connection_handle_retry_skips_released_close_and_handles_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_connection_handle_skips_observed_closed_and_handles_missing() -> None:
     connection = _Connection()
+    connection.is_closed = True
     client, guard, generation = _seed(connection=connection)
     handle = client._RabbitMQClient__connection_handles[0]  # type: ignore[attr-defined]
-    original_purge = RabbitMQClient._RabbitMQClient__purge_generation  # type: ignore[attr-defined]
-
-    async def cancel_purge(self: RabbitMQClient, generation: Any) -> None:
-        del self, generation
-        raise asyncio.CancelledError
-
-    monkeypatch.setattr(RabbitMQClient, "_RabbitMQClient__purge_generation", cancel_purge)
-    first = client._RabbitMQClient__ensure_connection_handle_task(handle)  # type: ignore[attr-defined]
-    assert await first is False
-    assert handle.released is True
-    assert handle.confirmed is False
-    assert handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
-    assert guard.forgotten == []
-
     generation.state = "closing"
-    monkeypatch.setattr(RabbitMQClient, "_RabbitMQClient__purge_generation", original_purge)
-    second = client._RabbitMQClient__ensure_connection_handle_task(handle)  # type: ignore[attr-defined]
-    assert await second is True
-    assert connection.close_calls == 1
+    first = generation.ledger.attempt(handle)
+    assert await first is True
+    assert connection.close_calls == 0
+    assert handle.confirmed is True
     assert guard.forgotten == [generation]
 
     missing_client = RabbitMQClient()
     missing_client._RabbitMQClient__guard = _Guard()  # type: ignore[attr-defined]
     missing_generation = missing_client._RabbitMQClient__ensure_seeded_generation(force=True)  # type: ignore[attr-defined]
-    missing_handle = rmq_module._RMQConnectionHandle(
-        connection=_Connection(),
+
+    async def release_missing() -> bool:
+        return True
+
+    missing_handle = rmq_module.RetainedHandle(
+        kind="connection",
+        resource=_Connection(),
+        release=release_missing,
         token=missing_generation,
     )
-    task = missing_client._RabbitMQClient__ensure_connection_handle_task(missing_handle)  # type: ignore[attr-defined]
-    assert await task is True
+    task = missing_generation.ledger.attempt(missing_handle)
+    assert await task is False
     assert missing_client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
 
 
@@ -264,9 +255,11 @@ async def test_purge_task_cancelled_returns_false(monkeypatch: pytest.MonkeyPatc
         raise asyncio.CancelledError
 
     monkeypatch.setattr(RabbitMQClient, "_RabbitMQClient__purge_generation", cancel_purge)
-    task = client._RabbitMQClient__ensure_purge_task(generation)  # type: ignore[attr-defined]
+    handle = client._RabbitMQClient__ensure_purge_handle(generation)  # type: ignore[attr-defined]
+    task = generation.ledger.attempt(handle)
     assert await task is False
-    assert generation.purge_task is None
+    assert generation.ledger.get(generation.purge_key) is handle
+    assert handle.confirmed is False
 
 
 @pytest.mark.asyncio
@@ -701,13 +694,15 @@ async def test_close_cancelled_during_purge_and_failed_purge_retains(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, guard, generation = _seed(pending_channel=_Channel())
+    _add_delivery(client, generation, _Raw("keep", nack_error=RuntimeError("nack failed")))
     blocked = asyncio.Event()
     release = asyncio.Event()
+    original_clear = RabbitMQClient._RabbitMQClient__clear_pending  # type: ignore[attr-defined]
 
     async def blocking_clear(self: RabbitMQClient) -> None:
-        del self
         blocked.set()
         await release.wait()
+        await original_clear(self)
 
     monkeypatch.setattr(RabbitMQClient, "_RabbitMQClient__clear_pending", blocking_clear)
     closing = asyncio.create_task(client.close())

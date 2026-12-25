@@ -139,6 +139,19 @@ def _mark_published(
     return entry
 
 
+def _add_unsettled_delivery(client: RabbitMQClient) -> Any:
+    owner = client._RabbitMQClient__ensure_seeded_generation(force=True)  # type: ignore[attr-defined]
+    assert owner is not None
+    raw = _CloseRaw("unsettled")
+    client._RabbitMQClient__pending[raw.message_id] = rmq_module._PendingDelivery(  # type: ignore[attr-defined]
+        queue="q",
+        raw=raw,
+        connection_generation=owner,
+        pending_generation=owner.pending_generation,
+    )
+    return owner
+
+
 # ----------------------- #
 
 
@@ -730,7 +743,7 @@ async def test_failed_connection_close_is_retried_by_second_close(failure: Any) 
     assert connection.is_closed is False
     assert client._RabbitMQClient__connection is connection  # type: ignore[attr-defined]
     assert any(
-        handle.connection is connection
+        handle.resource is connection
         for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
     )
     assert guard.forgotten == []
@@ -1126,6 +1139,7 @@ async def test_cancelled_pending_clear_keeps_then_releases_guard() -> None:
     client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
     connection = _Connection()
     client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
+    generation = _add_unsettled_delivery(client)
     lock = client._RabbitMQClient__pending_channel_lock  # type: ignore[attr-defined]
     await lock.acquire()
 
@@ -1135,7 +1149,9 @@ async def test_cancelled_pending_clear_keeps_then_releases_guard() -> None:
         for _ in range(50):
             await asyncio.sleep(0)
 
-            if client._RabbitMQClient__connection is None:  # type: ignore[attr-defined]
+            purge = generation.ledger.get(generation.purge_key)
+
+            if purge is not None and purge.task is not None:
                 break
 
         assert connection.is_closed is True
@@ -1144,7 +1160,8 @@ async def test_cancelled_pending_clear_keeps_then_releases_guard() -> None:
             await closing
 
         assert guard.forgotten == []
-        assert client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
+        assert client._RabbitMQClient__connection_handles == []  # type: ignore[attr-defined]
+        assert generation.ledger.has_live("pending-purge")
     finally:
         lock.release()
 
@@ -1165,6 +1182,7 @@ async def test_cancelled_pending_clear_after_guard_forgotten_does_not_defer() ->
     client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
     connection = _Connection()
     client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
+    _add_unsettled_delivery(client)
     lock = client._RabbitMQClient__pending_channel_lock  # type: ignore[attr-defined]
     await lock.acquire()
 
@@ -1174,7 +1192,11 @@ async def test_cancelled_pending_clear_after_guard_forgotten_does_not_defer() ->
         for _ in range(50):
             await asyncio.sleep(0)
 
-            if client._RabbitMQClient__connection is None:  # type: ignore[attr-defined]
+            purge = client._RabbitMQClient__active.ledger.get(  # type: ignore[attr-defined]
+                client._RabbitMQClient__active.purge_key  # type: ignore[attr-defined]
+            )
+
+            if purge is not None and purge.task is not None:
                 break
 
         closing.cancel()
@@ -1683,12 +1705,10 @@ async def test_ensure_close_preserves_unfinished_previous_release() -> None:
     handle = client._RabbitMQClient__register_connection_handle(  # type: ignore[attr-defined]
         generation, replacement
     )
-    replacement_close = client._RabbitMQClient__ensure_connection_handle_task(  # type: ignore[attr-defined]
-        handle
-    )
+    replacement_close = generation.ledger.attempt(handle)
 
     assert any(
-        handle.connection is old
+        handle.resource is old
         for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
     )
     assert await replacement_close is True
@@ -1887,7 +1907,7 @@ async def test_p2_rmq_predecessor_handle_survives_replacement_install(
     await client.initialize("amqp://replacement.example/")
 
     assert any(
-        handle.connection is old
+        handle.resource is old
         for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
     )
     assert old.completed is False
@@ -1898,14 +1918,14 @@ async def test_p2_rmq_predecessor_handle_survives_replacement_install(
         await asyncio.sleep(0)
 
         if old.completed and not any(
-            handle.connection is old
+            handle.resource is old
             for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
         ):
             break
 
     assert old.completed is True
     assert not any(
-        handle.connection is old
+        handle.resource is old
         for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
     )
     assert guard.forgotten
@@ -1936,7 +1956,7 @@ async def test_p3_rmq_predecessor_failure_still_closes_replacement() -> None:
     assert replacement.is_closed is True
     assert len(guard.forgotten) == 1
     assert any(
-        handle.connection is old
+        handle.resource is old
         for handle in client._RabbitMQClient__connection_handles  # type: ignore[attr-defined]
     )
 

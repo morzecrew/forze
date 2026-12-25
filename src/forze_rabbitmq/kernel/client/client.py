@@ -31,7 +31,13 @@ from forze.application.contracts.transport import (
     TransportLeg,
 )
 from forze.base.exceptions import exc
-from forze.base.primitives import ContextScopedResource, GuardedLifecycle, uuid4
+from forze.base.primitives import (
+    ContextScopedResource,
+    GuardedLifecycle,
+    RetainedHandle,
+    RetainedHandleLedger,
+    uuid4,
+)
 
 from .. import transport
 from .._logger import logger
@@ -128,9 +134,15 @@ class _RMQGeneration:
     pending_generation: int = 0
     leases: int = 0
     leases_idle: asyncio.Event = attrs.field(factory=asyncio.Event)
-    channel_failed: bool = False
-    purge_task: asyncio.Task[bool] | None = None
     seeded: bool = False
+    purge_key: object = attrs.field(factory=object, init=False)
+    ledger: RetainedHandleLedger = attrs.field(
+        default=attrs.Factory(
+            lambda self: RetainedHandleLedger(owner=self),
+            takes_self=True,
+        ),
+        init=False,
+    )
 
     def __attrs_post_init__(self) -> None:
         self.leases_idle.set()
@@ -150,15 +162,6 @@ class _PendingDelivery:
     pending_generation: int
     published: bool = False
     publishing: bool = False
-
-
-@attrs.define(slots=True)
-class _RMQConnectionHandle:
-    connection: AbstractRobustConnection
-    token: _RMQGeneration
-    task: asyncio.Task[bool] | None = None
-    released: bool = False
-    confirmed: bool = False
 
 
 _PURGING: ContextVar[_RMQGeneration | None] = ContextVar("forze_rmq_purging", default=None)
@@ -204,8 +207,12 @@ class RabbitMQClient(RabbitMQClientPort):
     """Queues already warned about the destructive default poison posture (once per run)."""
     __generations: list[_RMQGeneration] = attrs.field(factory=list, init=False)
     __active: _RMQGeneration | None = attrs.field(default=None, init=False)
-    __connection_handles: list[_RMQConnectionHandle] = attrs.field(factory=list, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
+    __background_drain_task: asyncio.Task[None] | None = attrs.field(
+        default=None,
+        init=False,
+    )
+    __teardown_active: bool = attrs.field(default=False, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
     __ca_file: str | None = attrs.field(default=None, init=False)
     """The policy CA file the open connection's context was built with, if any."""
@@ -257,6 +264,7 @@ class RabbitMQClient(RabbitMQClientPort):
             context = transport.context(resolved_dsn, policy)
             generation = _RMQGeneration(guard=guard)
             generation.bind(guard)
+            self.__attach_ledger(generation)
             self.__generations.append(generation)
             connection: AbstractRobustConnection | None = None
 
@@ -278,10 +286,8 @@ class RabbitMQClient(RabbitMQClientPort):
 
                 if connection is not None:
                     generation.connection = None
-                    self.__register_connection_handle(generation, connection)
-                    for handle in list(self.__connection_handles):
-                        if handle.connection is connection:
-                            self.__ensure_connection_handle_task(handle)
+                    handle = self.__register_connection_handle(generation, connection)
+                    generation.ledger.attempt(handle)
                 else:
                     self.__finalize_closed_generations()
 
@@ -375,10 +381,12 @@ class RabbitMQClient(RabbitMQClientPort):
         """Create the generation backing resources populated directly in a test."""
 
         if self.__active is not None and not self.__active.seeded:
+            self.__attach_ledger(self.__active)
             return self.__active
 
         if self.__active is not None and self.__active.seeded:
             active = self.__active
+            self.__attach_ledger(active)
             active.guard = self.__guard
             active.bind(self.__guard)
 
@@ -394,6 +402,7 @@ class RabbitMQClient(RabbitMQClientPort):
                     seeded=True,
                 )
                 generation.bind(self.__guard)
+                self.__attach_ledger(generation)
                 self.__generations.append(generation)
                 self.__active = generation
                 self.__register_connection_handle(generation, self.__connection)
@@ -401,7 +410,9 @@ class RabbitMQClient(RabbitMQClientPort):
 
             if active.pending_channel is None and self.__pending_channel is not None:
                 active.pending_channel = self.__pending_channel
+                self.__register_channel_handle(active, self.__pending_channel)
 
+            self.__normalize_pending_locked(active)
             return active
 
         has_state = (
@@ -422,15 +433,114 @@ class RabbitMQClient(RabbitMQClientPort):
             seeded=True,
         )
         generation.bind(self.__guard)
+        self.__attach_ledger(generation)
         self.__generations.append(generation)
         self.__active = generation
 
         if self.__connection is not None:
             self.__register_connection_handle(generation, self.__connection)
 
-        self.__normalize_pending_locked(generation)
+        if self.__pending_channel is not None:
+            self.__register_channel_handle(generation, self.__pending_channel)
 
+        self.__normalize_pending_locked(generation)
         return generation
+
+    # ....................... #
+
+    def __attach_ledger(self, generation: _RMQGeneration) -> None:
+        generation.ledger.on_change = self.__on_handle_change
+
+    # ....................... #
+
+    def __on_handle_change(self, handle: RetainedHandle) -> None:
+        generation = handle.token
+
+        self.__finalize_closed_generations()
+
+        if (
+            handle.confirmed
+            and not self.__teardown_active
+            and isinstance(generation, _RMQGeneration)
+            and generation in self.__generations
+            and generation.state in (_CLOSING, _FAILED)
+            and generation.leases == 0
+        ):
+            self.__schedule_background_drain()
+
+    # ....................... #
+
+    def __schedule_background_drain(self) -> None:
+        task = self.__background_drain_task
+
+        if task is not None and not task.done():
+            return
+
+        self.__background_drain_task = asyncio.create_task(self.__background_drain())
+
+    # ....................... #
+
+    async def __background_drain(self) -> None:
+        try:
+            for generation in list(self.__generations):
+                if generation.state not in (_CLOSING, _FAILED) or generation.leases > 0:
+                    continue
+
+                self.__adopt_generation_views(generation)
+
+                try:
+                    await generation.ledger.drain(
+                        eligible=self.__eligible,
+                        on_failure=self.__background_failure,
+                    )
+                except asyncio.CancelledError:
+                    raise
+
+            self.__finalize_closed_generations()
+
+        finally:
+            self.__background_drain_task = None
+
+    # ....................... #
+
+    def __background_failure(self, handle: RetainedHandle) -> None:
+        if isinstance(handle.token, _RMQGeneration):
+            handle.token.state = _FAILED
+
+    # ....................... #
+
+    def __track_generation_handle(
+        self,
+        generation: _RMQGeneration,
+        resource: object,
+        kind: str,
+        release: Callable[[], Awaitable[bool]],
+        description: str,
+    ) -> RetainedHandle:
+        existing = generation.ledger.get(resource)
+        if existing is not None:
+            return existing
+
+        if generation.state == _CLOSED or generation not in self.__generations:
+            raise RuntimeError("cannot track a RabbitMQ resource on a closed generation")
+
+        self.__attach_ledger(generation)
+        return generation.ledger.track(
+            resource,
+            kind,
+            release,
+            description=description,
+        )
+
+    # ....................... #
+
+    @property
+    def __connection_handles(self) -> list[RetainedHandle]:
+        return [
+            handle
+            for generation in self.__generations
+            for handle in generation.ledger.live("connection")
+        ]
 
     # ....................... #
 
@@ -438,92 +548,163 @@ class RabbitMQClient(RabbitMQClientPort):
         self,
         generation: _RMQGeneration,
         connection: AbstractRobustConnection,
-    ) -> _RMQConnectionHandle:
-        for handle in self.__connection_handles:
-            if handle.connection is connection and handle.token is generation:
-                return handle
+    ) -> RetainedHandle:
+        async def release() -> bool:
+            return await self.__release_connection(generation, connection)
 
-        handle = _RMQConnectionHandle(connection=connection, token=generation)
-        self.__connection_handles.append(handle)
-        return handle
+        return self.__track_generation_handle(
+            generation,
+            connection,
+            "connection",
+            release,
+            "RabbitMQ close: connection close",
+        )
 
     # ....................... #
 
-    def __ensure_connection_handle_task(
+    async def __release_connection(
         self,
-        handle: _RMQConnectionHandle,
-    ) -> asyncio.Task[bool]:
-        task = handle.task
+        generation: _RMQGeneration,
+        connection: AbstractRobustConnection,
+    ) -> bool:
+        if not getattr(connection, "is_closed", False):
+            try:
+                await connection.close()
+            except asyncio.CancelledError:
+                raise
+            except BaseException as e:  # pragma: no cover - close must never raise
+                logger.warning("RabbitMQ close: connection close failed: %s", e)
+                return False
 
-        if task is not None and not task.done():
-            return task
+        if generation.connection is connection:
+            generation.connection = None
+        if self.__connection is connection:
+            self.__connection = None
 
-        generation = handle.token
+        for channel_handle in generation.ledger.live("channel"):
+            channel = channel_handle.resource
+            if getattr(channel, "is_closed", False):
+                generation.ledger.confirm(channel_handle)
+                self.__clear_channel_view(generation, channel)
 
-        async def release() -> bool:
-            if not handle.released:
-                try:
-                    await handle.connection.close()
-                except asyncio.CancelledError:
-                    logger.warning("RabbitMQ close: connection close was interrupted")
-                    return False
-                except BaseException as e:  # pragma: no cover - close must never raise
-                    logger.warning("RabbitMQ close: connection close failed: %s", e)
-                    return False
+        has_other_handle = any(
+            handle.kind in ("connection", "channel") and handle.resource is not connection
+            for handle in generation.ledger.live()
+        )
 
-                handle.released = True
-                if generation.connection is handle.connection:
-                    generation.connection = None
-                if self.__connection is handle.connection:
-                    self.__connection = None
-
+        if not generation.ledger.has_live("pending-purge") and not has_other_handle:
             try:
                 await self.__purge_generation(generation)
             except asyncio.CancelledError:
-                logger.warning("RabbitMQ close: connection cleanup was interrupted")
-                return False
+                raise
             except BaseException as e:  # pragma: no cover - cleanup must never raise
                 logger.warning("RabbitMQ close: connection cleanup failed: %s", e)
                 return False
 
-            handle.confirmed = True
-            if handle in self.__connection_handles:
-                self.__connection_handles.remove(handle)
-
-            self.__finalize_closed_generations()
-            return True
-
-        task = asyncio.create_task(release())
-        handle.task = task
-        task.add_done_callback(lambda _task: self.__finalize_closed_generations())
-        return task
+        return True
 
     # ....................... #
 
-    def __ensure_purge_task(self, generation: _RMQGeneration) -> asyncio.Task[bool]:
-        task = generation.purge_task
+    def __register_channel_handle(
+        self,
+        generation: _RMQGeneration,
+        channel: AbstractChannel,
+    ) -> RetainedHandle:
+        async def release() -> bool:
+            return await self.__release_channel(generation, channel)
 
-        if task is not None and not task.done():
-            return task
+        return self.__track_generation_handle(
+            generation,
+            channel,
+            "channel",
+            release,
+            "RabbitMQ close: channel close",
+        )
 
-        async def run() -> bool:
+    # ....................... #
+
+    async def __release_channel(
+        self,
+        generation: _RMQGeneration,
+        channel: AbstractChannel,
+    ) -> bool:
+        if not getattr(channel, "is_closed", False):
+            try:
+                await channel.close()
+            except asyncio.CancelledError:
+                raise
+            except BaseException as e:
+                logger.warning("RabbitMQ close: channel close failed: %s", e)
+                return False
+
+        self.__clear_channel_view(generation, channel)
+
+        has_other_handle = any(
+            handle.kind in ("connection", "channel") and handle.resource is not channel
+            for handle in generation.ledger.live()
+        )
+
+        if not generation.ledger.has_live("pending-purge") and not has_other_handle:
             try:
                 await self.__purge_generation(generation)
             except asyncio.CancelledError:
-                logger.warning("RabbitMQ close: pending cleanup was interrupted")
-                return False
+                raise
             except BaseException as e:  # pragma: no cover - cleanup must never raise
-                logger.warning("RabbitMQ close: pending cleanup failed: %s", e)
+                logger.warning("RabbitMQ close: channel cleanup failed: %s", e)
                 return False
-            finally:
-                generation.purge_task = None
 
-            return True
+        return True
 
-        task = asyncio.create_task(run())
-        generation.purge_task = task
-        task.add_done_callback(lambda _task: self.__finalize_closed_generations())
-        return task
+    # ....................... #
+
+    def __clear_channel_view(
+        self,
+        generation: _RMQGeneration,
+        channel: object,
+    ) -> None:
+        if generation.pending_channel is channel:
+            generation.pending_channel = None
+
+        if generation is self.__active and self.__pending_channel is channel:
+            self.__pending_channel = None
+
+    # ....................... #
+
+    def __ensure_purge_handle(self, generation: _RMQGeneration) -> RetainedHandle:
+        async def release() -> bool:
+            return await self.__release_purge(generation)
+
+        return self.__track_generation_handle(
+            generation,
+            generation.purge_key,
+            "pending-purge",
+            release,
+            "RabbitMQ close: pending cleanup",
+        )
+
+    # ....................... #
+
+    async def __release_purge(self, generation: _RMQGeneration) -> bool:
+        if any(handle.kind in ("connection", "channel") for handle in generation.ledger.live()):
+            logger.warning("RabbitMQ close: pending cleanup attempted before release")
+            return False
+
+        try:
+            await self.__purge_generation(generation)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as e:  # pragma: no cover - cleanup must never raise
+            logger.warning("RabbitMQ close: pending cleanup failed: %s", e)
+            return False
+
+        async with self.__pending_lock:
+            self.__normalize_pending_locked(generation)
+            remaining = any(
+                isinstance(entry, _PendingDelivery) and entry.connection_generation is generation
+                for entry in self.__pending.values()
+            )
+
+        return not remaining
 
     # ....................... #
 
@@ -557,6 +738,30 @@ class RabbitMQClient(RabbitMQClientPort):
                 pending_generation=owner.pending_generation,
             )
 
+        self.__sync_purge_obligations_locked()
+
+    # ....................... #
+
+    def __sync_purge_obligations_locked(self) -> None:
+        owners: set[_RMQGeneration] = set()
+
+        for entry in self.__pending.values():
+            if isinstance(entry, _PendingDelivery) and entry.connection_generation is not None:
+                owners.add(entry.connection_generation)
+
+        for generation in list(self.__generations):
+            if generation in owners:
+                if generation.ledger.get(generation.purge_key) is None:
+                    self.__ensure_purge_handle(generation)
+                continue
+
+            handle = generation.ledger.get(generation.purge_key)
+            if handle is None:
+                continue
+
+            if handle.task is None or handle.task.done():
+                generation.ledger.confirm(handle)
+
     # ....................... #
 
     async def __clear_pending(self) -> None:
@@ -575,34 +780,74 @@ class RabbitMQClient(RabbitMQClientPort):
                 if generation is self.__active:
                     self.__pending_generation += 1
                     generation.pending_generation = self.__pending_generation
-                    self.__pending_channel = None
-
-                generation.pending_channel = None
-                generation.channel_failed = False
 
             self.__pending_watermark_warned = False
+            self.__sync_purge_obligations_locked()
+
+    # ....................... #
+
+    def __adopt_generation_views(self, generation: _RMQGeneration) -> None:
+        self.__attach_ledger(generation)
+
+        if (
+            generation is self.__active
+            and generation.pending_channel is None
+            and self.__pending_channel is not None
+        ):
+            generation.pending_channel = self.__pending_channel
+
+        if generation.connection is not None:
+            self.__register_connection_handle(generation, generation.connection)
+
+        if generation.pending_channel is not None:
+            self.__register_channel_handle(generation, generation.pending_channel)
+
+    # ....................... #
+
+    def __eligible(self, handle: RetainedHandle) -> bool:
+        if handle.kind != "pending-purge":
+            return True
+
+        generation = handle.token
+        if not isinstance(generation, _RMQGeneration):
+            return True
+
+        return not any(
+            other.kind in ("connection", "channel") and other is not handle
+            for other in generation.ledger.live()
+        )
 
     # ....................... #
 
     async def __teardown(self) -> None:
+        self.__teardown_active = True
+        try:
+            await self.__teardown_inner()
+        finally:
+            self.__teardown_active = False
+
+    async def __teardown_inner(self) -> None:
         self.__ensure_seeded_generation()
         generations = list(self.__generations)
         cancelled: asyncio.CancelledError | None = None
         failed_generations: set[_RMQGeneration] = set()
+        failed_handles: set[int] = set()
+        interrupted_channels: list[RetainedHandle] = []
 
-        async with self.__pending_lock:
-            self.__normalize_pending_locked()
+        for generation in generations:
+            self.__adopt_generation_views(generation)
 
-        active = self.__active
-        if (
-            active is not None
-            and active.pending_channel is None
-            and self.__pending_channel is not None
-        ):
-            active.pending_channel = self.__pending_channel
+        self.__normalize_pending_locked()
 
         for generation in generations:
             generation.state = _CLOSING
+
+        try:
+            async with self.__pending_lock:
+                self.__normalize_pending_locked()
+        except asyncio.CancelledError:
+            self.__resolve_generation_states(generations, failed_generations)
+            raise
 
         for generation in generations:
             try:
@@ -615,6 +860,19 @@ class RabbitMQClient(RabbitMQClientPort):
             self.__resolve_generation_states(generations, failed_generations)
             raise cancelled
 
+        def eligible(handle: RetainedHandle) -> bool:
+            return id(handle) not in failed_handles and self.__eligible(handle)
+
+        def on_failure(handle: RetainedHandle) -> None:
+            failed_handles.add(id(handle))
+
+            if handle.kind == "channel" and handle.interrupted:
+                interrupted_channels.append(handle)
+                return
+
+            if isinstance(handle.token, _RMQGeneration):
+                failed_generations.add(handle.token)
+
         try:
             if cancelled is None:
                 try:
@@ -624,53 +882,18 @@ class RabbitMQClient(RabbitMQClientPort):
 
             if cancelled is None:
                 for generation in generations:
-                    channel = generation.pending_channel
-
-                    if channel is None:
-                        continue
-
-                    if not channel.is_closed:
-                        try:
-                            await channel.close()
-                        except asyncio.CancelledError as error:
-                            cancelled = error
-                            break
-                        except Exception as e:
-                            generation.channel_failed = True
-                            failed_generations.add(generation)
-                            logger.warning("RabbitMQ close: pending channel close failed: %s", e)
-                            continue
-
-                    generation.pending_channel = None
-                    generation.channel_failed = False
-
-                    if generation is self.__active:
-                        self.__pending_channel = None
-
-                    if generation.connection is None:
-                        try:
-                            released = await asyncio.shield(self.__ensure_purge_task(generation))
-                        except asyncio.CancelledError as error:
-                            cancelled = error
-                            break
-                        else:
-                            if not released:
-                                failed_generations.add(generation)
-
-            if cancelled is None:
-                for handle in list(self.__connection_handles):
-                    if handle not in self.__connection_handles:
-                        continue
-
-                    task = self.__ensure_connection_handle_task(handle)
                     try:
-                        released = await asyncio.shield(task)
+                        await generation.ledger.drain(
+                            eligible=eligible,
+                            on_failure=on_failure,
+                        )
                     except asyncio.CancelledError as error:
                         cancelled = error
                         break
 
-                    if not released:
-                        failed_generations.add(handle.token)
+                    if interrupted_channels:
+                        cancelled = asyncio.CancelledError()
+                        break
 
         finally:
             self.__resolve_generation_states(generations, failed_generations)
@@ -697,23 +920,7 @@ class RabbitMQClient(RabbitMQClientPort):
     # ....................... #
 
     def __generation_has_handles(self, generation: _RMQGeneration) -> bool:
-        if (
-            generation.leases > 0
-            or generation.connection is not None
-            or generation.pending_channel is not None
-            or generation.channel_failed
-            or generation.purge_task is not None
-        ):
-            return True
-
-        if any(handle.token is generation for handle in self.__connection_handles):
-            return True
-
-        return any(
-            entry.connection_generation is generation
-            for entry in self.__pending.values()
-            if isinstance(entry, _PendingDelivery)
-        )
+        return generation.leases > 0 or generation.ledger.has_live()
 
     # ....................... #
 
@@ -841,13 +1048,29 @@ class RabbitMQClient(RabbitMQClientPort):
 
             try:
                 channel = await self.__require_connection().channel()
+                handle = self.__register_channel_handle(generation, channel)
+                release_task: asyncio.Task[bool] | None = None
 
-                if generation.state != _READY or self.__active is not generation:
-                    with suppress(Exception):
-                        await channel.close()
-                    raise exc.internal("RabbitMQ client is not initialized")
+                try:
+                    if generation.state != _READY or self.__active is not generation:
+                        raise exc.internal("RabbitMQ client is not initialized")
 
-                await channel.close()
+                    release_task = generation.ledger.attempt(handle)
+
+                    if not await asyncio.shield(release_task):
+                        raise RuntimeError("RabbitMQ health channel close failed")
+
+                except asyncio.CancelledError:
+                    if release_task is None:
+                        generation.ledger.attempt(handle)
+                    raise
+
+                except BaseException:
+                    if release_task is None:
+                        with suppress(asyncio.CancelledError):
+                            await asyncio.shield(generation.ledger.attempt(handle))
+                    raise
+
             finally:
                 self.__release_lease(generation)
 
@@ -866,25 +1089,49 @@ class RabbitMQClient(RabbitMQClientPort):
             channel = await self.__require_connection().channel(
                 publisher_confirms=self.__config.publisher_confirms
             )
+            handle = self.__register_channel_handle(generation, channel)
 
-            if self.__config.prefetch_count > 0:
-                await channel.set_qos(prefetch_count=self.__config.prefetch_count)
+            try:
+                if self.__config.prefetch_count > 0:
+                    await channel.set_qos(prefetch_count=self.__config.prefetch_count)
 
-            if generation.state != _READY or self.__active is not generation:
-                with suppress(Exception):
-                    await channel.close()
-                raise exc.internal("RabbitMQ client is not initialized")
+                if generation.state != _READY or self.__active is not generation:
+                    raise exc.internal("RabbitMQ client is not initialized")
 
-            return channel
+                return channel
+
+            except asyncio.CancelledError:
+                generation.ledger.attempt(handle)
+                raise
+
+            except BaseException:
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(generation.ledger.attempt(handle))
+                raise
+
         finally:
             self.__release_lease(generation)
 
     # ....................... #
 
-    @staticmethod
-    async def __close_channel(channel: AbstractChannel) -> None:
-        if not channel.is_closed:
-            await channel.close()
+    async def __close_channel(self, channel: AbstractChannel) -> None:
+        for generation in list(self.__generations):
+            handle = generation.ledger.get(channel)
+            if handle is not None:
+                break
+        else:
+            generation = None
+            handle = None
+
+        if generation is None or handle is None:
+            if not channel.is_closed:
+                await channel.close()
+            return
+
+        task = generation.ledger.attempt(handle)
+
+        if not await asyncio.shield(task):
+            raise RuntimeError("RabbitMQ channel close failed")
 
     # ....................... #
 
@@ -1111,6 +1358,7 @@ class RabbitMQClient(RabbitMQClientPort):
             channel = generation.pending_channel
 
             if channel is not None and not channel.is_closed:
+                self.__register_channel_handle(generation, channel)
                 self.__pending_channel = channel
                 return channel, generation.pending_generation
 
@@ -1119,20 +1367,41 @@ class RabbitMQClient(RabbitMQClientPort):
                 for entry in self.__pending.values()
                 if isinstance(entry, _PendingDelivery)
             )
+
+            if channel is not None and channel.is_closed:
+                old_handle = generation.ledger.get(channel)
+                if old_handle is not None:
+                    generation.ledger.confirm(old_handle)
+                self.__clear_channel_view(generation, channel)
+
             channel = await self.__require_connection().channel(publisher_confirms=False)
+            handle = self.__register_channel_handle(generation, channel)
 
-            if self.__config.prefetch_count > 0:
-                await channel.set_qos(prefetch_count=self.__config.prefetch_count)
+            try:
+                if self.__config.prefetch_count > 0:
+                    await channel.set_qos(prefetch_count=self.__config.prefetch_count)
 
-            if reopening:
-                self.__pending_generation += 1
-                generation.pending_generation = self.__pending_generation
-                await self.__purge_pending_on_reopen(generation)
+                if reopening:
+                    self.__pending_generation += 1
+                    generation.pending_generation = self.__pending_generation
+                    await self.__purge_pending_on_reopen(generation)
 
-            generation.pending_channel = channel
-            self.__pending_channel = channel
+                if generation.state != _READY or self.__active is not generation:
+                    raise exc.internal("RabbitMQ client is not initialized")
 
-            return channel, generation.pending_generation
+                generation.pending_channel = channel
+                self.__pending_channel = channel
+
+                return channel, generation.pending_generation
+
+            except asyncio.CancelledError:
+                generation.ledger.attempt(handle)
+                raise
+
+            except BaseException:
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(generation.ledger.attempt(handle))
+                raise
 
     # ....................... #
 
@@ -1152,6 +1421,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
             purged = len(stale)
             self.__pending_watermark_warned = False
+            self.__sync_purge_obligations_locked()
 
         if purged:
             logger.warning(
@@ -1325,6 +1595,7 @@ class RabbitMQClient(RabbitMQClientPort):
             connection_generation=owner,
             pending_generation=owner.pending_generation if generation is None else generation,
         )
+        self.__sync_purge_obligations_locked()
 
         return candidate
 
@@ -1831,6 +2102,7 @@ class RabbitMQClient(RabbitMQClientPort):
 
             del self.__pending[message_id]
             self.__check_pending_watermark_locked()
+            self.__sync_purge_obligations_locked()
             return True
 
     # ....................... #
@@ -2042,6 +2314,7 @@ class RabbitMQClient(RabbitMQClientPort):
                 on_published=on_published,
                 connection=connection,
                 validate=validate,
+                owner=owner,
             )
         except asyncio.CancelledError:
             async with self.__pending_lock:
@@ -2081,6 +2354,7 @@ class RabbitMQClient(RabbitMQClientPort):
         on_published: Callable[[AbstractIncomingMessage], None] | None = None,
         connection: AbstractRobustConnection | None = None,
         validate: Callable[[AbstractIncomingMessage], Awaitable[bool]] | None = None,
+        owner: _RMQGeneration | None = None,
     ) -> list[bool]:
         """Requeue by republishing each message with an incremented ``x-forze-delivery`` header,
         then ack the original — so the delivery count survives the requeue (making
@@ -2128,6 +2402,22 @@ class RabbitMQClient(RabbitMQClientPort):
                     )
         else:
             channel = await connection.channel(publisher_confirms=self.__config.publisher_confirms)
+            channel_owner = owner
+
+            if channel_owner is not None and (
+                channel_owner.state == _CLOSED or channel_owner not in self.__generations
+            ):
+                channel_owner = None
+
+            if channel_owner is not None:
+                handle: RetainedHandle | None = self.__register_channel_handle(
+                    channel_owner,
+                    channel,
+                )
+            else:
+                handle = None
+
+            cancelled = False
 
             try:
                 if self.__config.prefetch_count > 0:
@@ -2146,8 +2436,20 @@ class RabbitMQClient(RabbitMQClientPort):
                         on_published,
                         validate,
                     )
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
             finally:
-                if not channel.is_closed:
+                if handle is not None and channel_owner is not None:
+                    task = channel_owner.ledger.attempt(handle)
+
+                    if not cancelled:
+                        released = await asyncio.shield(task)
+
+                        if not released:
+                            raise RuntimeError("RabbitMQ counted channel close failed")
+
+                elif not channel.is_closed:
                     await channel.close()
 
         if republished:
