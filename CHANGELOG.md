@@ -29,6 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Crypto migration resume and record writes are fenced to the full target and durable attempt.** Migration records persist a canonical fingerprint of the full target configuration (suites, key reference and version, surface configuration); resume refuses any target delta with `crypto_migration.resume_target_mismatch`, with legacy rows falling back to the recorded suite and key under a warning. Verify verdicts carry their explicit `selected` scope, and kit-owned record writes check the durable run's current attempt so a stale worker cannot land a checkpoint, counter or status after reclaim (#1242, #1243).
 
+- **SQLite document query and command ports share one queued-fill registry.** A hard delete through either port now supersedes cache fills queued by the other, so a deleted document is no longer republished from the cache.
+
+- **A committed document hard delete now wins over cache fills from both race windows.** A fill that already started re-checks its ticket after writing and evicts a superseded result, and a hard delete schedules a post-commit re-eviction when a fill began during the delete.
+
+- **Document cache shutdown releases its invalidation subscription and drains pending evictions on every path.** A zero eviction drain timeout still cancels and unwinds pending evictions, and evictions of cancelled writes stay tracked and drain like committed ones.
+
+- **A cancelled Kafka or RabbitMQ close keeps the consumers and deliveries it had not released.** Teardown removes each consumer, producer, admin client or pending delivery only after releasing it, so a second `close()` finishes the work and a RabbitMQ connection keeps its pending deliveries for requeue.
+
+- **Cached authn token verifications reflect the current policy and security floor.** A policy tightening, withdrawn verification suite or expired grant is enforced on a cache hit as well as a miss, without waiting for the cache entry to expire.
+
 ## [0.29.0] - 2026-12-23
 
 ### Added
@@ -71,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`AuthnKernelConfig.webauthn_handle_key` keeps new passkey user handles and hinted-login decoys fixed while the challenge pepper rotates.** With login hints on, a challenge ring with a previous pepper and no handle key is refused at wiring.
 
-- **`AuthnDepsModule` reports crypto evidence for its secrets, built `Deps` included:** token lengths, pepper rings, shared secrets, HMAC access-token signers, Argon2id costs. A token under 32 random bytes never passes a `key_256` requirement; keys it cannot see read `unknown`. Nothing is judged unless a policy asks.
+- **`AuthnDepsModule` reports crypto evidence for its secrets, built `Deps` included:** token lengths, pepper rings, shared secrets, HMAC access-token signers, Argon2id costs. A token under 32 random bytes never passes a `key_256` requirement; keys it cannot see read `unknown`. Nothing is judged unless a policy asks, except a secret shared across purposes, refused by default (`core.crypto.shared_secret_reused`).
 
 - **A transport floor judges each outbound leg where its client is created, in report mode.** `ProductionPosture(transport=TransportPolicy(...))` declares it; a finding warns once per target. `enforce=True` refuses in production with `core.transport.refused`; `Exempt` a target or declare a sidecar with `LocalLeg`.
 

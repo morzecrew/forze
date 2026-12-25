@@ -1611,7 +1611,9 @@ A hash nobody logs in with keeps its old costs.
 
 The module reports [crypto evidence](../running-in-prod/production-posture.md#crypto-assurance)
 about the secrets its kernel holds, so a crypto policy can judge them at boot. Nothing is judged
-without a policy that asks for these purposes, and no default changes. The records travel in the
+without a policy that asks for these purposes, and no default changes, except that a secret
+shared across purposes is refused when the runtime is built, with or without a policy
+(`core.crypto.shared_secret_reused`; see **Shared secrets** below). The records travel in the
 `Deps` the module builds, so a requirement reads the same whether the runtime gets the module or
 its built `Deps`, as `local_identity_deps` returns.
 
