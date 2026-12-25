@@ -1,6 +1,7 @@
 """Port for the low-level AWS KMS client."""
 
 from collections.abc import Awaitable
+from datetime import datetime
 from typing import Protocol
 
 # ----------------------- #
@@ -81,6 +82,14 @@ class AwsKmsClientPort(Protocol):
         """Return the CMK's ``KeyState`` (e.g. ``Enabled``, ``PendingDeletion``), or ``None``.
 
         Used before retrying deletion so an already-scheduled CMK is not scheduled again.
+        """
+
+        ...  # pragma: no cover
+
+    def describe_key_identity(self, key_id: str) -> Awaitable[tuple[str, datetime] | None]:
+        """Return the CMK's ``(ARN, CreationDate)``, or ``None`` when the key is absent.
+
+        The ARN and creation time identify one immutable CMK behind a reusable alias.
         """
 
         ...  # pragma: no cover

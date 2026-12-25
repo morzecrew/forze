@@ -7,8 +7,9 @@ require_kms_gcp()
 # ....................... #
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from ipaddress import ip_address
 from typing import Any, Final, final
 from urllib.parse import urlsplit
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 import attrs
 import grpc
 from google.api_core.client_options import ClientOptions
-from google.api_core.exceptions import AlreadyExists
+from google.api_core.exceptions import AlreadyExists, FailedPrecondition, NotFound
 from google.auth.credentials import Credentials
 from google.cloud.kms_v1.services.key_management_service import (
     KeyManagementServiceAsyncClient,
@@ -24,7 +25,7 @@ from google.cloud.kms_v1.services.key_management_service import (
 from google.cloud.kms_v1.services.key_management_service.transports import (
     KeyManagementServiceGrpcAsyncIOTransport,
 )
-from google.cloud.kms_v1.types import CryptoKey, CryptoKeyVersion
+from google.cloud.kms_v1.types import CryptoKey
 
 from forze.application.contracts.transport import (
     DEFAULT_TRANSPORT_GUARD,
@@ -37,7 +38,7 @@ from forze.base.validators import require_bool_flags
 
 from .._logger import logger
 from ..transport import leg as transport_leg
-from .errors import exc_interceptor
+from .errors import _is_dead_key_version, exc_interceptor
 from .port import GcpKmsClientPort
 from .value_objects import GcpKmsConfig
 
@@ -47,14 +48,6 @@ from .value_objects import GcpKmsConfig
 # emulator connection bypass an ambient ``http_proxy`` instead of being routed
 # through it (which fails against a local emulator).
 _EMULATOR_CHANNEL_OPTS = [("grpc.enable_http_proxy", 0)]
-
-_DESTROYABLE_STATES = frozenset(
-    {
-        CryptoKeyVersion.CryptoKeyVersionState.ENABLED,
-        CryptoKeyVersion.CryptoKeyVersionState.DISABLED,
-    }
-)
-"""Versions that still hold key material — the ones a teardown must destroy."""
 
 INSECURE_EMULATOR_FINDING: Final = WiringFinding(
     source="forze_kms",
@@ -357,23 +350,59 @@ class GcpKmsClient(GcpKmsClientPort):
     # ....................... #
 
     @exc_interceptor.coroutine("gcpkms.destroy_crypto_key_versions")
-    async def destroy_crypto_key_versions(self, key_name: str) -> int:
-        """Schedule every non-destroyed version of *key_name* for destruction."""
+    async def destroy_crypto_key_versions(self, key_name: str, version_names: Sequence[str]) -> int:
+        """Schedule the approved *version_names* of *key_name* for destruction."""
 
         c = self.__require_client()
         destroyed = 0
 
-        versions = await c.list_crypto_key_versions(  # pyright: ignore[reportUnknownMemberType]
-            parent=key_name,
-            **self.__timeout_kwargs(),
-        )
-
-        async for version in versions:
-            if version.state in _DESTROYABLE_STATES:
+        for version_name in version_names:
+            try:
                 await c.destroy_crypto_key_version(  # pyright: ignore[reportUnknownMemberType]
-                    name=version.name,
+                    name=version_name,
                     **self.__timeout_kwargs(),
                 )
-                destroyed += 1
+            except FailedPrecondition as error:
+                if _is_dead_key_version(error):
+                    continue
+                raise
+            destroyed += 1
 
         return destroyed
+
+    # ....................... #
+
+    @exc_interceptor.coroutine("gcpkms.list_crypto_key_versions")
+    async def list_crypto_key_versions(self, key_name: str) -> tuple[tuple[str, datetime], ...]:
+        """Return ``(version_name, create_time)`` for every version under *key_name*."""
+
+        c = self.__require_client()
+
+        try:
+            versions = await c.list_crypto_key_versions(  # pyright: ignore[reportUnknownMemberType]
+                parent=key_name,
+                **self.__timeout_kwargs(),
+            )
+
+        except NotFound:
+            return ()
+
+        result: list[tuple[str, datetime]] = []
+
+        async for version in versions:
+            created = version.create_time
+
+            if not isinstance(created, datetime):
+                to_datetime = getattr(created, "ToDatetime", None)
+                if not callable(to_datetime):
+                    raise exc.internal(
+                        f"GCP KMS version {version.name!r} has no usable create_time"
+                    )
+                created = to_datetime(tzinfo=UTC)
+            elif created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+
+            result.append((version.name, created))
+
+        result.sort(key=lambda item: item[0])
+        return tuple(result)

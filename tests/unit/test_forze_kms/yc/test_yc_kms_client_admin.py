@@ -209,3 +209,88 @@ class TestKeyAdministration:
 
         assert key_stub.Create.call_args.kwargs["timeout"] == 9.0
         assert sdk.wait_operation_and_get_result.call_args.kwargs["timeout"] == 9.0
+
+
+# ....................... #
+# Provider key-instance identity
+
+
+class TestKeyIdentity:
+    async def test_find_key_identity_pages_and_returns_id_and_creation_time(self) -> None:
+        from datetime import UTC, datetime
+
+        naive = datetime(2025, 1, 1)
+        wanted = SimpleNamespace(name="wanted", id="abj-wanted", created_at=naive)
+        key_stub = MagicMock()
+        key_stub.List = MagicMock(
+            side_effect=[
+                _page([_key("other", "abj-other")], next_token="p2"),
+                _page([wanted]),
+            ]
+        )
+        client = _admin(YcKmsClient(), MagicMock(), key_stub)
+
+        identity = await client.find_key_identity(_FOLDER, "wanted")
+
+        assert identity == ("abj-wanted", datetime(2025, 1, 1, tzinfo=UTC))
+        assert key_stub.List.call_count == 2
+
+    async def test_find_key_identity_accepts_a_proto_timestamp(self) -> None:
+        from datetime import UTC, datetime
+
+        converted = datetime(2025, 2, 2, tzinfo=UTC)
+        wanted = SimpleNamespace(
+            name="wanted",
+            id="abj-wanted",
+            created_at=SimpleNamespace(ToDatetime=lambda tzinfo=None: converted),
+        )
+        key_stub = MagicMock()
+        key_stub.List = MagicMock(return_value=_page([wanted]))
+        client = _admin(YcKmsClient(), MagicMock(), key_stub)
+
+        identity = await client.find_key_identity(_FOLDER, "wanted")
+
+        assert identity == ("abj-wanted", converted)
+
+    async def test_find_key_identity_absent_is_none(self) -> None:
+        key_stub = MagicMock()
+        key_stub.List = MagicMock(return_value=_page([_key("other", "abj-other")]))
+        client = _admin(YcKmsClient(), MagicMock(), key_stub)
+
+        assert await client.find_key_identity(_FOLDER, "missing") is None
+
+    async def test_find_key_identity_without_usable_created_at_is_internal(self) -> None:
+        from forze.base.exceptions import ExceptionKind
+
+        wanted = SimpleNamespace(name="wanted", id="abj-wanted", created_at=None)
+        key_stub = MagicMock()
+        key_stub.List = MagicMock(return_value=_page([wanted]))
+        client = _admin(YcKmsClient(), MagicMock(), key_stub)
+
+        with pytest.raises(CoreException) as caught:
+            await client.find_key_identity(_FOLDER, "wanted")
+        assert caught.value.kind is ExceptionKind.INTERNAL
+
+
+async def test_find_key_identity_accepts_an_aware_datetime() -> None:
+    from datetime import UTC, datetime
+
+    aware = datetime(2025, 3, 3, tzinfo=UTC)
+    wanted = SimpleNamespace(name="wanted", id="abj-wanted", created_at=aware)
+    key_stub = MagicMock()
+    key_stub.List = MagicMock(return_value=_page([wanted]))
+    client = _admin(YcKmsClient(), MagicMock(), key_stub)
+
+    assert await client.find_key_identity(_FOLDER, "wanted") == ("abj-wanted", aware)
+
+
+async def test_find_key_identity_rejects_a_non_callable_to_datetime() -> None:
+    wanted = SimpleNamespace(
+        name="wanted", id="abj-wanted", created_at=SimpleNamespace(ToDatetime=None)
+    )
+    key_stub = MagicMock()
+    key_stub.List = MagicMock(return_value=_page([wanted]))
+    client = _admin(YcKmsClient(), MagicMock(), key_stub)
+
+    with pytest.raises(CoreException):
+        await client.find_key_identity(_FOLDER, "wanted")

@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import datetime
-from typing import Protocol, final, runtime_checkable
+from typing import Final, Protocol, final, runtime_checkable
 
 import attrs
 
@@ -23,13 +23,69 @@ class RetirementProof(Protocol):
     retirement itself and returns ``False``.
     """
 
-    async def __call__(self, key_ref: KeyRef) -> bool:
-        """Whether *key_ref* has a passing retirement record for its scope."""
+    async def __call__(
+        self,
+        key_ref: KeyRef,
+        *,
+        key_instance: str | None = None,
+        provider_created_at: datetime | None = None,
+        present: bool = True,
+    ) -> bool:
+        """Whether *key_ref* has a passing retirement record for its scope.
+
+        *key_instance* is the provider-observed identity of the key instance the
+        reusable *key_ref* currently addresses; *present* is ``False`` when the
+        provider reports no key under it. *provider_created_at* is the latest
+        creation time of the key and its material versions, used to decide whether
+        a legacy unbound approval predates the key it would destroy.
+        """
+        ...  # pragma: no cover
+
+    async def before_provision(self, key_ref: KeyRef) -> None:
+        """Refuse creating a new key instance under *key_ref* while a non-terminal
+        retirement row exists for it (the provision fence). Provisioning with
+        ``allow_deletion=True`` refuses a supplied proof that lacks this hook."""
+
         ...  # pragma: no cover
 
 
 type RetirementProofCallable = Callable[[KeyRef], Awaitable[bool]]
 """The plain callable form a caller can pass instead of an object implementing the protocol."""
+
+
+_LIFECYCLE_METHODS: Final[tuple[str, ...]] = ("begin", "renew", "commit", "release")
+"""Methods a proof must carry to own a retirement operation's lifecycle."""
+
+
+def retirement_proof_is_lifecycle_capable(proof: object) -> bool:
+    """Whether *proof* can begin, renew, commit and release a retirement claim."""
+
+    return callable(proof) and all(
+        callable(getattr(proof, method, None)) for method in _LIFECYCLE_METHODS
+    )
+
+
+def validate_retirement_proof(proof: object, *, allow_deletion: bool) -> str | None:
+    """Return why *proof* is invalid for the provisioner, or ``None`` when it is valid.
+
+    A plain callable stays acceptable while deletion is off, where it is never called.
+    With ``allow_deletion=True`` the proof must own the claim lifecycle so one approval
+    cannot authorize two deletions of a reused provider name.
+    """
+
+    if proof is None:
+        return None
+
+    if not callable(proof):
+        return "retirement_proof must be callable"
+
+    if allow_deletion and not retirement_proof_is_lifecycle_capable(proof):
+        return (
+            "retirement_proof must be a lifecycle-capable object with begin, renew, "
+            "commit and release when allow_deletion=True"
+        )
+
+    return None
 
 
 # ....................... #
