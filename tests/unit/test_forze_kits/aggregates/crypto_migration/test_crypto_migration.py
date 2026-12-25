@@ -87,6 +87,7 @@ NEW = KeyRef(key_id="new")
 TENANT = None
 NS = StrKeyNamespace(prefix="ops")
 RECORD_SPEC = crypto_migration_record_spec()
+_LEGACY_EVIDENCE = datetime(2025, 1, 1, tzinfo=UTC)
 
 
 def _crypto(current: KeyRef, previous: KeyRef | None = None, kms: Any = None) -> Deps:
@@ -1146,7 +1147,7 @@ class TestRetirementRecord:
         store = _store(ctx)
         proof = build_retirement_proof(store)
 
-        assert await proof(KeyRef(key_id="k1")) is False
+        assert await proof(KeyRef(key_id="k1"), provider_created_at=_LEGACY_EVIDENCE) is False
         pending = await store.find_retirement("k1")
         assert pending is not None and pending.pending_retirement is True
 
@@ -1180,19 +1181,19 @@ class TestRetirementRecord:
             else:
                 bad[missing_key] = False
             await store.patch(row, bad)
-            assert await proof(KeyRef(key_id="k1")) is False
+            assert await proof(KeyRef(key_id="k1"), provider_created_at=_LEGACY_EVIDENCE) is False
 
         row = await store.find_retirement("k1")
         assert row is not None
         await store.patch(row, all_pass)
-        assert await proof(KeyRef(key_id="k1")) is True
+        assert await proof(KeyRef(key_id="k1"), provider_created_at=_LEGACY_EVIDENCE) is True
 
     async def test_a_passing_retirement_proof_is_consumed_once(self) -> None:
         state = MockState()
         ctx = _ctx(state)
         store = _store(ctx)
         proof = build_retirement_proof(store)
-        await proof(KeyRef(key_id="k1"))
+        await proof(KeyRef(key_id="k1"), provider_created_at=_LEGACY_EVIDENCE)
         row = await store.find_retirement("k1")
         assert row is not None
         await store.patch(
@@ -1208,13 +1209,13 @@ class TestRetirementRecord:
                 "updated_at": datetime.now(UTC),
             },
         )
-        assert await proof(KeyRef(key_id="k1")) is True
+        assert await proof(KeyRef(key_id="k1"), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement("k1")
         assert row is not None and row.claimed is True and row.consumed is False
         await commit_retirement_proof(proof, KeyRef(key_id="k1"))
         row = await store.find_retirement("k1")
         assert row is not None and row.consumed is True
-        assert await proof(KeyRef(key_id="k1")) is False
+        assert await proof(KeyRef(key_id="k1"), provider_created_at=_LEGACY_EVIDENCE) is False
 
     def test_migration_and_retirement_code_calls_no_destroy_api(self) -> None:
         from pathlib import Path
@@ -1244,7 +1245,9 @@ class TestOperations:
             in spec.required_indexes
         )
         assert (
-            DocumentIndex(fields=("kind", "key_id"), unique=True, skip_null=True)
+            DocumentIndex(
+                fields=("kind", "key_id", "key_instance"), unique=True, skip_null=True
+            )
             in spec.required_indexes
         )
 
@@ -1254,6 +1257,7 @@ class TestOperations:
         payload = CryptoMigrationRecordCreate(
             kind="retirement",
             key_id="same-key",
+            key_instance="same-instance",
             status="pending",
             updated_at=datetime.now(UTC),
         )
@@ -2032,7 +2036,7 @@ class TestRound8Branches:
         ctx = _ctx(state)
         store = _store(ctx)
         proof = build_retirement_proof(store)
-        await proof(KeyRef(key_id="race-key"))
+        await proof(KeyRef(key_id="race-key"), provider_created_at=_LEGACY_EVIDENCE)
         row = await store.find_retirement("race-key")
         assert row is not None
         await store.patch(
@@ -2049,8 +2053,8 @@ class TestRound8Branches:
             },
         )
         results = await asyncio.gather(
-            proof(KeyRef(key_id="race-key")),
-            proof(KeyRef(key_id="race-key")),
+            proof(KeyRef(key_id="race-key"), provider_created_at=_LEGACY_EVIDENCE),
+            proof(KeyRef(key_id="race-key"), provider_created_at=_LEGACY_EVIDENCE),
         )
         assert sorted(results) == [False, True]
         after = await store.find_retirement("race-key")
@@ -2115,19 +2119,19 @@ class TestRound9ClaimRecovery:
 
     async def test_stale_claim_is_reclaimed_after_crash(self) -> None:
         store, proof, key_id = await self._approved_store()
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None and row.claimed is True and row.consumed is False
         stale = datetime.now(UTC) - timedelta(hours=1)
         await store.patch(row, {"updated_at": stale})
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         await commit_retirement_proof(proof, KeyRef(key_id=key_id))
         consumed = await store.find_retirement(key_id)
         assert consumed is not None and consumed.consumed is True
 
     async def test_stale_claim_that_cannot_consume_records_pending(self) -> None:
         store, proof, key_id = await self._approved_store()
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None
         await store.patch(
@@ -2137,7 +2141,7 @@ class TestRound9ClaimRecovery:
                 "updated_at": datetime.now(UTC) - timedelta(hours=1),
             },
         )
-        assert await proof(KeyRef(key_id=key_id)) is False
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is False
         failed = await store.find_retirement(key_id)
         assert failed is not None
         assert failed.pending_retirement is True
@@ -2145,8 +2149,8 @@ class TestRound9ClaimRecovery:
 
     async def test_fresh_non_consuming_proof_records_pending(self) -> None:
         store, proof, key_id = await self._approved_store()
-        assert await proof(KeyRef(key_id=key_id)) is True
-        assert await proof(KeyRef(key_id=key_id)) is False
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is False
         row = await store.find_retirement(key_id)
         assert row is not None
         assert row.claimed is True and row.consumed is False
@@ -2158,7 +2162,7 @@ class TestRound9ClaimRecovery:
     @pytest.mark.parametrize("operation", ["commit", "release"])
     async def test_failed_commit_or_release_claim_is_recoverable(self, operation: str) -> None:
         store, proof, key_id = await self._approved_store()
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         real_command = store.command
 
         class _FailingUpdate:
@@ -2179,7 +2183,7 @@ class TestRound9ClaimRecovery:
         row = await store.find_retirement(key_id)
         assert row is not None and row.claimed is True and row.consumed is False
         await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         await commit_retirement_proof(proof, KeyRef(key_id=key_id))
         consumed = await store.find_retirement(key_id)
         assert consumed is not None and consumed.consumed is True
@@ -2195,11 +2199,11 @@ class TestRound10ClaimFencing:
         store, _proof, key_id = await TestRound9ClaimRecovery._approved_store()
         proof_a = build_retirement_proof(store)
         proof_b = build_retirement_proof(store)
-        assert await proof_a(KeyRef(key_id=key_id)) is True
+        assert await proof_a(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None
         await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
-        assert await proof_b(KeyRef(key_id=key_id)) is True
+        assert await proof_b(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         return store, proof_a, proof_b, key_id
 
     async def test_stale_release_cannot_clear_the_current_claim(self) -> None:
@@ -2210,7 +2214,7 @@ class TestRound10ClaimFencing:
         assert row.claimed is True
         assert row.claim_token is not None
         assert row.consumed is False
-        assert await build_retirement_proof(store)(KeyRef(key_id=key_id)) is False
+        assert await build_retirement_proof(store)(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is False
 
     async def test_stale_commit_cannot_consume_the_current_claim(self) -> None:
         store, proof_a, proof_b, key_id = await self._stale_reclaimed()
@@ -2226,7 +2230,7 @@ class TestRound10ClaimFencing:
     async def test_reclaim_during_commit_keeps_the_new_claim(self) -> None:
         store, _proof, key_id = await TestRound9ClaimRecovery._approved_store()
         proof_a = build_retirement_proof(store)
-        assert await proof_a(KeyRef(key_id=key_id)) is True
+        assert await proof_a(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None
         await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
@@ -2275,12 +2279,12 @@ class TestRound10ClaimFencing:
     async def test_consumed_record_proof_does_not_record_pending(self) -> None:
         store, _proof, key_id = await TestRound9ClaimRecovery._approved_store()
         proof = build_retirement_proof(store)
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         await commit_retirement_proof(proof, KeyRef(key_id=key_id))
         consumed = await store.find_retirement(key_id)
         assert consumed is not None and consumed.consumed is True
         assert consumed.pending_retirement is False
-        assert await proof(KeyRef(key_id=key_id)) is False
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is False
         row = await store.find_retirement(key_id)
         assert row is not None
         assert row.consumed is True
@@ -2359,7 +2363,7 @@ class TestRound11RecordErrors:
                 return await real_command.update(*a, **kw)
 
         retried = MigrationRecordStore(query=store.query, command=_ConflictOnce())
-        assert await build_retirement_proof(retried)(KeyRef(key_id="claim-err")) is True
+        assert await build_retirement_proof(retried)(KeyRef(key_id="claim-err"), provider_created_at=_LEGACY_EVIDENCE) is True
 
         # Reset claim state to a fresh approved row for the remaining cases.
         state2 = MockState()
@@ -2392,7 +2396,7 @@ class TestRound11RecordErrors:
 
         failing = MigrationRecordStore(query=store2.query, command=_InfraUpdate())
         with pytest.raises(CoreException) as non_conflict:
-            await build_retirement_proof(failing)(KeyRef(key_id="claim-err2"))
+            await build_retirement_proof(failing)(KeyRef(key_id="claim-err2"), provider_created_at=_LEGACY_EVIDENCE)
         assert non_conflict.value.kind is ExceptionKind.INFRASTRUCTURE
 
         class _LostClaim:
@@ -2403,7 +2407,7 @@ class TestRound11RecordErrors:
                 return SimpleNamespace(claim_token="other-token")
 
         lost = MigrationRecordStore(query=store2.query, command=_LostClaim())
-        assert await build_retirement_proof(lost)(KeyRef(key_id="claim-err2")) is False
+        assert await build_retirement_proof(lost)(KeyRef(key_id="claim-err2"), provider_created_at=_LEGACY_EVIDENCE) is False
 
         class _AlwaysConflict:
             def __getattr__(self, name: str) -> Any:
@@ -2414,7 +2418,7 @@ class TestRound11RecordErrors:
 
         stalled = MigrationRecordStore(query=store2.query, command=_AlwaysConflict())
         with pytest.raises(CoreException) as exhausted:
-            await build_retirement_proof(stalled)(KeyRef(key_id="claim-err2"))
+            await build_retirement_proof(stalled)(KeyRef(key_id="claim-err2"), provider_created_at=_LEGACY_EVIDENCE)
         assert exhausted.value.code == "crypto_migration.proof_claim_stalled"
 
     async def test_renew_commit_release_error_paths(self) -> None:
@@ -2439,7 +2443,7 @@ class TestRound11RecordErrors:
             },
         )
         proof = build_retirement_proof(store)
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         claimed = await store.find_retirement(key_id)
         assert claimed is not None and claimed.claim_token is not None
         token = claimed.claim_token
@@ -2507,14 +2511,14 @@ class TestRound11RecordErrors:
 class TestRound13StartedFence:
     async def test_started_stale_claim_refuses_reclaim_and_records_pending(self) -> None:
         store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None and row.claim_token is not None
         assert await store.begin_retirement(key_id, row.claim_token) is True
         started = await store.find_retirement(key_id)
         assert started is not None and started.operation_started is True
         await store.patch(started, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
-        assert await build_retirement_proof(store)(KeyRef(key_id=key_id)) is False
+        assert await build_retirement_proof(store)(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is False
         refused = await store.find_retirement(key_id)
         assert refused is not None
         assert refused.claimed is True
@@ -2523,19 +2527,19 @@ class TestRound13StartedFence:
 
     async def test_claim_only_crash_still_auto_reclaims_after_lease(self) -> None:
         store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None
         assert row.operation_started is False
         await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
-        assert await build_retirement_proof(store)(KeyRef(key_id=key_id)) is True
+        assert await build_retirement_proof(store)(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         reclaimed = await store.find_retirement(key_id)
         assert reclaimed is not None and reclaimed.claimed is True
         assert reclaimed.pending_retirement is False
 
     async def test_release_and_commit_clear_the_started_marker(self) -> None:
         store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None and row.claim_token is not None
         assert await store.begin_retirement(key_id, row.claim_token) is True
@@ -2545,7 +2549,7 @@ class TestRound13StartedFence:
         assert released.claimed is False
         assert released.operation_started is False
         assert released.pending_retirement is True
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None and row.claim_token is not None
         assert await store.begin_retirement(key_id, row.claim_token) is True
@@ -2600,7 +2604,7 @@ class TestRound15Branches:
         assert await store.begin_retirement(key_id) is False
         assert await store.begin_retirement("missing-begin", claim_token="tok") is False
         assert await store.begin_retirement(key_id, claim_token="tok") is False
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None and row.claim_token is not None
         token = row.claim_token
@@ -2610,7 +2614,7 @@ class TestRound15Branches:
 
     async def test_begin_retirement_error_paths(self) -> None:
         store, proof, key_id = await TestRound9ClaimRecovery._approved_store()
-        assert await proof(KeyRef(key_id=key_id)) is True
+        assert await proof(KeyRef(key_id=key_id), provider_created_at=_LEGACY_EVIDENCE) is True
         row = await store.find_retirement(key_id)
         assert row is not None and row.claim_token is not None
         token = row.claim_token

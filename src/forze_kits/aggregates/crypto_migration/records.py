@@ -69,6 +69,7 @@ class CryptoMigrationRecordDoc(Document):
     kind: Literal["migration", "retirement"] = "migration"
     migration_id: str | None = None
     key_id: str | None = None
+    key_instance: str | None = None
     status: str = "pending"
     reason: str | None = None
     target_suite: str | None = None
@@ -101,6 +102,7 @@ class CryptoMigrationRecordCreate(BaseDTO):
     kind: Literal["migration", "retirement"] = "migration"
     migration_id: str | None = None
     key_id: str | None = None
+    key_instance: str | None = None
     status: str = "pending"
     reason: str | None = None
     target_suite: str | None = None
@@ -132,6 +134,7 @@ class CryptoMigrationRecordUpdate(BaseDTO):
 
     status: str | None = None
     reason: str | None = None
+    key_instance: str | None = None
     target_suite: str | None = None
     target_key_id: str | None = None
     target_fingerprint: str | None = None
@@ -162,6 +165,7 @@ class CryptoMigrationRecord(ReadDocument):
     kind: Literal["migration", "retirement"] = "migration"
     migration_id: str | None = None
     key_id: str | None = None
+    key_instance: str | None = None
     status: str = "pending"
     reason: str | None = None
     target_suite: str | None = None
@@ -216,7 +220,7 @@ def crypto_migration_record_spec(
         ),
         required_indexes=(
             DocumentIndex(fields=("kind", "migration_id"), unique=True, skip_null=True),
-            DocumentIndex(fields=("kind", "key_id"), unique=True, skip_null=True),
+            DocumentIndex(fields=("kind", "key_id", "key_instance"), unique=True, skip_null=True),
         ),
     )
 
@@ -281,9 +285,35 @@ class MigrationRecordStore:
         )
         return row
 
-    async def find_retirement(self, key_id: str) -> CryptoMigrationRecord | None:
-        row = await self.query.find({"$values": {"kind": "retirement", "key_id": key_id}})
-        return row
+    async def find_retirement(
+        self, key_id: str, key_instance: str | None = None
+    ) -> CryptoMigrationRecord | None:
+        filters: dict[str, Any] = {"kind": "retirement", "key_id": key_id}
+
+        if key_instance is not None:
+            filters["key_instance"] = key_instance
+
+        return await self.query.find({"$values": filters})
+
+    async def find_retirement_rows(self, key_id: str) -> list[CryptoMigrationRecord]:
+        """Every retirement row for *key_id*, across provider key instances."""
+
+        rows: list[CryptoMigrationRecord] = []
+        filters: dict[str, Any] = {"kind": "retirement", "key_id": key_id}
+        after: Any | None = None
+
+        while True:
+            page = await self.query.find_many(
+                {"$values": (filters if after is None else {**filters, "id": {"$gt": after}})},
+                pagination={"limit": 1000},
+                sorts={"id": "asc"},
+            )
+            rows.extend(page.hits)
+
+            if len(page.hits) < 1000:
+                return rows
+
+            after = page.hits[-1].id
 
     # ....................... #
 
@@ -294,17 +324,38 @@ class MigrationRecordStore:
         await self._check_fence()
         return await self.command.create(payload)
 
-    async def create_retirement(self, key_id: str, *, pending: bool) -> CryptoMigrationRecord:
+    async def create_retirement(
+        self,
+        key_id: str,
+        *,
+        pending: bool,
+        key_instance: str | None = None,
+    ) -> CryptoMigrationRecord:
         now = utcnow()
         payload = CryptoMigrationRecordCreate(
             kind="retirement",
             key_id=key_id,
+            key_instance=key_instance,
             status="pending",
             pending_retirement=pending,
             updated_at=now,
         )
 
         try:
+            rows = await self.find_retirement_rows(key_id)
+            existing = next(
+                (
+                    row
+                    for row in rows
+                    if row.key_instance == key_instance
+                    and (key_instance is not None or row.key_instance is None)
+                ),
+                None,
+            )
+
+            if existing is not None:
+                return existing
+
             await self._check_fence()
             return await self.command.create(payload)
 
@@ -312,7 +363,11 @@ class MigrationRecordStore:
             if not _is_conflict(error):
                 raise
 
-            existing = await self.find_retirement(key_id)
+            rows = await self.find_retirement_rows(key_id)
+            existing = next(
+                (row for row in rows if row.key_instance == key_instance),
+                None,
+            )
 
             if existing is None:
                 raise
@@ -414,12 +469,19 @@ class MigrationRecordStore:
             operator_action_at=row.operator_action_at,
         )
 
-    async def record_pending_retirement(self, key_id: str) -> None:
+    async def record_pending_retirement(self, key_id: str, key_instance: str | None = None) -> None:
         for _ in range(_CAS_ATTEMPTS):
-            row = await self.find_retirement(key_id)
+            if key_instance is not None:
+                row = await self.find_retirement(key_id, key_instance)
+            else:
+                rows = await self.find_retirement_rows(key_id)
+                row = next(
+                    (item for item in rows if item.key_instance is None),
+                    None,
+                )
 
             if row is None:
-                await self.create_retirement(key_id, pending=True)
+                await self.create_retirement(key_id, pending=True, key_instance=key_instance)
                 return
 
             if row.consumed or row.pending_retirement:
@@ -446,17 +508,91 @@ class MigrationRecordStore:
         self,
         key_id: str,
         claim_tokens: ContextVar[dict[str, str] | None] | None = None,
+        *,
+        key_instance: str | None = None,
+        provider_created_at: datetime | None = None,
+        present: bool = True,
     ) -> bool:
         """Return whether a passing retirement record can authorize one deletion."""
 
-        passed, token = await self._claim_retirement(key_id)
+        passed, token = await self._claim_retirement(
+            key_id,
+            key_instance=key_instance,
+            provider_created_at=provider_created_at,
+            present=present,
+        )
         if passed and token is not None and claim_tokens is not None:
             tokens = dict(claim_tokens.get() or {})
             tokens[key_id] = token
             claim_tokens.set(tokens)
         return passed
 
-    async def _claim_retirement(self, key_id: str) -> tuple[bool, str | None]:
+    async def _consume_row(
+        self,
+        row: CryptoMigrationRecord,
+        *,
+        allow_started: bool = False,
+    ) -> bool:
+        """Consume *row* unless terminal or, by default, started."""
+
+        current = row
+
+        for _ in range(_CAS_ATTEMPTS):
+            if current.consumed:
+                return True
+            if current.operation_started and not allow_started:
+                return False
+
+            try:
+                await self.patch(
+                    current,
+                    {
+                        "consumed": True,
+                        "claimed": False,
+                        "claim_token": None,  # nosec B105 - clears a claim token, not a password
+                        "operation_started": False,
+                        "pending_retirement": False,
+                        "updated_at": utcnow(),
+                    },
+                    attempts=1,
+                )
+                return True
+            except CoreException as error:
+                if not _is_conflict(error):
+                    raise
+
+                fresh = await self.query.get(current.id, skip_cache=True)
+
+                if fresh is None:
+                    raise
+
+                current = fresh
+
+        raise exc.internal(
+            f"Retirement row {current.id} did not converge after {_CAS_ATTEMPTS} CAS attempts",
+            code="crypto_migration.record_cas_stalled",
+        )
+
+    async def assert_provisionable(self, key_id: str) -> None:
+        """Refuse a create under *key_id* while any retirement row is non-terminal."""
+
+        rows = await self.find_retirement_rows(key_id)
+
+        if any(not row.consumed for row in rows):
+            raise exc.precondition(
+                f"Retirement row for {key_id!r} is not terminal; refusing to provision "
+                "a successor key instance under the same name",
+                code="crypto_migration.provision_fenced",
+            )
+
+    async def _claim_retirement(
+        self,
+        key_id: str,
+        *,
+        key_instance: str | None = None,
+        provider_created_at: datetime | None = None,
+        present: bool = True,
+    ) -> tuple[bool, str | None]:
         """Claim a passing retirement record for one provider action.
 
         A passing record is claimed atomically with a fresh token; concurrent callers see
@@ -464,38 +600,107 @@ class MigrationRecordStore:
         failed commit/release) and is reclaimable. Every non-consuming result except an
         already consumed record records a pending retirement, so a key left behind always
         has a normal retry path.
+
+        The claim reconciles provider instance evidence with the row identity: an absent
+        key consumes the approved row; a different instance consumes the old row and opens
+        a pending row for the successor; a legacy unbound row authorizes deletion only when
+        the provider key and its versions predate the operator action.
         """
 
         token = str(current_entropy_source().uuid4())
 
         for _ in range(_CAS_ATTEMPTS):
             now = utcnow()
-            row = await self.find_retirement(key_id)
+            rows = await self.find_retirement_rows(key_id)
 
-            if row is None:
-                await self.record_pending_retirement(key_id)
+            if not present:
+                for row in rows:
+                    if not row.consumed:
+                        await self._consume_row(row, allow_started=True)
                 return False, None
 
-            if row.consumed:
+            target: CryptoMigrationRecord | None
+
+            if key_instance is None:
+                legacy = next(
+                    (row for row in rows if row.key_instance is None and not row.consumed),
+                    None,
+                )
+                approved_at = legacy.operator_action_at if legacy is not None else None
+
+                if (
+                    legacy is None
+                    or provider_created_at is None
+                    or approved_at is None
+                    or provider_created_at >= approved_at
+                ):
+                    await self.record_pending_retirement(key_id)
+                    return False, None
+
+                target = legacy
+            else:
+                target = next(
+                    (row for row in rows if row.key_instance == key_instance),
+                    None,
+                )
+                legacy = next(
+                    (row for row in rows if row.key_instance is None and not row.consumed),
+                    None,
+                )
+
+                if target is None and legacy is not None:
+                    approved_at = legacy.operator_action_at
+
+                    if (
+                        provider_created_at is not None
+                        and approved_at is not None
+                        and provider_created_at < approved_at
+                    ):
+                        try:
+                            await self._check_fence()
+                            target = await self.command.update(
+                                legacy.id,
+                                legacy.rev,
+                                CryptoMigrationRecordUpdate(key_instance=key_instance),
+                                merge=False,
+                            )
+                        except CoreException as error:
+                            if not _is_conflict(error):
+                                raise
+                            continue
+
+                if target is None:
+                    for row in rows:
+                        if not row.consumed:
+                            await self._consume_row(row)
+                    await self.create_retirement(key_id, pending=True, key_instance=key_instance)
+                    return False, None
+
+            if target.consumed:
                 return False, None
+
+            if key_instance is not None:
+                for row in rows:
+                    if row.id != target.id and not row.consumed:
+                        await self._consume_row(row)
 
             # A started non-terminal provider op is fail-closed: only claim-only
             # claims (op never started) may auto-reclaim after the lease.
-            if row.claimed and (
-                row.operation_started or (now - row.updated_at) < _RETIREMENT_CLAIM_LEASE
+            if target.claimed and (
+                target.operation_started or (now - target.updated_at) < _RETIREMENT_CLAIM_LEASE
             ):
-                await self.record_pending_retirement(key_id)
+                await self.record_pending_retirement(key_id, key_instance=key_instance)
                 return False, None
 
-            if not retirement_gate_passes(self.retirement_record(row)):
-                await self.record_pending_retirement(key_id)
+            if not retirement_gate_passes(self.retirement_record(target)):
+                await self.record_pending_retirement(key_id, key_instance=key_instance)
                 return False, None
 
             try:
                 await self._check_fence()
                 updated = await self.command.update(
-                    row.id,
-                    row.rev,
+                    target.id,
+                    target.rev,
                     CryptoMigrationRecordUpdate(
                         claimed=True,
                         claim_token=token,
@@ -512,7 +717,7 @@ class MigrationRecordStore:
             if updated.claim_token == token:
                 return True, token
 
-            await self.record_pending_retirement(key_id)
+            await self.record_pending_retirement(key_id, key_instance=key_instance)
             return False, None
 
         raise exc.internal(
@@ -520,19 +725,39 @@ class MigrationRecordStore:
             code="crypto_migration.proof_claim_stalled",
         )
 
-    async def begin_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
+    async def _find_claimed_row(
+        self,
+        key_id: str,
+        claim_token: str,
+        key_instance: str | None = None,
+    ) -> CryptoMigrationRecord | None:
+        rows = await self.find_retirement_rows(key_id)
+
+        for row in rows:
+            if row.claim_token != claim_token:
+                continue
+            if key_instance is not None and row.key_instance != key_instance:
+                continue
+            return row
+
+        return None
+
+    async def begin_retirement(
+        self,
+        key_id: str,
+        claim_token: str | None = None,
+        *,
+        key_instance: str | None = None,
+    ) -> bool:
         """Persist that the claimed provider operation is about to start."""
 
         if not claim_token:
             return False
 
         for _ in range(_CAS_ATTEMPTS):
-            row = await self.find_retirement(key_id)
+            row = await self._find_claimed_row(key_id, claim_token, key_instance)
 
             if row is None or row.consumed or not row.claimed:
-                return False
-
-            if row.claim_token != claim_token:
                 return False
 
             if row.operation_started:
@@ -559,19 +784,22 @@ class MigrationRecordStore:
             code="crypto_migration.retirement_begin_stalled",
         )
 
-    async def renew_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
+    async def renew_retirement(
+        self,
+        key_id: str,
+        claim_token: str | None = None,
+        *,
+        key_instance: str | None = None,
+    ) -> bool:
         """Refresh the caller's own claim lease while its provider action runs."""
 
         if not claim_token:
             return False
 
         for _ in range(_CAS_ATTEMPTS):
-            row = await self.find_retirement(key_id)
+            row = await self._find_claimed_row(key_id, claim_token, key_instance)
 
             if row is None or row.consumed or not row.claimed:
-                return False
-
-            if row.claim_token != claim_token:
                 return False
 
             try:
@@ -592,19 +820,22 @@ class MigrationRecordStore:
             code="crypto_migration.retirement_renew_stalled",
         )
 
-    async def commit_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
+    async def commit_retirement(
+        self,
+        key_id: str,
+        claim_token: str | None = None,
+        *,
+        key_instance: str | None = None,
+    ) -> bool:
         """Consume the caller's own claim after provider deletion succeeded."""
 
         if not claim_token:
             return False
 
         for _ in range(_CAS_ATTEMPTS):
-            row = await self.find_retirement(key_id)
+            row = await self._find_claimed_row(key_id, claim_token, key_instance)
 
             if row is None or row.consumed or not row.claimed:
-                return False
-
-            if row.claim_token != claim_token:
                 return False
 
             try:
@@ -632,19 +863,22 @@ class MigrationRecordStore:
             code="crypto_migration.retirement_commit_stalled",
         )
 
-    async def release_retirement(self, key_id: str, claim_token: str | None = None) -> bool:
+    async def release_retirement(
+        self,
+        key_id: str,
+        claim_token: str | None = None,
+        *,
+        key_instance: str | None = None,
+    ) -> bool:
         """Release the caller's own claim after a provider failure."""
 
         if not claim_token:
             return False
 
         for _ in range(_CAS_ATTEMPTS):
-            row = await self.find_retirement(key_id)
+            row = await self._find_claimed_row(key_id, claim_token, key_instance)
 
             if row is None or row.consumed or not row.claimed:
-                return False
-
-            if row.claim_token != claim_token:
                 return False
 
             try:
@@ -681,9 +915,33 @@ class _RecordRetirementProof:
     _tokens: ContextVar[dict[str, str] | None] = attrs.field(
         factory=lambda: ContextVar("crypto_retirement_claim_tokens", default=None)
     )
+    _instances: ContextVar[dict[str, str | None] | None] = attrs.field(
+        factory=lambda: ContextVar("crypto_retirement_claim_instances", default=None)
+    )
 
-    async def __call__(self, key_ref: KeyRef) -> bool:
-        return await self.store.proof_for(key_ref.key_id, claim_tokens=self._tokens)
+    async def __call__(
+        self,
+        key_ref: KeyRef,
+        *,
+        key_instance: str | None = None,
+        provider_created_at: datetime | None = None,
+        present: bool = True,
+    ) -> bool:
+        passed = await self.store.proof_for(
+            key_ref.key_id,
+            claim_tokens=self._tokens,
+            key_instance=key_instance,
+            provider_created_at=provider_created_at,
+            present=present,
+        )
+        if passed:
+            instances = dict(self._instances.get() or {})
+            instances[key_ref.key_id] = key_instance
+            self._instances.set(instances)
+        return passed
+
+    async def before_provision(self, key_ref: KeyRef) -> None:
+        await self.store.assert_provisionable(key_ref.key_id)
 
     @property
     def renew_interval(self) -> timedelta:
@@ -691,29 +949,43 @@ class _RecordRetirementProof:
 
     async def begin(self, key_ref: KeyRef) -> bool:
         token = (self._tokens.get() or {}).get(key_ref.key_id)
-        return await self.store.begin_retirement(key_ref.key_id, claim_token=token)
+        instance = (self._instances.get() or {}).get(key_ref.key_id)
+        return await self.store.begin_retirement(
+            key_ref.key_id, claim_token=token, key_instance=instance
+        )
 
     async def renew(self, key_ref: KeyRef) -> bool:
         token = (self._tokens.get() or {}).get(key_ref.key_id)
-        return await self.store.renew_retirement(key_ref.key_id, claim_token=token)
+        instance = (self._instances.get() or {}).get(key_ref.key_id)
+        return await self.store.renew_retirement(
+            key_ref.key_id, claim_token=token, key_instance=instance
+        )
 
     async def defer(self, key_ref: KeyRef) -> None:
-        await self.store.record_pending_retirement(key_ref.key_id)
+        instance = (self._instances.get() or {}).get(key_ref.key_id)
+        await self.store.record_pending_retirement(key_ref.key_id, key_instance=instance)
 
     async def commit(self, key_ref: KeyRef) -> None:
         token = (self._tokens.get() or {}).get(key_ref.key_id)
-        await self.store.commit_retirement(key_ref.key_id, claim_token=token)
+        instance = (self._instances.get() or {}).get(key_ref.key_id)
+        await self.store.commit_retirement(key_ref.key_id, claim_token=token, key_instance=instance)
         self._forget(key_ref.key_id)
 
     async def release(self, key_ref: KeyRef) -> None:
         token = (self._tokens.get() or {}).get(key_ref.key_id)
-        await self.store.release_retirement(key_ref.key_id, claim_token=token)
+        instance = (self._instances.get() or {}).get(key_ref.key_id)
+        await self.store.release_retirement(
+            key_ref.key_id, claim_token=token, key_instance=instance
+        )
         self._forget(key_ref.key_id)
 
     def _forget(self, key_id: str) -> None:
         tokens = dict(self._tokens.get() or {})
         if tokens.pop(key_id, None) is not None:
             self._tokens.set(tokens)
+        instances = dict(self._instances.get() or {})
+        instances.pop(key_id, None)
+        self._instances.set(instances)
 
 
 def build_retirement_proof(store: MigrationRecordStore) -> RetirementProof:

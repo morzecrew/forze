@@ -8,6 +8,7 @@ require_kms_yc()
 
 import asyncio
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any, final
 
 import attrs
@@ -295,6 +296,46 @@ class YcKmsClient(YcKmsClientPort):
                     if key.name == name:
                         key_id: str = key.id
                         return key_id
+
+                cursor = response.next_page_token
+
+                if not cursor:
+                    return None
+
+        return await asyncio.to_thread(_find)
+
+    # ....................... #
+
+    @exc_interceptor.coroutine("yckms.find_key_identity")
+    async def find_key_identity(self, folder_id: str, name: str) -> tuple[str, datetime] | None:
+        """Page through the folder's symmetric keys for *name* and return its id and
+        creation time."""
+
+        _, key_stub = self.__require_key_admin()
+        timeout = self.__timeout_kwargs()
+
+        def _find() -> tuple[str, datetime] | None:
+            cursor = ""
+
+            while True:
+                request = ListSymmetricKeysRequest(folder_id=folder_id, page_token=cursor)
+                response = key_stub.List(request, **timeout)
+
+                for key in response.keys:
+                    if key.name != name:
+                        continue
+
+                    created = key.created_at
+
+                    if not isinstance(created, datetime):
+                        to_datetime = getattr(created, "ToDatetime", None)
+                        if not callable(to_datetime):
+                            raise exc.internal(f"YC KMS key {name!r} has no usable created_at")
+                        created = to_datetime(tzinfo=UTC)
+                    elif created.tzinfo is None:
+                        created = created.replace(tzinfo=UTC)
+
+                    return key.id, created
 
                 cursor = response.next_page_token
 

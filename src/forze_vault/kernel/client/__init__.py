@@ -2,7 +2,7 @@
 
 from .client import VaultClient
 from .port import VaultClientPort
-from .value_objects import VaultConfig
+from .value_objects import VaultConfig, VaultTransitKeyMetadata
 
 # ----------------------- #
 
@@ -10,4 +10,5 @@ __all__ = [
     "VaultClient",
     "VaultClientPort",
     "VaultConfig",
+    "VaultTransitKeyMetadata",
 ]

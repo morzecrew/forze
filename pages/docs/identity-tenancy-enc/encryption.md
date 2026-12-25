@@ -407,12 +407,18 @@ states that earlier captures stay exposed. A rewrap changes no key and is never 
 remedy.
 
 A tenant provisioner with `allow_deletion=True` destroys a KEK only on a passing retirement
-record read through the core `retirement_proof` callable. The core `RetirementRecord` and
+record read through the core lifecycle-capable `RetirementProof` object; a plain callable
+is refused at construction when `allow_deletion=True`. The core `RetirementRecord` and
 `retirement_gate_passes` require a passing live verify, a passing independent restore verify
 with the old key absent, retention approval accounting every retained backup, no open
-`no path` exception and an explicit operator action. Without a passing record, `deprovision`
-leaves the key, records a pending retirement and lets teardown continue; `allow_deletion=True`
-without a `retirement_proof` refuses at construction. The [crypto migration
+`no path` exception and an explicit operator action. `deprovision` reads the provider key
+instance and calls the proof with `key_instance`, `provider_created_at` and `present`, so
+a proof that only accepts `key_ref` fails at runtime. Without a passing record, `deprovision`
+leaves the key, records a pending retirement and lets teardown continue. Provisioning
+with `allow_deletion=True` requires the proof's `before_provision` fence and refuses a
+supplied proof without it before creating anything; with deletion off, provisioning
+does not consult the proof. Vault and GCP destroy only the approved provider key
+instance: a version rotated in after approval is refused or left intact. The [crypto migration
 runbook](../running-in-prod/crypto-migration.md) covers the procedure.
 
 ### Stopping and resuming a sweep

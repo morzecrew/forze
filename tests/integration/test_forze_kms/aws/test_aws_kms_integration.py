@@ -23,6 +23,7 @@ from forze.application.contracts.tenancy import TenantIdentity
 from forze.application.integrations.crypto import Keyring
 from forze.base.exceptions import CoreException
 from forze_kms.aws import AwsKmsClient, AwsKmsKeyManagement, AwsKmsTenantProvisioner
+from tests.support.retirement_proof import LifecycleProof
 
 # ----------------------- #
 
@@ -32,8 +33,7 @@ def kms(kms_client: AwsKmsClient) -> AwsKmsKeyManagement:
     return AwsKmsKeyManagement(client=kms_client)
 
 
-async def _retirement_proof(key_ref: KeyRef) -> bool:
-    return True
+_retirement_proof = LifecycleProof()
 
 
 # ----------------------- #

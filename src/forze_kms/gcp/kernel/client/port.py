@@ -1,6 +1,7 @@
 """Port for the low-level GCP KMS client."""
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
+from datetime import datetime
 from typing import Protocol
 
 # ----------------------- #
@@ -58,11 +59,25 @@ class GcpKmsClientPort(Protocol):
 
         ...  # pragma: no cover
 
-    def destroy_crypto_key_versions(self, key_name: str) -> Awaitable[int]:
-        """Schedule every live version of *key_name* for destruction; returns the count.
+    def destroy_crypto_key_versions(
+        self, key_name: str, version_names: Sequence[str]
+    ) -> Awaitable[int]:
+        """Schedule exactly the approved *version_names* of *key_name* for destruction.
 
         Google Cloud KMS cannot delete a CryptoKey — destroying its versions is the
         strongest teardown available, and the (empty) key resource remains.
+        The client never re-lists versions at execution, so a version added after
+        approval is not destroyed.
+        """
+
+        ...  # pragma: no cover
+
+    def list_crypto_key_versions(
+        self, key_name: str
+    ) -> Awaitable[tuple[tuple[str, datetime], ...]]:
+        """Return ``(version_name, create_time)`` for every version under *key_name*.
+
+        An absent CryptoKey returns an empty tuple.
         """
 
         ...  # pragma: no cover

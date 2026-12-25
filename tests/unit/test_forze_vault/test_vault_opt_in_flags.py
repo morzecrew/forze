@@ -10,14 +10,14 @@ from forze.base.exceptions import CoreException, ExceptionKind
 from forze_vault.adapters.tenant_provisioner import VaultTransitTenantProvisioner
 from forze_vault.kernel.client.value_objects import VaultConfig
 from tests.support.opt_in_flags import assert_flag_takes_only_a_bool, flag_case
+from tests.support.retirement_proof import LifecycleProof
 
 pytestmark = pytest.mark.unit
 
 # ----------------------- #
 
 
-async def _proof(key_ref: object) -> bool:
-    return True
+_proof = LifecycleProof()
 
 
 @pytest.mark.parametrize(

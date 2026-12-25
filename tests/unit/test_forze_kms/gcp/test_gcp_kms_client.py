@@ -13,12 +13,11 @@ import pytest
 
 pytest.importorskip("google.cloud.kms")
 
-from google.api_core.exceptions import AlreadyExists
-from google.cloud.kms_v1.types import CryptoKeyVersion
+from google.api_core.exceptions import AlreadyExists, FailedPrecondition, NotFound
 from pydantic import BaseModel
 
 from forze.application.execution import Exempt, ProductionPosture, build_runtime
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_kms.gcp import GcpKmsClient, GcpKmsConfig, GcpKmsDepsModule
 
 # ----------------------- #
@@ -42,10 +41,6 @@ def _client_with(inner: MagicMock, *, timeout: float | None = None) -> GcpKmsCli
     client._GcpKmsClient__request_timeout = timeout  # type: ignore[attr-defined]
 
     return client
-
-
-def _version(state: Any, name: str) -> SimpleNamespace:
-    return SimpleNamespace(state=state, name=name)
 
 
 async def _aiter(items: list[Any]) -> Any:
@@ -340,30 +335,58 @@ class TestKeyAdministration:
 
         assert await _client_with(inner).ensure_crypto_key(_RING, "k") == _KEY
 
-    async def test_destroy_versions_skips_already_destroyed_ones(self) -> None:
-        """GCP cannot delete a CryptoKey, so teardown destroys the versions holding
-        material — and must not re-destroy the ones already gone."""
+    async def test_destroy_versions_destroys_only_the_approved_set_without_relisting(
+        self,
+    ) -> None:
+        """GCP cannot delete a CryptoKey; teardown destroys the approved version names
+        captured at approval and never re-lists, so a rotated successor is untouched."""
 
-        enabled = _version(CryptoKeyVersion.CryptoKeyVersionState.ENABLED, f"{_KEY}/1")
-        disabled = _version(CryptoKeyVersion.CryptoKeyVersionState.DISABLED, f"{_KEY}/2")
-        destroyed = _version(
-            CryptoKeyVersion.CryptoKeyVersionState.DESTROYED, f"{_KEY}/3"
-        )
-
+        approved = (f"{_KEY}/1", f"{_KEY}/2")
         inner = _gcp()
-        inner.list_crypto_key_versions = AsyncMock(
-            return_value=await _aiter([enabled, disabled, destroyed])
+        inner.list_crypto_key_versions = AsyncMock(side_effect=AssertionError("re-listed"))
+        inner.destroy_crypto_key_version = AsyncMock(
+            side_effect=[None, FailedPrecondition("crypto_key_version.state is DESTROYED")]
         )
-        inner.destroy_crypto_key_version = AsyncMock()
 
-        count = await _client_with(inner).destroy_crypto_key_versions(_KEY)
+        count = await _client_with(inner).destroy_crypto_key_versions(_KEY, approved)
 
-        assert count == 2
+        assert count == 1
         destroyed_names = [
             call.kwargs["name"]
             for call in inner.destroy_crypto_key_version.await_args_list
         ]
-        assert destroyed_names == [f"{_KEY}/1", f"{_KEY}/2"]
+        assert destroyed_names == list(approved)
+        inner.list_crypto_key_versions.assert_not_awaited()
+
+    async def test_destroy_versions_destroys_an_approved_disabled_version(self) -> None:
+        """An approved DISABLED version is destroyed, not filtered out by state.
+
+        The approved set captured at retirement is authoritative; the client makes no
+        state check of its own. Version 2 was DISABLED when the set was approved.
+        """
+
+        approved = (f"{_KEY}/1", f"{_KEY}/2")
+        inner = _gcp()
+        inner.destroy_crypto_key_version = AsyncMock()
+
+        count = await _client_with(inner).destroy_crypto_key_versions(_KEY, approved)
+
+        assert count == 2
+        destroyed_names = [
+            call.kwargs["name"] for call in inner.destroy_crypto_key_version.await_args_list
+        ]
+        assert destroyed_names == list(approved)
+
+    async def test_destroy_versions_reraises_other_preconditions(self) -> None:
+        inner = _gcp()
+        inner.destroy_crypto_key_version = AsyncMock(
+            side_effect=FailedPrecondition("external key manager unavailable")
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await _client_with(inner).destroy_crypto_key_versions(_KEY, (f"{_KEY}/1",))
+
+        assert caught.value.kind is ExceptionKind.INFRASTRUCTURE
 
 
 def test_gcp_kms_client_emulator_opt_in_cannot_change_after_construction() -> None:
@@ -375,3 +398,59 @@ def test_gcp_kms_client_emulator_opt_in_cannot_change_after_construction() -> No
 
     with pytest.raises(attrs.exceptions.FrozenAttributeError):
         client.allow_insecure_emulator = True
+
+
+# ....................... #
+# Provider key-instance identity
+
+
+async def test_list_crypto_key_versions_returns_sorted_names_and_creation_times() -> None:
+    from datetime import UTC, datetime
+
+    aware = datetime(2025, 1, 2, tzinfo=UTC)
+    naive = datetime(2025, 1, 1)
+    converted = datetime(2025, 1, 3, tzinfo=UTC)
+    inner = _gcp()
+    inner.list_crypto_key_versions = AsyncMock(
+        return_value=await _aiter(
+            [
+                SimpleNamespace(name=f"{_KEY}/cryptoKeyVersions/2", create_time=aware),
+                SimpleNamespace(
+                    name=f"{_KEY}/cryptoKeyVersions/1",
+                    create_time=naive,
+                ),
+                SimpleNamespace(
+                    name=f"{_KEY}/cryptoKeyVersions/3",
+                    create_time=SimpleNamespace(ToDatetime=lambda tzinfo=None: converted),
+                ),
+            ]
+        )
+    )
+
+    versions = await _client_with(inner).list_crypto_key_versions(_KEY)
+
+    assert versions == (
+        (f"{_KEY}/cryptoKeyVersions/1", datetime(2025, 1, 1, tzinfo=UTC)),
+        (f"{_KEY}/cryptoKeyVersions/2", aware),
+        (f"{_KEY}/cryptoKeyVersions/3", converted),
+    )
+
+
+async def test_list_crypto_key_versions_absent_key_is_empty() -> None:
+    inner = _gcp()
+    inner.list_crypto_key_versions = AsyncMock(side_effect=NotFound("gone"))
+
+    assert await _client_with(inner).list_crypto_key_versions(_KEY) == ()
+
+
+async def test_list_crypto_key_versions_without_usable_create_time_is_internal() -> None:
+    inner = _gcp()
+    inner.list_crypto_key_versions = AsyncMock(
+        return_value=await _aiter(
+            [SimpleNamespace(name=f"{_KEY}/cryptoKeyVersions/1", create_time=None)]
+        )
+    )
+
+    with pytest.raises(CoreException) as caught:
+        await _client_with(inner).list_crypto_key_versions(_KEY)
+    assert caught.value.kind is ExceptionKind.INTERNAL

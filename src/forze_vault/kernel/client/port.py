@@ -3,6 +3,8 @@
 from collections.abc import Awaitable
 from typing import Any, Protocol
 
+from .value_objects import VaultTransitKeyMetadata
+
 # ----------------------- #
 
 
@@ -143,5 +145,11 @@ class VaultClientPort(Protocol):
 
     def transit_delete_key(self, key_name: str) -> Awaitable[None]:
         """Delete a Transit key (enabling deletion first); a no-op if already absent."""
+
+        ...  # pragma: no cover
+
+    def transit_read_key_metadata(self, key_name: str) -> Awaitable[VaultTransitKeyMetadata | None]:
+        """Read *key_name*'s creation time and per-version creation times, or ``None``
+        when the key is absent."""
 
         ...  # pragma: no cover
