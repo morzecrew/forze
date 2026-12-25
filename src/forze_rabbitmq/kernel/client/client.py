@@ -147,7 +147,9 @@ class RabbitMQClient(RabbitMQClientPort):
     __dead_letter_ready: bool = attrs.field(default=False, init=False)
     __poison_drop_warned_queues: set[str] = attrs.field(factory=set, init=False)
     """Queues already warned about the destructive default poison posture (once per run)."""
-    __connection_close: asyncio.Task[None] | None = attrs.field(default=None, init=False)
+    __connection_close: tuple[AbstractRobustConnection, asyncio.Task[None]] | None = attrs.field(
+        default=None, init=False
+    )
     __close_requeued: dict[int, AbstractIncomingMessage] = attrs.field(factory=dict, init=False)
     __lifecycle: GuardedLifecycle = attrs.field(factory=GuardedLifecycle, init=False)
     __leg: TransportLeg | None = attrs.field(default=None, init=False)
@@ -276,31 +278,43 @@ class RabbitMQClient(RabbitMQClientPort):
             if cancelled is None:
                 self.__pending_channel = None
                 connection = self.__connection
-                task = self.__connection_close
+                retained = self.__connection_close
 
-                if task is None and connection is not None and not connection.is_closed:
-
-                    async def close_connection() -> None:
-                        try:
-                            await connection.close()
-                        except Exception as e:  # pragma: no cover - close must never raise
-                            logger.warning("RabbitMQ close: connection close failed: %s", e)
-
-                    task = asyncio.create_task(close_connection())
-                    self.__connection_close = task
-
-                if task is not None:
+                if retained is not None and retained[0] is not connection:
                     try:
-                        await asyncio.shield(task)
+                        await asyncio.shield(retained[1])
                     except asyncio.CancelledError as error:
                         cancelled = error
                     else:
                         self.__connection_close = None
 
                 if cancelled is None:
-                    self.__connection = None
-                    logger.trace("RabbitMQ connection closed")
-                    forget = True
+                    retained = self.__connection_close
+                    task = retained[1] if retained is not None else None
+
+                    if task is None and connection is not None and not connection.is_closed:
+
+                        async def close_connection() -> None:
+                            try:
+                                await connection.close()
+                            except Exception as e:  # pragma: no cover - close must never raise
+                                logger.warning("RabbitMQ close: connection close failed: %s", e)
+
+                        task = asyncio.create_task(close_connection())
+                        self.__connection_close = (connection, task)
+
+                    if task is not None:
+                        try:
+                            await asyncio.shield(task)
+                        except asyncio.CancelledError as error:
+                            cancelled = error
+                        else:
+                            self.__connection_close = None
+
+                    if cancelled is None:
+                        self.__connection = None
+                        logger.trace("RabbitMQ connection closed")
+                        forget = True
 
                 # A fresh connection must re-declare the DLX topology, and a fresh run
                 # should surface the no-poison-sink warning again.
@@ -656,7 +670,9 @@ class RabbitMQClient(RabbitMQClientPort):
             # already requeued them for redelivery on the new channel. Purge the stale tags
             # so post-blip acks don't fail and completed work isn't reprocessed; a genuine
             # first-time open has nothing pending, so the purge is a no-op there.
-            reopening = self.__pending_channel is not None
+            # Pending tags with no live channel are stale after a blip or a
+            # completed close, so purge them before any read can re-seed them.
+            reopening = self.__pending_channel is not None or bool(self.__pending)
             channel = await self.__require_connection().channel(publisher_confirms=False)
 
             if self.__config.prefetch_count > 0:

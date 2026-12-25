@@ -36,6 +36,9 @@ class _Channel:
     def __init__(self) -> None:
         self.closed = False
 
+    async def set_qos(self, prefetch_count: int) -> None:
+        del prefetch_count
+
     async def close(self) -> None:
         self.closed = True
 
@@ -57,6 +60,14 @@ class _Connection:
 
             await self.release.wait()
         self.is_closed = True
+
+
+class _ReopenConnection:
+    is_closed = False
+
+    async def channel(self, publisher_confirms: bool = True) -> _Channel:
+        del publisher_confirms
+        return _Channel()
 
 
 def _client_with_pending(messages: list[_PendingMessage]) -> RabbitMQClient:
@@ -290,6 +301,61 @@ async def test_cancelled_retry_keeps_guard_while_closed_early_connection_release
     assert connection.completed is True
     assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
     assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_close_drains_retained_old_connection_task_before_closing_replacement() -> None:
+    client = RabbitMQClient()
+    guard = _Guard()
+    client._RabbitMQClient__guard = guard  # type: ignore[attr-defined]
+    old = _LateConnection()
+    old.started = asyncio.Event()
+    old.release = asyncio.Event()
+    client._RabbitMQClient__connection = old  # type: ignore[attr-defined]
+
+    await _cancel_close(client, old.started)
+
+    replacement = _Connection()
+    client._RabbitMQClient__connection = replacement  # type: ignore[attr-defined]
+    retry = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    retry.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await retry
+
+    assert guard.forgotten == []
+    assert replacement.calls == 0
+    assert client._RabbitMQClient__connection is replacement  # type: ignore[attr-defined]
+
+    old.release.set()
+    await client.close()
+
+    assert old.completed is True
+    assert replacement.calls == 1
+    assert replacement.is_closed is True
+    assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]
+    assert guard.forgotten == [id(client)]
+
+
+@pytest.mark.asyncio
+async def test_reopen_after_close_purges_delivery_registered_during_connection_close() -> None:
+    client = RabbitMQClient()
+    connection = _Connection(hang_first=True)
+    connection.started = asyncio.Event()
+    connection.release = asyncio.Event()
+    client._RabbitMQClient__connection = connection  # type: ignore[attr-defined]
+
+    closing = asyncio.create_task(client.close())
+    await connection.started.wait()
+    late = _PendingMessage("late")
+    client._RabbitMQClient__pending["late"] = ("q", late)  # type: ignore[attr-defined]
+    connection.release.set()
+    await closing
+
+    client._RabbitMQClient__connection = _ReopenConnection()  # type: ignore[attr-defined]
+    await client._RabbitMQClient__require_pending_channel()  # type: ignore[attr-defined]
+
+    assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
 
 
 class _RacingPending(_PendingMessage):
