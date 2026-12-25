@@ -12319,7 +12319,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>GCP <abbr title="Key Management Service">KMS</abbr> <code>destroy_crypto_key_versions</code> now rejects version names that do not belong to the selected CryptoKey (or are malformed) before issuing any destroy RPC.</strong></li>
+<li>
+<p><strong>YC <abbr title="Key Management Service">KMS</abbr> retirement key identity is folder-scoped.</strong> The YC provisioner now keys retirement rows by <code>yc:{folder_id}:{name}</code> (physical <code>key_instance</code> stays <code>yc:{uuid}</code>), so a same-named key in another folder cannot consume, fence or authorize deletion against another folder's row; existing name-keyed rows migrate in place through the kit's <code>rekey_retirement_rows</code> helper with operator-supplied folder mapping, fail-closed preflight and dry-run report (#1257).</p>
+</li>
+<li>
+<p><strong>GCP <abbr title="Key Management Service">KMS</abbr> <code>destroy_crypto_key_versions</code> now rejects version names that do not belong to the selected CryptoKey (or are malformed) before issuing any destroy RPC.</strong></p>
+</li>
 </ul>
 <h2 id="0290-2026-12-23"><a href="https://github.com/morzecrew/forze/compare/v0.28.0...v0.29.0">0.29.0</a> - 2026-12-23<a class="headerlink" href="#0290-2026-12-23" title="Permanent link">&para;</a></h2>
 <h3 id="added_1">Added<a class="headerlink" href="#added_1" title="Permanent link">&para;</a></h3>

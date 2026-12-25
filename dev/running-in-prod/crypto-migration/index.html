@@ -2626,6 +2626,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#yandex-cloud-kms-retirement-identities-are-folder-scoped" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Yandex Cloud KMS retirement identities are folder-scoped
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#accepted-residual-fence-check-and-record-write-are-not-atomic" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7139,6 +7150,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#yandex-cloud-kms-retirement-identities-are-folder-scoped" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Yandex Cloud KMS retirement identities are folder-scoped
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#accepted-residual-fence-check-and-record-write-are-not-atomic" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7486,7 +7508,8 @@ keywords (the provider evidence). A lifecycle proof's call signature must accept
 <h3 id="bind-the-approval-to-the-provider-key-instance">Bind the approval to the provider key instance<a class="headerlink" href="#bind-the-approval-to-the-provider-key-instance" title="Permanent link">&para;</a></h3>
 <p>An approval row is keyed by <code>(kind, key_id, key_instance)</code>: <code>key_id</code> is the reusable
 name a directory resolves (Vault Transit key name, GCP CryptoKey resource name, AWS
-alias, Yandex Cloud key name), and <code>key_instance</code> is the provider-observed identity of
+alias, Yandex Cloud folder-scoped <code>yc:{folder_id}:{name}</code> — see below), and
+<code>key_instance</code> is the provider-observed identity of
 the key the name currently addresses. <code>deprovision</code> reads that identity before asking
 the proof, so a fresh approval is needed for each instance:</p>
 <table>
@@ -7578,6 +7601,97 @@ consulting the provision fence. An existing key is a no-op retry even while a no
 retirement row is pending, with one exception: an existing GCP key with zero versions
 remains fenced, because <code>list_crypto_key_versions</code> returns <code>()</code> for both an absent key and
 an existing key with no versions.</p>
+<h3 id="yandex-cloud-kms-retirement-identities-are-folder-scoped">Yandex Cloud <abbr title="Key Management Service">KMS</abbr> retirement identities are folder-scoped<a class="headerlink" href="#yandex-cloud-kms-retirement-identities-are-folder-scoped" title="Permanent link">&para;</a></h3>
+<p>The Yandex Cloud provisioner builds the retirement identity through
+<code>yc_retirement_key_id(folder_id, name)</code> in
+<code>forze_kms.yc.adapters.tenant_provisioner</code>: <code>key_id</code> is <code>yc:{folder_id}:{name}</code>, while the
+physical <code>key_instance</code> remains <code>yc:{uuid}</code>. The encryption path is unchanged: the key
+directory still resolves a tenant to the provider-minted UUID, and only retirement rows
+use the folder-scoped identity. A same-named key in another folder can no longer consume,
+fence or authorize deletion against a row in this folder.</p>
+<p>Existing name-keyed YC retirement rows migrate <strong>in place</strong> (only <code>key_id</code> changes; row
+id, instance binding, approval fields, claim fields and state are preserved). The kit
+exposes <code>rekey_retirement_rows(store, ...)</code> from
+<code>forze_kits.aggregates.crypto_migration</code>; there is no CLI, HTTP or <abbr title="Model Context Protocol">MCP</abbr> operation, and
+folder assignment is operator input — it is never derived from the row or the provider.</p>
+<p><strong>Prerequisite — drain old workers.</strong> Deploy the new build everywhere and wait until no
+pre-#1257 worker remains before migrating. Old and new identities are disjoint keyspaces:
+old-format rows are inert to new workers and new-format rows are invisible to old ones, so
+new workers need no downtime, but old workers keep the original cross-folder flaw until
+gone. During the overlap the provision fence/visibility gap is accepted and bounded by
+that no-old-workers check: an old build's <code>assert_provisionable(name)</code> misses new-format
+rows, and the new build misses old-format rows. Deletion safety still rests on the
+instance UUID binding.</p>
+<p><strong>Migration steps</strong></p>
+<ol>
+<li><strong>Inventory.</strong> List the old name-keyed YC rows in the migration selection (<code>kind="retirement"</code>,
+   across all states including consumed/terminal). Cover every key name that may exist:
+   the directory's current <code>template</code>, its <code>previous_template</code> while set, and any
+   historically used template.</li>
+<li><strong>Map.</strong> Build explicit assignments from the deployed directory:</li>
+</ol>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_kms.yc.adapters.tenant_provisioner</span><span class="w"> </span><span class="kn">import</span> <span class="n">yc_retirement_key_id</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.aggregates.crypto_migration</span><span class="w"> </span><span class="kn">import</span> <span class="n">rekey_retirement_rows</span>
+
+<span class="n">templates</span> <span class="o">=</span> <span class="p">{</span><span class="n">directory</span><span class="o">.</span><span class="n">template</span><span class="p">,</span> <span class="o">*</span><span class="n">legacy_templates</span><span class="p">}</span>
+<span class="k">if</span> <span class="n">directory</span><span class="o">.</span><span class="n">previous_template</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">templates</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">directory</span><span class="o">.</span><span class="n">previous_template</span><span class="p">)</span>
+<span class="n">names</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="n">template</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">tenant_id</span><span class="o">=</span><span class="n">tenant_id</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">template</span> <span class="ow">in</span> <span class="n">templates</span>
+    <span class="k">for</span> <span class="n">tenant_id</span> <span class="ow">in</span> <span class="n">tenant_ids</span>
+<span class="p">}</span>
+<span class="n">assignments</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="n">name</span><span class="p">:</span> <span class="n">yc_retirement_key_id</span><span class="p">(</span><span class="n">directory</span><span class="o">.</span><span class="n">folder_id</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span>
+<span class="p">}</span>
+<span class="n">report</span> <span class="o">=</span> <span class="k">await</span> <span class="n">rekey_retirement_rows</span><span class="p">(</span><span class="n">store</span><span class="p">,</span> <span class="n">assignments</span><span class="o">=</span><span class="n">assignments</span><span class="p">,</span> <span class="n">dry_run</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</code></pre></div>
+<p>One <code>folder_id</code> per records store is the documented invariant. The helper refuses on
+   any evidence of another folder scope: any folder-scoped YC row whose folder differs
+   from the operator-supplied folder conflicts, regardless of the row's key name; with no
+   operator-supplied folder, any folder-scoped row conflicts. Assignment mappings are
+   one-step source-to-final-target: chains and cycles (<code>chained_mapping</code>) are refused
+   before any write, never resolved. Use <code>row_assignments={row_id: new_key_id}</code> for an
+   explicit per-row override, never a provider guess; an override target is final for
+   that row and cannot repair an assignment chain. Bound rows must have a <code>yc:&lt;uuid&gt;</code>
+   <code>key_instance</code>; rows with another provider shape are a conflict and are never touched
+   (Vault/AWS/GCP isolation). <code>key_instance=None</code> rows require <code>allow_unbound=True</code>,
+   which asserts the store is YC-only; the same qualification applies to rows already at
+   a final target, so retries pass the same flag. Optionally verify present keys with the
+   existing <code>client.find_key_identity(folder_id, name)</code> and assert the observed UUID
+   matches <code>row.key_instance</code> before applying.
+3. <strong>Dry run.</strong> The default <code>dry_run=True</code> writes nothing. It reports
+   <code>scanned</code> / <code>matched</code> / <code>rekeyed</code> / <code>skipped</code> (<code>skipped</code> is the converged count),
+   conflicts with per-row reasons (existing target row, duplicate mapping, chained
+   mapping, count mismatch, ambiguous provider instance, other folder scope, unbound not
+   allowed, unmapped YC row, unknown row, identity assignment, invalid or empty
+   assignment), per-source/per-target key counts of the plan, and before/after checksums
+   over every model field except <code>rev</code> and <code>last_update_at</code> (including <code>key_id</code>), plus
+   the preserved checksum over every model field except <code>rev</code>, <code>last_update_at</code> and
+   <code>key_id</code>. Pass <code>expected={assignment_source: count}</code> to assert the inventory counts:
+   each assignment source counts rows at its source or its target (including already
+   migrated rows), and <code>row_assignments</code> override rows are excluded from every bucket
+   (use report counts/checksums for override-only work). Re-running with the same counts
+   after a partial or full apply passes; a changed inventory conflicts with
+   <code>count_mismatch</code> and writes nothing.
+4. <strong>Apply.</strong> Re-run with <code>dry_run=False</code>. All rows are preflighted before the first write;
+   any conflict refuses the whole run. Apply uses the existing CAS patch retry, so
+   re-running after a partial or full apply converges with zero conflicts: rows already
+   at a final target count as <code>skipped</code> (converged), not <code>identity_mapping</code>, including
+   rows at a bare down-migration target (not <code>unmapped_yc_row</code>); an override row already
+   at its override target is a no-op. A re-run revalidates every preflight check
+   (expected inventory, target collisions, foreign folder evidence, unmapped rows), not a
+   blind "already done" fast path. On a conflict the report keeps <code>rekeyed=0</code> and
+   unchanged before/after checksums and writes nothing. Check the applied report equals
+   the dry-run report and the preserved checksum is unchanged.</p>
+<p><strong>Down-migration.</strong> Stop every new-build writer first (the old build does not read
+folder-scoped rows), snapshot/backup the record store, then call the same helper with the
+reverse mapping <code>{yc:{folder_id}:{name}: name}</code> (only for rows whose keys exist) using
+<code>dry_run=True</code> then <code>dry_run=False</code>. Rows at a bare-name target are converged skips, so a
+partial or full down-migration can be retried safely. The helper refuses when two folders
+map to the same name (<code>duplicate_mapping</code>) or any other folder-scoped row remains
+(<code>other_folder_scope</code>), and restores the pre-upgrade fields. Keep this separate from the
+manual <code>(kind, key_id)</code> index downgrade below (#1255 procedure).</p>
 <h3 id="accepted-residual-fence-check-and-record-write-are-not-atomic">Accepted residual: fence check and record write are not atomic<a class="headerlink" href="#accepted-residual-fence-check-and-record-write-are-not-atomic" title="Permanent link">&para;</a></h3>
 <p>Every kit-owned record write checks the durable run's current attempt / fence and then
 issues the write as a separate command. The check and the write are not atomic: a reclaim
