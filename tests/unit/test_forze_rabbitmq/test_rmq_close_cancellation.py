@@ -1196,3 +1196,33 @@ async def test_plain_nack_does_not_touch_delivery_recorded_by_interrupted_close(
     assert raw.acked is True
     assert client._RabbitMQClient__pending == {}  # type: ignore[attr-defined]
     assert client._RabbitMQClient__close_requeued == {}  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_initialize_during_pending_clear_closes_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = RabbitMQClient()
+    connection = _Connection()
+    monkeypatch.setattr(rmq_module, "connect_robust", AsyncMock(return_value=connection))
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocking_clear(self: RabbitMQClient) -> None:
+        del self
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(RabbitMQClient, "_RabbitMQClient__clear_pending", blocking_clear)
+    task = asyncio.create_task(client.initialize("amqp://replacement.example/"))
+    await started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    release.set()
+    await client.close()
+
+    assert connection.is_closed is True
+    assert client._RabbitMQClient__connection is None  # type: ignore[attr-defined]

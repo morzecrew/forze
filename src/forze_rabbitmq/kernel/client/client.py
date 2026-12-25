@@ -222,8 +222,14 @@ class RabbitMQClient(RabbitMQClientPort):
                     timeout=config.connect_timeout.total_seconds(),
                     ssl_context=context,
                 )
-                await self.__clear_pending()
                 self.__connection = connection
+                try:
+                    await self.__clear_pending()
+                except BaseException:
+                    # Keep the new connection reachable by teardown and close it even when
+                    # setup is cancelled or fails before the client becomes ready.
+                    self.__ensure_connection_close_task(connection)
+                    raise
                 if (
                     previous_guard is not guard
                     and previous_guard.evidence is not guard.evidence
