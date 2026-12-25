@@ -599,12 +599,15 @@ class MigrationRecordStore:
         non-consuming result except an already consumed record records a pending retirement,
         so a key left behind always has a normal retry path.
 
-        The claim reconciles provider instance evidence with the row identity: an absent
-        key writes no row and mutates none, leaving every existing row unconsumed and
-        fail-closed for an operator or a later present observation to reconcile; a different
-        instance consumes old non-started rows and opens a pending row for the successor; a
-        legacy unbound row authorizes deletion only when the provider key and its versions
-        predate the operator action. Started rows are always preserved and stay fail-closed.
+        The claim reconciles provider instance evidence with the row identity. An absent
+        key writes no row and mutates none: existing rows keep their state, with unconsumed
+        and started rows fail-closed for an operator or a later present observation to
+        reconcile. A present observation of an instance addresses its own row: a consumed
+        target is terminal and leaves siblings untouched; an unconsumed target is claimed
+        after consuming non-started unconsumed siblings; a newly observed instance consumes
+        old non-started unconsumed rows and opens a pending row for itself; a legacy
+        unbound row authorizes deletion only when the provider key and its versions predate
+        the operator action. Started rows are always preserved and stay fail-closed.
         """
 
         token = str(current_entropy_source().uuid4())
