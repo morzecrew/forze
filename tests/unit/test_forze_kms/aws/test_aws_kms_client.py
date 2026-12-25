@@ -373,3 +373,49 @@ class TestBotoClientWiring:
 
         assert "endpoint_url" not in captured
         assert "aws_access_key_id" not in captured
+
+
+# ....................... #
+# Provider key-instance identity
+
+
+class TestKeyIdentity:
+    async def test_describe_key_identity_returns_arn_and_creation_date(self) -> None:
+        from datetime import UTC, datetime
+
+        created = datetime(2025, 1, 1, tzinfo=UTC)
+        boto = _boto()
+        boto.describe_key = AsyncMock(
+            return_value={"KeyMetadata": {"Arn": "arn:aws:kms:r:1:key/cmk-1", "CreationDate": created}}
+        )
+
+        identity = await _client_with(boto).describe_key_identity("cmk-1")
+
+        assert identity == ("arn:aws:kms:r:1:key/cmk-1", created)
+        boto.describe_key.assert_awaited_once_with(KeyId="cmk-1")
+
+    async def test_describe_key_identity_absent_is_none(self) -> None:
+        boto = _boto()
+        boto.describe_key = AsyncMock(side_effect=_not_found())
+
+        assert await _client_with(boto).describe_key_identity("cmk-gone") is None
+
+    async def test_describe_key_identity_without_arn_or_date_is_internal(self) -> None:
+        for metadata in ({"Arn": "arn:only"}, {"CreationDate": None}):
+            boto = _boto()
+            boto.describe_key = AsyncMock(return_value={"KeyMetadata": metadata})
+
+            with pytest.raises(CoreException) as caught:
+                await _client_with(boto).describe_key_identity("cmk-1")
+            assert caught.value.kind is ExceptionKind.INTERNAL
+
+    async def test_describe_key_identity_other_error_raises(self) -> None:
+        boto = _boto()
+        boto.describe_key = AsyncMock(
+            side_effect=boto_errors.ClientError(
+                {"Error": {"Code": "AccessDeniedException"}}, "DescribeKey"
+            )
+        )
+
+        with pytest.raises(CoreException):
+            await _client_with(boto).describe_key_identity("cmk-1")

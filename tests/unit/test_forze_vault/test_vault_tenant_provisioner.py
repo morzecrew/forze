@@ -24,7 +24,13 @@ from forze.application.contracts.tenancy import TenantIdentity
 from forze.base.exceptions import CoreException, ExceptionKind
 from forze_vault import VaultTransitTenantProvisioner
 from forze_vault.adapters.tenant_provisioner import VaultTransitKeyType
-from forze_vault.kernel.client import VaultClient, VaultClientPort, VaultConfig
+from forze_vault.kernel.client import (
+    VaultClient,
+    VaultClientPort,
+    VaultConfig,
+    VaultTransitKeyMetadata,
+)
+from tests.support.retirement_proof import LifecycleProof
 
 # ----------------------- #
 
@@ -37,8 +43,31 @@ def _tenant() -> TenantIdentity:
     return TenantIdentity(tenant_id=uuid4())
 
 
-async def _proof_ok(key_ref: KeyRef) -> bool:
-    return True
+_proof_ok = LifecycleProof()
+_CREATED = datetime(2025, 1, 1, tzinfo=UTC)
+
+
+def _metadata(
+    creation_time: datetime = _CREATED,
+    versions: tuple[int, ...] = (1,),
+) -> VaultTransitKeyMetadata:
+    return VaultTransitKeyMetadata(
+        creation_time=creation_time,
+        versions=tuple((version, creation_time) for version in versions),
+    )
+
+
+_INSTANCE = f"vault:{_CREATED.isoformat()}:1"
+
+
+def _client(**kw: object) -> MagicMock:
+    client = MagicMock(spec=VaultClientPort)
+    client.transit_delete_key = AsyncMock()
+    client.transit_create_key = AsyncMock()
+    client.transit_read_key_metadata = AsyncMock(return_value=_metadata())
+    for name, value in kw.items():
+        setattr(client, name, value)
+    return client
 
 
 def _record(**overrides: object) -> RetirementRecord:
@@ -148,8 +177,7 @@ async def test_provision_creates_key_named_by_directory() -> None:
 
 
 async def test_provision_honours_custom_key_type() -> None:
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_create_key = AsyncMock()
+    client = _client()
     tenant = _tenant()
 
     await _provisioner(client, key_type="ecdsa-p256").provision(tenant)
@@ -176,8 +204,7 @@ async def test_deprovision_is_noop_by_default() -> None:
 
 
 async def test_deprovision_deletes_when_allowed() -> None:
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock()
+    client = _client()
     tenant = _tenant()
 
     await _provisioner(client, allow_deletion=True, retirement_proof=_proof_ok).deprovision(tenant)
@@ -193,23 +220,20 @@ def test_allow_deletion_without_retirement_proof_refuses_at_construction() -> No
 
 
 async def test_deprovision_without_passing_proof_leaves_the_key() -> None:
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock()
-
-    async def proof(key_ref: KeyRef) -> bool:
-        return False
-
-    await _provisioner(client, allow_deletion=True, retirement_proof=proof).deprovision(_tenant())
+    client = _client()
+    await _provisioner(
+        client, allow_deletion=True, retirement_proof=LifecycleProof(False)
+    ).deprovision(_tenant())
 
     client.transit_delete_key.assert_not_awaited()
 
 
 async def test_retirement_gate_conjunction_controls_vault_destruction() -> None:
-    async def proof_for(record: RetirementRecord):
-        async def proof(key_ref: KeyRef) -> bool:
+    def proof_for(record: RetirementRecord) -> LifecycleProof:
+        async def result(key_ref: KeyRef, **evidence: object) -> bool:
             return retirement_gate_passes(record)
 
-        return proof
+        return LifecycleProof(result)
 
     for missing in (
         {"live_verified": False},
@@ -219,20 +243,18 @@ async def test_retirement_gate_conjunction_controls_vault_destruction() -> None:
         {"open_no_path_exceptions": ("archive",)},
         {"operator_action_at": None},
     ):
-        client = MagicMock(spec=VaultClientPort)
-        client.transit_delete_key = AsyncMock()
+        client = _client()
         provisioner = _provisioner(
             client,
             allow_deletion=True,
-            retirement_proof=await proof_for(_record(**missing)),
+            retirement_proof=proof_for(_record(**missing)),
         )
         await provisioner.deprovision(_tenant())
         client.transit_delete_key.assert_not_awaited()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock()
+    client = _client()
     provisioner = _provisioner(
-        client, allow_deletion=True, retirement_proof=await proof_for(_record())
+        client, allow_deletion=True, retirement_proof=proof_for(_record())
     )
     await provisioner.deprovision(_tenant())
     client.transit_delete_key.assert_awaited_once()
@@ -251,8 +273,7 @@ async def test_deprovision_without_a_passing_record_records_pending_retirement()
     ctx = context_from_deps(MockDepsModule(state=state)())
     spec = crypto_migration_record_spec()
     store = MigrationRecordStore(query=ctx.document.query(spec), command=ctx.document.command(spec))
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock()
+    client = _client()
     tenant = _tenant()
     provisioner = _provisioner(
         client,
@@ -264,37 +285,37 @@ async def test_deprovision_without_a_passing_record_records_pending_retirement()
 
     row = await store.find_retirement(f"tenant-{tenant.tenant_id}")
     assert row is not None and row.pending_retirement is True
+    assert row.key_instance is not None
     client.transit_delete_key.assert_not_awaited()
 
 
 async def test_vault_proof_is_keyed_by_deleted_target_and_other_key_refuses() -> None:
     seen: list[str] = []
 
-    async def proof(key_ref: KeyRef) -> bool:
+    async def result(key_ref: KeyRef, **evidence: object) -> bool:
         seen.append(key_ref.key_id)
         return True
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock()
+    client = _client()
     tenant = _tenant()
-    await _provisioner(client, allow_deletion=True, retirement_proof=proof).deprovision(tenant)
+    await _provisioner(
+        client, allow_deletion=True, retirement_proof=LifecycleProof(result)
+    ).deprovision(tenant)
     assert seen == [f"tenant-{tenant.tenant_id}"]
     client.transit_delete_key.assert_awaited_once_with(f"tenant-{tenant.tenant_id}")
 
-    async def other_only(key_ref: KeyRef) -> bool:
+    async def other_only(key_ref: KeyRef, **evidence: object) -> bool:
         return key_ref.key_id == "other-key"
 
-    client_b = MagicMock(spec=VaultClientPort)
-    client_b.transit_delete_key = AsyncMock()
-    await _provisioner(client_b, allow_deletion=True, retirement_proof=other_only).deprovision(
-        tenant
-    )
+    client_b = _client()
+    await _provisioner(
+        client_b, allow_deletion=True, retirement_proof=LifecycleProof(other_only)
+    ).deprovision(tenant)
     client_b.transit_delete_key.assert_not_awaited()
 
 
 async def test_vault_provider_failure_releases_and_retries_deletion() -> None:
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=RuntimeError("down"))
+    client = _client(transit_delete_key=AsyncMock(side_effect=RuntimeError("down")))
     tenant = _tenant()
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=_proof_ok)
 
@@ -355,8 +376,7 @@ async def test_vault_cancellation_does_not_release_claim_while_delete_is_in_flig
         started.set()
         await gate.wait()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    client = _client(transit_delete_key=AsyncMock(side_effect=delete_key))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -366,7 +386,13 @@ async def test_vault_cancellation_does_not_release_claim_while_delete_is_in_flig
 
     from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
-    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id=key_id),
+            key_instance=_INSTANCE,
+            provider_created_at=_CREATED,
+        )
+    ) is False
 
     gate.set()
     with pytest.raises(asyncio.CancelledError):
@@ -377,7 +403,13 @@ async def test_vault_cancellation_does_not_release_claim_while_delete_is_in_flig
     assert row.consumed is True
     assert row.claimed is False
     assert row.pending_retirement is False
-    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id=key_id),
+            key_instance=_INSTANCE,
+            provider_created_at=_CREATED,
+        )
+    ) is False
 
 
 async def test_vault_in_flight_delete_renews_claim_across_lease(
@@ -397,8 +429,7 @@ async def test_vault_in_flight_delete_renews_claim_across_lease(
         started.set()
         await gate.wait()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    client = _client(transit_delete_key=AsyncMock(side_effect=delete_key))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -406,7 +437,13 @@ async def test_vault_in_flight_delete_renews_claim_across_lease(
 
     from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
-    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id=key_id),
+            key_instance=_INSTANCE,
+            provider_created_at=_CREATED,
+        )
+    ) is False
 
     gate.set()
     await task
@@ -424,8 +461,8 @@ class _FlakyRenewProof:
         self.fail_count = fail_count
         self.renew_calls = 0
 
-    async def __call__(self, key_ref: KeyRef) -> bool:
-        return await self.inner(key_ref)
+    async def __call__(self, key_ref: KeyRef, **evidence: object) -> bool:
+        return await self.inner(key_ref, **evidence)
 
     @property
     def renew_interval(self):
@@ -469,8 +506,7 @@ async def test_vault_transient_renewal_errors_keep_the_claim_fenced(
         started.set()
         await gate.wait()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    client = _client(transit_delete_key=AsyncMock(side_effect=delete_key))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=flaky)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -479,7 +515,13 @@ async def test_vault_transient_renewal_errors_keep_the_claim_fenced(
     from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
     assert flaky.renew_calls > fail_count
-    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id=key_id),
+            key_instance=_INSTANCE,
+            provider_created_at=_CREATED,
+        )
+    ) is False
 
     gate.set()
     await task
@@ -505,8 +547,7 @@ async def test_vault_hung_cancel_is_bounded_and_fails_closed(
         started.set()
         await gate.wait()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=hungs)
+    client = _client(transit_delete_key=AsyncMock(side_effect=hungs))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -527,7 +568,13 @@ async def test_vault_hung_cancel_is_bounded_and_fails_closed(
         await store.patch(row, {"updated_at": datetime.now(UTC) - timedelta(hours=1)})
         from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
-        assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+        assert (
+            await build_retirement_proof(store)(
+                KeyRef(key_id=key_id),
+                key_instance=_INSTANCE,
+                provider_created_at=_CREATED,
+            )
+        ) is False
         still = await store.find_retirement(key_id)
         assert still is not None and still.pending_retirement is True
     finally:
@@ -547,8 +594,8 @@ class _RenewOutageProof:
         self.renew_calls = 0
         self.renew_ok = 0
 
-    async def __call__(self, key_ref: KeyRef) -> bool:
-        return await self.inner(key_ref)
+    async def __call__(self, key_ref: KeyRef, **evidence: object) -> bool:
+        return await self.inner(key_ref, **evidence)
 
     @property
     def renew_interval(self):
@@ -597,8 +644,7 @@ async def test_renewal_outage_longer_than_lease_still_fences_a_second_claimant(
         started.set()
         await gate.wait()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    client = _client(transit_delete_key=AsyncMock(side_effect=delete_key))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=outage)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -609,7 +655,13 @@ async def test_renewal_outage_longer_than_lease_still_fences_a_second_claimant(
         assert outage.renew_ok == 0
         from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
-        assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+        assert (
+            await build_retirement_proof(store)(
+                KeyRef(key_id=key_id),
+                key_instance=_INSTANCE,
+                provider_created_at=_CREATED,
+            )
+        ) is False
     finally:
         gate.set()
         with suppress(BaseException):
@@ -641,8 +693,7 @@ async def test_cancel_timeout_leaves_the_started_op_fenced_after_heartbeat_stops
         await gate.wait()
         finished.set()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=hung)
+    client = _client(transit_delete_key=AsyncMock(side_effect=hung))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -657,7 +708,13 @@ async def test_cancel_timeout_leaves_the_started_op_fenced_after_heartbeat_stops
         assert finished.is_set() is False
         from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
-        assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is False
+        assert (
+            await build_retirement_proof(store)(
+                KeyRef(key_id=key_id),
+                key_instance=_INSTANCE,
+                provider_created_at=_CREATED,
+            )
+        ) is False
         row = await store.find_retirement(key_id)
         assert row is not None
         assert row.claimed is True
@@ -673,11 +730,11 @@ async def test_cancel_timeout_leaves_the_started_op_fenced_after_heartbeat_stops
 class _HangingRenewProof:
     def __init__(self, inner) -> None:
         self.inner = inner
-        self.release = __import__("asyncio").Event()
+        self.release_gate = __import__("asyncio").Event()
         self.renew_calls = 0
 
-    async def __call__(self, key_ref: KeyRef) -> bool:
-        return await self.inner(key_ref)
+    async def __call__(self, key_ref: KeyRef, **evidence: object) -> bool:
+        return await self.inner(key_ref, **evidence)
 
     @property
     def renew_interval(self):
@@ -691,7 +748,7 @@ class _HangingRenewProof:
 
     async def renew(self, key_ref: KeyRef) -> bool:
         self.renew_calls += 1
-        await self.release.wait()
+        await self.release_gate.wait()
         return await self.inner.renew(key_ref)
 
     async def commit(self, key_ref: KeyRef) -> None:
@@ -712,8 +769,7 @@ async def test_cancel_within_grace_after_successful_delete_commits_the_proof() -
         started.set()
         await gate.wait()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    client = _client(transit_delete_key=AsyncMock(side_effect=delete_key))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -750,8 +806,7 @@ async def test_detached_background_success_commits_the_proof(
         started.set()
         await gate.wait()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    client = _client(transit_delete_key=AsyncMock(side_effect=delete_key))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -800,8 +855,7 @@ async def test_heartbeat_cancel_shutdown_is_bounded(
         started.set()
         await gate.wait()
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=delete_key)
+    client = _client(transit_delete_key=AsyncMock(side_effect=delete_key))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=hanging)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -818,7 +872,7 @@ async def test_heartbeat_cancel_shutdown_is_bounded(
         assert row.pending_retirement is True
     finally:
         gate.set()
-        hanging.release.set()
+        hanging.release_gate.set()
         with suppress(BaseException):
             await asyncio.wait_for(asyncio.shield(task), timeout=1.0)
 
@@ -842,8 +896,7 @@ async def test_detached_background_failure_releases_the_claim(
         await gate.wait()
         raise RuntimeError("provider delete failed")
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=failing_delete)
+    client = _client(transit_delete_key=AsyncMock(side_effect=failing_delete))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -866,7 +919,13 @@ async def test_detached_background_failure_releases_the_claim(
     assert row.pending_retirement is True
     from forze_kits.aggregates.crypto_migration import build_retirement_proof
 
-    assert (await build_retirement_proof(store)(KeyRef(key_id=key_id))) is True
+    assert (
+        await build_retirement_proof(store)(
+            KeyRef(key_id=key_id),
+            key_instance=_INSTANCE,
+            provider_created_at=_CREATED,
+        )
+    ) is True
 
 
 # ....................... #
@@ -881,8 +940,7 @@ async def test_cancelled_provider_task_keeps_the_claim_and_records_pending() -> 
     async def cancelled_delete(name: str) -> None:
         raise asyncio.CancelledError
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=cancelled_delete)
+    client = _client(transit_delete_key=AsyncMock(side_effect=cancelled_delete))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
 
     with pytest.raises(asyncio.CancelledError):
@@ -915,8 +973,7 @@ async def test_detached_cancelled_provider_task_keeps_the_claim_and_records_pend
         await gate.wait()
         raise asyncio.CancelledError
 
-    client = MagicMock(spec=VaultClientPort)
-    client.transit_delete_key = AsyncMock(side_effect=cancelled_delete)
+    client = _client(transit_delete_key=AsyncMock(side_effect=cancelled_delete))
     provisioner = _provisioner(client, allow_deletion=True, retirement_proof=proof)
     task = asyncio.create_task(provisioner.deprovision(tenant))
     await started.wait()
@@ -934,3 +991,222 @@ async def test_detached_cancelled_provider_task_keeps_the_claim_and_records_pend
     assert row.operation_started is True
     assert row.consumed is False
     assert row.pending_retirement is True
+
+
+# ....................... #
+# Row lifecycle + instance identity boundaries
+
+
+def test_plain_callable_proof_is_refused_with_deletion_and_accepted_without() -> None:
+    async def plain(key_ref: KeyRef) -> bool:
+        return True
+
+    with pytest.raises(CoreException) as caught:
+        _provisioner(
+            _client(), allow_deletion=True, retirement_proof=plain
+        )
+    assert caught.value.code == "core.crypto.retirement_proof_invalid"
+
+    client = _client()
+    built = _provisioner(client, retirement_proof=plain)
+    assert built.retirement_proof is plain
+
+
+async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal() -> None:
+    from forze.base.exceptions import exc as _exc
+
+    seen: list[str] = []
+
+    async def fence(key_ref: KeyRef) -> None:
+        seen.append(key_ref.key_id)
+
+    tenant = _tenant()
+    client = _client()
+    provisioner = _provisioner(
+        client,
+        retirement_proof=LifecycleProof(before_provision=fence),
+    )
+    await provisioner.provision(tenant)
+    assert seen == [f"tenant-{tenant.tenant_id}"]
+    client.transit_create_key.assert_awaited_once()
+
+    async def refuse(key_ref: KeyRef) -> None:
+        raise _exc.precondition("fenced", code="crypto_migration.provision_fenced")
+
+    client2 = _client()
+    provisioner2 = _provisioner(
+        client2,
+        retirement_proof=LifecycleProof(before_provision=refuse),
+    )
+    with pytest.raises(CoreException) as blocked:
+        await provisioner2.provision(tenant)
+    assert blocked.value.code == "crypto_migration.provision_fenced"
+    client2.transit_create_key.assert_not_awaited()
+
+
+async def test_vault_proof_receives_provider_instance_evidence() -> None:
+    proof = LifecycleProof()
+    client = _client()
+    tenant = _tenant()
+    await _provisioner(
+        client, allow_deletion=True, retirement_proof=proof
+    ).deprovision(tenant)
+
+    assert proof.calls == [
+        (
+            KeyRef(key_id=f"tenant-{tenant.tenant_id}"),
+            {
+                "key_instance": _INSTANCE,
+                "provider_created_at": _CREATED,
+                "present": True,
+            },
+        )
+    ]
+
+
+async def test_vault_identity_changes_with_provider_metadata() -> None:
+    seen: list[object] = []
+
+    async def capture(key_ref: KeyRef, **evidence: object) -> bool:
+        seen.append(evidence["key_instance"])
+        return True
+
+    tenant = _tenant()
+    later = datetime(2025, 2, 1, tzinfo=UTC)
+    for metadata in (
+        _metadata(creation_time=_CREATED, versions=(1,)),
+        _metadata(creation_time=later, versions=(1, 2)),
+    ):
+        client = _client(transit_read_key_metadata=AsyncMock(return_value=metadata))
+        await _provisioner(
+            client, allow_deletion=True, retirement_proof=LifecycleProof(capture)
+        ).deprovision(tenant)
+
+    assert len(set(seen)) == 2
+
+
+async def test_vault_absent_provider_reports_present_false() -> None:
+    proof = LifecycleProof()
+    client = _client(transit_read_key_metadata=AsyncMock(return_value=None))
+    tenant = _tenant()
+    await _provisioner(
+        client, allow_deletion=True, retirement_proof=proof
+    ).deprovision(tenant)
+
+    assert proof.calls == [
+        (KeyRef(key_id=f"tenant-{tenant.tenant_id}"), {"present": False})
+    ]
+    client.transit_delete_key.assert_not_awaited()
+
+
+# ....................... #
+# Transit key metadata client
+
+
+async def test_client_read_key_metadata_parses_creation_time_and_versions() -> None:
+    client = VaultClient(config=_config())
+    mock = MagicMock()
+    mock.secrets.transit.read_key.return_value = {
+        "data": {
+            "creation_time": 1700000000,
+            "keys": {
+                "2": "1700000002",
+                "1": 1700000001,
+                "junk": "not-a-version",
+            },
+        }
+    }
+    client._client = mock
+
+    metadata = await client.transit_read_key_metadata("tenant-1")
+
+    mock.secrets.transit.read_key.assert_called_once_with(
+        name="tenant-1", mount_point="transit"
+    )
+    assert metadata is not None
+    assert metadata.creation_time == datetime.fromtimestamp(1700000000, UTC)
+    assert metadata.versions == (
+        (1, datetime.fromtimestamp(1700000001, UTC)),
+        (2, datetime.fromtimestamp(1700000002, UTC)),
+    )
+
+
+async def test_client_read_key_metadata_absent_is_none() -> None:
+    client = VaultClient(config=_config())
+    mock = MagicMock()
+    mock.secrets.transit.read_key.side_effect = InvalidPath()
+    client._client = mock
+
+    assert await client.transit_read_key_metadata("gone") is None
+
+
+async def test_client_read_key_metadata_without_versions_dict_returns_empty_versions() -> None:
+    client = VaultClient(config=_config())
+    mock = MagicMock()
+    mock.secrets.transit.read_key.return_value = {
+        "data": {"creation_time": 1700000000, "keys": ["unexpected"]}
+    }
+    client._client = mock
+
+    metadata = await client.transit_read_key_metadata("tenant-1")
+
+    assert metadata is not None and metadata.versions == ()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [VaultError("boom"), RuntimeError("boom")],
+)
+async def test_client_read_key_metadata_wraps_errors(error: Exception) -> None:
+    client = VaultClient(config=_config())
+    mock = MagicMock()
+    mock.secrets.transit.read_key.side_effect = error
+    client._client = mock
+
+    with pytest.raises(CoreException) as caught:
+        await client.transit_read_key_metadata("tenant-1")
+    assert caught.value.kind is ExceptionKind.INFRASTRUCTURE
+
+
+async def test_client_read_key_metadata_rejects_a_bad_payload_and_timestamp() -> None:
+    client = VaultClient(config=_config())
+    mock = MagicMock()
+    mock.secrets.transit.read_key.return_value = {"data": "not-a-dict"}
+    client._client = mock
+    with pytest.raises(CoreException) as bad_shape:
+        await client.transit_read_key_metadata("tenant-1")
+    assert bad_shape.value.kind is ExceptionKind.INFRASTRUCTURE
+
+    mock.secrets.transit.read_key.return_value = {
+        "data": {"creation_time": "not-a-timestamp"}
+    }
+    with pytest.raises(CoreException) as bad_time:
+        await client.transit_read_key_metadata("tenant-1")
+    assert bad_time.value.kind is ExceptionKind.INFRASTRUCTURE
+
+    mock.secrets.transit.read_key.return_value = {
+        "data": {"creation_time": 1700000000, "keys": {"1": "bad"}}
+    }
+    with pytest.raises(CoreException) as bad_version:
+        await client.transit_read_key_metadata("tenant-1")
+    assert bad_version.value.kind is ExceptionKind.INFRASTRUCTURE
+
+
+def test_vault_transit_timestamp_accepts_datetime_int_float_and_str() -> None:
+    from forze_vault.kernel.client.client import VaultClient as _VaultClient
+
+    aware = datetime(2025, 1, 1, tzinfo=UTC)
+    naive = datetime(2025, 1, 1)
+    assert _VaultClient._transit_timestamp(aware, key_name="k", field="f") == aware
+    assert _VaultClient._transit_timestamp(naive, key_name="k", field="f") == aware
+    assert _VaultClient._transit_timestamp(1700000000, key_name="k", field="f") == (
+        datetime.fromtimestamp(1700000000, UTC)
+    )
+    assert _VaultClient._transit_timestamp(1700000000.0, key_name="k", field="f") == (
+        datetime.fromtimestamp(1700000000, UTC)
+    )
+    assert _VaultClient._transit_timestamp("1700000000", key_name="k", field="f") == (
+        datetime.fromtimestamp(1700000000, UTC)
+    )
+    with pytest.raises(CoreException):
+        _VaultClient._transit_timestamp(None, key_name="k", field="f")

@@ -9,6 +9,7 @@ require_vault()
 import asyncio
 import base64
 import contextlib
+from datetime import UTC, datetime
 from typing import Any, cast, final
 from urllib.parse import urlsplit
 
@@ -34,7 +35,7 @@ from forze_vault.kernel._logger import logger
 
 from ..._net import is_loopback
 from .port import VaultClientPort
-from .value_objects import VaultConfig
+from .value_objects import VaultConfig, VaultTransitKeyMetadata
 
 # ----------------------- #
 
@@ -982,6 +983,97 @@ class VaultClient(VaultClientPort):
         """
 
         return await asyncio.to_thread(self._transit_delete_key_sync, key_name)
+
+    # ....................... #
+
+    @staticmethod
+    def _transit_timestamp(value: Any, *, key_name: str, field: str) -> datetime:
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(float(value), UTC)
+
+        if isinstance(value, str):
+            try:
+                return datetime.fromtimestamp(float(value), UTC)
+            except ValueError:
+                pass
+
+        raise exc.infrastructure(
+            f"Vault transit key {key_name!r} metadata has no usable {field}",
+        )
+
+    # ....................... #
+
+    def _transit_read_key_metadata_sync(self, key_name: str) -> VaultTransitKeyMetadata | None:
+        client = self._require_client()
+
+        try:
+            response = client.secrets.transit.read_key(
+                name=key_name,
+                mount_point=self.config.transit_mount,
+            )
+
+        except InvalidPath:
+            return None
+
+        except VaultError as e:
+            raise exc.infrastructure(
+                f"Vault transit read-key failed for {key_name!r}.",
+                details={"error": str(e)},
+            ) from e
+
+        except Exception as e:
+            raise exc.infrastructure(
+                f"Vault transit read-key failed for {key_name!r}.",
+                details={"error": str(e)},
+            ) from e
+
+        data = response.get("data") if isinstance(response, dict) else None
+
+        if not isinstance(data, dict):
+            raise exc.infrastructure(
+                f"Vault transit read-key for {key_name!r} has unexpected payload shape",
+            )
+
+        created = self._transit_timestamp(
+            data.get("creation_time"),
+            key_name=key_name,
+            field="creation_time",
+        )
+        raw_versions = data.get("keys")
+        versions: list[tuple[int, datetime]] = []
+
+        if isinstance(raw_versions, dict):
+            for raw_version, raw_created in raw_versions.items():
+                try:
+                    version = int(raw_version)
+                except (TypeError, ValueError):
+                    continue
+                versions.append(
+                    (
+                        version,
+                        self._transit_timestamp(
+                            raw_created,
+                            key_name=key_name,
+                            field=f"keys[{raw_version!r}]",
+                        ),
+                    )
+                )
+
+        versions.sort(key=lambda item: item[0])
+        return VaultTransitKeyMetadata(creation_time=created, versions=tuple(versions))
+
+    # ....................... #
+
+    async def transit_read_key_metadata(self, key_name: str) -> VaultTransitKeyMetadata | None:
+        """Read a Transit key's creation time and per-version creation times.
+
+        Returns ``None`` when the key is absent.
+        """
+
+        return await asyncio.to_thread(self._transit_read_key_metadata_sync, key_name)
 
     # ....................... #
 

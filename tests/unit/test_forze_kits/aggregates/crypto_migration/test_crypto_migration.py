@@ -1244,7 +1244,9 @@ class TestOperations:
             in spec.required_indexes
         )
         assert (
-            DocumentIndex(fields=("kind", "key_id"), unique=True, skip_null=True)
+            DocumentIndex(
+                fields=("kind", "key_id", "key_instance"), unique=True, skip_null=True
+            )
             in spec.required_indexes
         )
 
@@ -1254,6 +1256,7 @@ class TestOperations:
         payload = CryptoMigrationRecordCreate(
             kind="retirement",
             key_id="same-key",
+            key_instance="same-instance",
             status="pending",
             updated_at=datetime.now(UTC),
         )

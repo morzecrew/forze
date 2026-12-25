@@ -22,6 +22,7 @@ from forze.application.contracts.crypto import (
     KeyRef,
     RetirementProof,
     run_retirement_operation,
+    validate_retirement_proof,
 )
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
@@ -90,9 +91,13 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if self.retirement_proof is not None and not callable(self.retirement_proof):
+        invalid = validate_retirement_proof(
+            self.retirement_proof, allow_deletion=self.allow_deletion
+        )
+
+        if invalid is not None:
             raise exc.configuration(
-                "Vault tenant retirement_proof must be callable",
+                f"Vault tenant {invalid}",
                 code="core.crypto.retirement_proof_invalid",
             )
 
@@ -106,6 +111,12 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
 
     async def provision(self, tenant: TenantIdentity) -> None:
         key_ref = await self.directory.resolve(tenant)
+        proof = self.retirement_proof
+        hook = getattr(proof, "before_provision", None) if proof is not None else None
+
+        if callable(hook):
+            await hook(key_ref)
+
         await self.client.transit_create_key(key_ref.key_id, key_type=self.key_type)
 
     # ....................... #
@@ -124,7 +135,22 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if not await proof(KeyRef(key_id=key_ref.key_id)):
+        metadata = await self.client.transit_read_key_metadata(key_ref.key_id)
+
+        if metadata is None:
+            await proof(KeyRef(key_id=key_ref.key_id), present=False)
+            return None
+
+        versions = ",".join(str(version) for version, _ in sorted(metadata.versions))
+        key_instance = f"vault:{metadata.creation_time.isoformat()}:{versions}"
+        created_at = max((metadata.creation_time, *(created for _, created in metadata.versions)))
+
+        if not await proof(
+            KeyRef(key_id=key_ref.key_id),
+            key_instance=key_instance,
+            provider_created_at=created_at,
+            present=True,
+        ):
             logger.warning(
                 "Leaving Vault tenant key in place: no passing retirement record",
                 tenant_id=str(tenant.tenant_id),
@@ -135,4 +161,4 @@ class VaultTransitTenantProvisioner(TenantProvisionerPort):
         async def _destroy() -> None:
             await self.client.transit_delete_key(key_ref.key_id)
 
-        await run_retirement_operation(proof, key_ref, _destroy)
+        await run_retirement_operation(proof, KeyRef(key_id=key_ref.key_id), _destroy)

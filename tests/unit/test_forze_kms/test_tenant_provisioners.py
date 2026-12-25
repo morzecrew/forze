@@ -28,6 +28,7 @@ from forze.base.exceptions import CoreException, ExceptionKind
 from forze_kms.aws import AwsKmsClientPort, AwsKmsTenantProvisioner
 from forze_kms.gcp import GcpKmsClientPort, GcpKmsTenantProvisioner
 from forze_kms.yc import YcKmsClientPort, YcKmsKeyDirectory, YcKmsTenantProvisioner
+from tests.support.retirement_proof import LifecycleProof
 
 # ----------------------- #
 
@@ -35,12 +36,20 @@ _TENANT = TenantIdentity(tenant_id=uuid4())
 _GCP_RING = "projects/p/locations/global/keyRings/app"
 
 
-async def _proof_ok(key_ref: KeyRef) -> bool:
-    return True
+_proof_ok = LifecycleProof()
+_proof_no = LifecycleProof(False)
 
 
-async def _proof_no(key_ref: KeyRef) -> bool:
-    return False
+def _aws_identity(key_id: str) -> tuple[str, datetime]:
+    return f"arn:aws:kms:eu-central-1:1:key/{key_id}", datetime(2025, 1, 1, tzinfo=UTC)
+
+
+def _gcp_versions(key_name: str) -> tuple[tuple[str, datetime], ...]:
+    return ((f"{key_name}/cryptoKeyVersions/1", datetime(2025, 1, 1, tzinfo=UTC)),)
+
+
+def _yc_identity(key_id: str) -> tuple[str, datetime]:
+    return key_id, datetime(2025, 1, 1, tzinfo=UTC)
 
 
 def _record(**overrides: object) -> RetirementRecord:
@@ -58,10 +67,10 @@ def _record(**overrides: object) -> RetirementRecord:
 
 
 def _proof_for(record: RetirementRecord):
-    async def proof(key_ref: KeyRef) -> bool:
+    async def result(key_ref: KeyRef, **evidence: object) -> bool:
         return retirement_gate_passes(record)
 
-    return proof
+    return LifecycleProof(result)
 
 
 # ----------------------- #
@@ -73,6 +82,7 @@ def _aws(**kwargs: object) -> tuple[MagicMock, AwsKmsTenantProvisioner]:
     client.find_key_id_by_alias = AsyncMock(return_value=None)
     client.create_key_with_alias = AsyncMock(return_value="cmk-123")
     client.describe_key_state = AsyncMock(return_value="Enabled")
+    client.describe_key_identity = AsyncMock(side_effect=_aws_identity)
     client.delete_alias = AsyncMock()
     client.schedule_key_deletion = AsyncMock()
 
@@ -129,26 +139,30 @@ async def test_aws_deprovision_drops_alias_then_schedules_deletion() -> None:
 
 
 async def test_aws_proof_is_keyed_by_the_physical_key_id_not_the_alias() -> None:
-    seen: list[str] = []
+    seen: list[KeyRef] = []
 
-    async def proof(key_ref: KeyRef) -> bool:
-        seen.append(key_ref.key_id)
+    async def result(key_ref: KeyRef, **evidence: object) -> bool:
+        seen.append(key_ref)
         return True
 
-    client, provisioner = _aws(allow_deletion=True, retirement_proof=proof)
+    client, provisioner = _aws(allow_deletion=True, retirement_proof=LifecycleProof(result))
     client.find_key_id_by_alias = AsyncMock(return_value="cmk-physical")
 
     await provisioner.deprovision(_TENANT)
 
-    assert seen == ["cmk-physical"]
+    alias = f"alias/tenant-{_TENANT.tenant_id}"
+    assert [key_ref.key_id for key_ref in seen] == [alias]
+    assert seen[0].version is None
     client.schedule_key_deletion.assert_awaited_once_with("cmk-physical", pending_window_days=30)
 
 
 async def test_aws_proof_for_another_key_never_authorizes_deletion() -> None:
-    async def proof(key_ref: KeyRef) -> bool:
+    async def result(key_ref: KeyRef, **evidence: object) -> bool:
         return key_ref.key_id == "cmk-a"
 
-    client, provisioner = _aws(allow_deletion=True, retirement_proof=proof)
+    client, provisioner = _aws(
+        allow_deletion=True, retirement_proof=LifecycleProof(result)
+    )
     client.find_key_id_by_alias = AsyncMock(return_value="cmk-b")
 
     await provisioner.deprovision(_TENANT)
@@ -158,28 +172,34 @@ async def test_aws_proof_for_another_key_never_authorizes_deletion() -> None:
 
 
 async def test_gcp_and_yc_proofs_are_keyed_by_the_deleted_target() -> None:
-    seen_gcp: list[str] = []
+    seen_gcp: list[KeyRef] = []
 
-    async def proof_gcp(key_ref: KeyRef) -> bool:
-        seen_gcp.append(key_ref.key_id)
+    async def result_gcp(key_ref: KeyRef, **evidence: object) -> bool:
+        seen_gcp.append(key_ref)
         return True
 
-    gcp_client, gcp = _gcp(allow_deletion=True, retirement_proof=proof_gcp)
+    gcp_client, gcp = _gcp(
+        allow_deletion=True, retirement_proof=LifecycleProof(result_gcp)
+    )
     await gcp.deprovision(_TENANT)
     target_gcp = f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}"
-    assert seen_gcp == [target_gcp]
+    assert [key_ref.key_id for key_ref in seen_gcp] == [target_gcp]
     gcp_client.destroy_crypto_key_versions.assert_awaited_once_with(target_gcp)
 
-    seen_yc: list[str] = []
+    seen_yc: list[KeyRef] = []
 
-    async def proof_yc(key_ref: KeyRef) -> bool:
-        seen_yc.append(key_ref.key_id)
+    async def result_yc(key_ref: KeyRef, **evidence: object) -> bool:
+        seen_yc.append(key_ref)
         return True
 
-    yc_client, _, yc = _yc(allow_deletion=True, retirement_proof=proof_yc)
-    yc_client.find_key_id_by_name = AsyncMock(return_value="abj-physical")
+    yc_client, _, yc = _yc(
+        allow_deletion=True, retirement_proof=LifecycleProof(result_yc)
+    )
+    yc_client.find_key_identity = AsyncMock(
+        return_value=_yc_identity("abj-physical")
+    )
     await yc.deprovision(_TENANT)
-    assert seen_yc == ["abj-physical"]
+    assert [key_ref.key_id for key_ref in seen_yc] == [f"tenant-{_TENANT.tenant_id}"]
     yc_client.delete_key.assert_awaited_once_with("abj-physical")
 
 
@@ -197,7 +217,7 @@ async def test_aws_deprovision_of_an_already_gone_tenant_is_a_no_op() -> None:
 
 async def test_yc_deprovision_of_an_already_gone_tenant_is_a_no_op() -> None:
     client, _, provisioner = _yc(allow_deletion=True, retirement_proof=_proof_ok)
-    client.find_key_id_by_name = AsyncMock(return_value=None)
+    client.find_key_identity = AsyncMock(return_value=None)
 
     await provisioner.deprovision(_TENANT)
 
@@ -235,6 +255,7 @@ def _gcp(**kwargs: object) -> tuple[MagicMock, GcpKmsTenantProvisioner]:
     client = MagicMock(spec=GcpKmsClientPort)
     client.ensure_crypto_key = AsyncMock(return_value="…")
     client.destroy_crypto_key_versions = AsyncMock(return_value=1)
+    client.list_crypto_key_versions = AsyncMock(side_effect=_gcp_versions)
 
     provisioner = GcpKmsTenantProvisioner(
         client=client,
@@ -296,6 +317,7 @@ async def test_gcp_rejects_a_directory_that_is_not_a_crypto_key() -> None:
 def _yc(**kwargs: object) -> tuple[MagicMock, YcKmsKeyDirectory, YcKmsTenantProvisioner]:
     client = MagicMock(spec=YcKmsClientPort)
     client.find_key_id_by_name = AsyncMock(return_value=None)
+    client.find_key_identity = AsyncMock(return_value=None)
     client.create_key = AsyncMock(return_value="abj-new")
     client.delete_key = AsyncMock()
 
@@ -333,7 +355,7 @@ async def test_yc_provision_is_idempotent() -> None:
 
 async def test_yc_deprovision_is_off_by_default() -> None:
     client, _, provisioner = _yc()
-    client.find_key_id_by_name = AsyncMock(return_value="abj-existing")
+    client.find_key_identity = AsyncMock(return_value=_yc_identity("abj-existing"))
 
     await provisioner.deprovision(_TENANT)
 
@@ -342,7 +364,7 @@ async def test_yc_deprovision_is_off_by_default() -> None:
 
 async def test_yc_deprovision_deletes_the_looked_up_key() -> None:
     client, _, provisioner = _yc(allow_deletion=True, retirement_proof=_proof_ok)
-    client.find_key_id_by_name = AsyncMock(return_value="abj-existing")
+    client.find_key_identity = AsyncMock(return_value=_yc_identity("abj-existing"))
 
     await provisioner.deprovision(_TENANT)
 
@@ -405,7 +427,7 @@ async def test_deprovision_without_passing_retirement_record_leaves_the_key() ->
     gcp_client.destroy_crypto_key_versions.assert_not_awaited()
 
     yc_client, _, yc = _yc(allow_deletion=True, retirement_proof=_proof_no)
-    yc_client.find_key_id_by_name = AsyncMock(return_value="abj-existing")
+    yc_client.find_key_identity = AsyncMock(return_value=_yc_identity("abj-existing"))
     await yc.deprovision(_TENANT)
     yc_client.delete_key.assert_not_awaited()
 
@@ -449,8 +471,10 @@ async def test_aws_deprovision_without_a_passing_record_records_pending_retireme
 
     await provisioner.deprovision(_TENANT)
 
-    row = await store.find_retirement("cmk-123")
+    alias = f"alias/tenant-{_TENANT.tenant_id}"
+    row = await store.find_retirement(alias)
     assert row is not None and row.pending_retirement is True
+    assert row.key_instance is not None
     client.schedule_key_deletion.assert_not_awaited()
 
 
@@ -467,7 +491,12 @@ async def test_deprovision_failure_keeps_the_proof_retryable_and_retries_deletio
     ctx = context_from_deps(MockDepsModule(state=state)())
     spec = crypto_migration_record_spec()
     store = MigrationRecordStore(query=ctx.document.query(spec), command=ctx.document.command(spec))
-    key = await store.create_retirement("cmk-retry", pending=False)
+    alias = f"alias/tenant-{_TENANT.tenant_id}"
+    arn, created = _aws_identity("cmk-retry")
+    key_instance = f"aws:{arn}:{created.isoformat()}"
+    key = await store.create_retirement(
+        alias, pending=False, key_instance=key_instance
+    )
     await store.patch(
         key,
         {
@@ -488,14 +517,14 @@ async def test_deprovision_failure_keeps_the_proof_retryable_and_retries_deletio
     with pytest.raises(RuntimeError):
         await provisioner.deprovision(_TENANT)
 
-    failed = await store.find_retirement("cmk-retry")
+    failed = await store.find_retirement(alias)
     assert failed is not None and failed.consumed is False
 
     client.schedule_key_deletion = AsyncMock()
     await provisioner.deprovision(_TENANT)
 
     client.schedule_key_deletion.assert_awaited_once_with("cmk-retry", pending_window_days=30)
-    consumed = await store.find_retirement("cmk-retry")
+    consumed = await store.find_retirement(alias)
     assert consumed is not None and consumed.consumed is True
 
 
@@ -509,7 +538,7 @@ async def test_gcp_and_yc_provider_failure_releases_and_retries_deletion() -> No
     gcp_client.destroy_crypto_key_versions.assert_awaited_once()
 
     yc_client, _, yc = _yc(allow_deletion=True, retirement_proof=_proof_ok)
-    yc_client.find_key_id_by_name = AsyncMock(return_value="abj-retry")
+    yc_client.find_key_identity = AsyncMock(return_value=_yc_identity("abj-retry"))
     yc_client.delete_key = AsyncMock(side_effect=RuntimeError("down"))
     with pytest.raises(RuntimeError):
         await yc.deprovision(_TENANT)
@@ -579,9 +608,11 @@ async def test_aws_describe_key_state_failure_releases_claim_for_retry() -> None
     ctx = context_from_deps(MockDepsModule(state=state)())
     spec = crypto_migration_record_spec()
     store = MigrationRecordStore(query=ctx.document.query(spec), command=ctx.document.command(spec))
-    key_id = "cmk-desc"
-    await store.create_retirement(key_id, pending=False)
-    row = await store.find_retirement(key_id)
+    alias = f"alias/tenant-{_TENANT.tenant_id}"
+    arn, created = _aws_identity("cmk-desc")
+    key_instance = f"aws:{arn}:{created.isoformat()}"
+    await store.create_retirement(alias, pending=False, key_instance=key_instance)
+    row = await store.find_retirement(alias)
     assert row is not None
     await store.patch(
         row,
@@ -597,13 +628,13 @@ async def test_aws_describe_key_state_failure_releases_claim_for_retry() -> None
         },
     )
     client, provisioner = _aws(allow_deletion=True, retirement_proof=build_retirement_proof(store))
-    client.find_key_id_by_alias = AsyncMock(return_value=key_id)
+    client.find_key_id_by_alias = AsyncMock(return_value="cmk-desc")
     client.describe_key_state = AsyncMock(side_effect=RuntimeError("describe down"))
 
     with pytest.raises(RuntimeError):
         await provisioner.deprovision(_TENANT)
 
-    failed = await store.find_retirement(key_id)
+    failed = await store.find_retirement(alias)
     assert failed is not None
     assert failed.claimed is False
     assert failed.pending_retirement is True
@@ -611,5 +642,169 @@ async def test_aws_describe_key_state_failure_releases_claim_for_retry() -> None
     client.describe_key_state = AsyncMock(return_value="Enabled")
     await provisioner.deprovision(_TENANT)
     client.schedule_key_deletion.assert_awaited_once()
-    consumed = await store.find_retirement(key_id)
+    consumed = await store.find_retirement(alias)
     assert consumed is not None and consumed.consumed is True
+
+
+# ....................... #
+# Row lifecycle + instance identity boundaries
+
+
+def test_plain_callable_proof_is_refused_with_deletion_and_accepted_without() -> None:
+    async def plain(key_ref: KeyRef) -> bool:
+        return True
+
+    for provisioner in (
+        lambda **kw: _aws(**kw)[1],
+        lambda **kw: _gcp(**kw)[1],
+        lambda **kw: _yc(**kw)[2],
+    ):
+        with pytest.raises(CoreException) as caught:
+            provisioner(allow_deletion=True, retirement_proof=plain)
+        assert caught.value.code == "core.crypto.retirement_proof_invalid"
+
+        built = provisioner(retirement_proof=plain)
+        assert built.retirement_proof is plain
+
+
+async def test_provision_checks_the_fence_before_creating_and_blocks_on_refusal() -> None:
+    from forze.base.exceptions import exc as _exc
+
+    hook_keys: list[str] = []
+
+    async def fence(key_ref: KeyRef) -> None:
+        hook_keys.append(key_ref.key_id)
+
+    for name in ("aws", "gcp", "yc"):
+        if name == "aws":
+            client, provisioner = _aws(
+                retirement_proof=LifecycleProof(before_provision=fence)
+            )
+            created = client.create_key_with_alias
+        elif name == "gcp":
+            client, provisioner = _gcp(
+                retirement_proof=LifecycleProof(before_provision=fence)
+            )
+            created = client.ensure_crypto_key
+        else:
+            client, _, provisioner = _yc(
+                retirement_proof=LifecycleProof(before_provision=fence)
+            )
+            created = client.create_key
+
+        await provisioner.provision(_TENANT)
+        created.assert_awaited_once()
+
+        async def refuse(key_ref: KeyRef) -> None:
+            raise _exc.precondition("fenced", code="crypto_migration.provision_fenced")
+
+        if name == "aws":
+            client2, provisioner2 = _aws(
+                retirement_proof=LifecycleProof(before_provision=refuse)
+            )
+            created2 = client2.create_key_with_alias
+        elif name == "gcp":
+            client2, provisioner2 = _gcp(
+                retirement_proof=LifecycleProof(before_provision=refuse)
+            )
+            created2 = client2.ensure_crypto_key
+        else:
+            client2, _, provisioner2 = _yc(
+                retirement_proof=LifecycleProof(before_provision=refuse)
+            )
+            created2 = client2.create_key
+
+        with pytest.raises(CoreException) as blocked:
+            await provisioner2.provision(_TENANT)
+        assert blocked.value.code == "crypto_migration.provision_fenced"
+        created2.assert_not_awaited()
+
+    assert len(hook_keys) == 3
+
+
+async def test_kms_proofs_receive_provider_instance_evidence() -> None:
+    aws_proof = LifecycleProof()
+    aws_client, aws = _aws(allow_deletion=True, retirement_proof=aws_proof)
+    aws_client.find_key_id_by_alias = AsyncMock(return_value="cmk-identity")
+    await aws.deprovision(_TENANT)
+    arn, created = _aws_identity("cmk-identity")
+    assert aws_proof.calls == [
+        (
+            KeyRef(key_id=f"alias/tenant-{_TENANT.tenant_id}"),
+            {
+                "key_instance": f"aws:{arn}:{created.isoformat()}",
+                "provider_created_at": created,
+                "present": True,
+            },
+        )
+    ]
+
+    gcp_proof = LifecycleProof()
+    gcp_client, gcp = _gcp(allow_deletion=True, retirement_proof=gcp_proof)
+    await gcp.deprovision(_TENANT)
+    key_name = f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}"
+    version_name, version_created = _gcp_versions(key_name)[0]
+    assert gcp_proof.calls == [
+        (
+            KeyRef(key_id=key_name),
+            {
+                "key_instance": f"gcp:{version_name}",
+                "provider_created_at": version_created,
+                "present": True,
+            },
+        )
+    ]
+
+    yc_proof = LifecycleProof()
+    yc_client, _, yc = _yc(allow_deletion=True, retirement_proof=yc_proof)
+    yc_client.find_key_identity = AsyncMock(return_value=_yc_identity("abj-identity"))
+    await yc.deprovision(_TENANT)
+    _, yc_created = _yc_identity("abj-identity")
+    assert yc_proof.calls == [
+        (
+            KeyRef(key_id=f"tenant-{_TENANT.tenant_id}"),
+            {
+                "key_instance": "yc:abj-identity",
+                "provider_created_at": yc_created,
+                "present": True,
+            },
+        )
+    ]
+
+
+async def test_kms_deprovision_reports_absent_provider_as_present_false() -> None:
+    aws_proof = LifecycleProof()
+    aws_client, aws = _aws(allow_deletion=True, retirement_proof=aws_proof)
+    aws_client.find_key_id_by_alias = AsyncMock(return_value=None)
+    await aws.deprovision(_TENANT)
+    assert aws_proof.calls == [
+        (KeyRef(key_id=f"alias/tenant-{_TENANT.tenant_id}"), {"present": False})
+    ]
+
+    aws_proof2 = LifecycleProof()
+    aws_client2, aws2 = _aws(allow_deletion=True, retirement_proof=aws_proof2)
+    aws_client2.find_key_id_by_alias = AsyncMock(return_value="cmk-gone")
+    aws_client2.describe_key_identity = AsyncMock(return_value=None)
+    await aws2.deprovision(_TENANT)
+    assert aws_proof2.calls == [
+        (KeyRef(key_id=f"alias/tenant-{_TENANT.tenant_id}"), {"present": False})
+    ]
+
+    gcp_proof = LifecycleProof()
+    gcp_client, gcp = _gcp(allow_deletion=True, retirement_proof=gcp_proof)
+    gcp_client.list_crypto_key_versions = AsyncMock(return_value=())
+    await gcp.deprovision(_TENANT)
+    assert gcp_proof.calls == [
+        (
+            KeyRef(key_id=f"{_GCP_RING}/cryptoKeys/tenant-{_TENANT.tenant_id}"),
+            {"present": False},
+        )
+    ]
+
+    yc_proof = LifecycleProof()
+    yc_client, _, yc = _yc(allow_deletion=True, retirement_proof=yc_proof)
+    yc_client.find_key_identity = AsyncMock(return_value=None)
+    await yc.deprovision(_TENANT)
+    assert yc_proof.calls == [
+        (KeyRef(key_id=f"tenant-{_TENANT.tenant_id}"), {"present": False})
+    ]

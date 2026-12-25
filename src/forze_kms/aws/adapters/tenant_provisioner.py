@@ -24,6 +24,7 @@ from forze.application.contracts.crypto import (
     KeyRef,
     RetirementProof,
     run_retirement_operation,
+    validate_retirement_proof,
 )
 from forze.application.contracts.tenancy import TenantIdentity, TenantProvisionerPort
 from forze.base.exceptions import exc
@@ -87,9 +88,13 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if self.retirement_proof is not None and not callable(self.retirement_proof):
+        invalid = validate_retirement_proof(
+            self.retirement_proof, allow_deletion=self.allow_deletion
+        )
+
+        if invalid is not None:
             raise exc.configuration(
-                "AWS KMS tenant retirement_proof must be callable",
+                f"AWS KMS tenant {invalid}",
                 code="core.crypto.retirement_proof_invalid",
             )
 
@@ -123,6 +128,12 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
         if await self.client.find_key_id_by_alias(alias) is not None:
             return None  # already provisioned
 
+        proof = self.retirement_proof
+        hook = getattr(proof, "before_provision", None) if proof is not None else None
+
+        if callable(hook):
+            await hook(KeyRef(key_id=alias))
+
         await self.client.create_key_with_alias(alias, description=self.description)
 
     # ....................... #
@@ -132,11 +143,6 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
             return None
 
         alias = await self._alias_for(tenant)
-        key_id = await self.client.find_key_id_by_alias(alias)
-
-        if key_id is None:
-            return None  # already gone
-
         proof = self.retirement_proof
 
         if proof is None:
@@ -145,7 +151,27 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
                 code="core.crypto.retirement_proof_required",
             )
 
-        if not await proof(KeyRef(key_id=key_id)):
+        key_id = await self.client.find_key_id_by_alias(alias)
+
+        if key_id is None:
+            await proof(KeyRef(key_id=alias), present=False)
+            return None  # already gone
+
+        identity = await self.client.describe_key_identity(key_id)
+
+        if identity is None:
+            await proof(KeyRef(key_id=alias), present=False)
+            return None
+
+        arn, created = identity
+        key_instance = f"aws:{arn}:{created.isoformat()}"
+
+        if not await proof(
+            KeyRef(key_id=alias),
+            key_instance=key_instance,
+            provider_created_at=created,
+            present=True,
+        ):
             logger.warning(
                 "Leaving AWS KMS tenant key in place: no passing retirement record",
                 tenant_id=str(tenant.tenant_id),
@@ -153,7 +179,7 @@ class AwsKmsTenantProvisioner(TenantProvisionerPort):
             )
             return None
 
-        key_ref = KeyRef(key_id=key_id)
+        key_ref = KeyRef(key_id=alias)
 
         async def _destroy() -> None:
             state = await self.client.describe_key_state(key_id)

@@ -13,12 +13,12 @@ import pytest
 
 pytest.importorskip("google.cloud.kms")
 
-from google.api_core.exceptions import AlreadyExists
+from google.api_core.exceptions import AlreadyExists, NotFound
 from google.cloud.kms_v1.types import CryptoKeyVersion
 from pydantic import BaseModel
 
 from forze.application.execution import Exempt, ProductionPosture, build_runtime
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, ExceptionKind
 from forze_kms.gcp import GcpKmsClient, GcpKmsConfig, GcpKmsDepsModule
 
 # ----------------------- #
@@ -375,3 +375,59 @@ def test_gcp_kms_client_emulator_opt_in_cannot_change_after_construction() -> No
 
     with pytest.raises(attrs.exceptions.FrozenAttributeError):
         client.allow_insecure_emulator = True
+
+
+# ....................... #
+# Provider key-instance identity
+
+
+async def test_list_crypto_key_versions_returns_sorted_names_and_creation_times() -> None:
+    from datetime import UTC, datetime
+
+    aware = datetime(2025, 1, 2, tzinfo=UTC)
+    naive = datetime(2025, 1, 1)
+    converted = datetime(2025, 1, 3, tzinfo=UTC)
+    inner = _gcp()
+    inner.list_crypto_key_versions = AsyncMock(
+        return_value=await _aiter(
+            [
+                SimpleNamespace(name=f"{_KEY}/cryptoKeyVersions/2", create_time=aware),
+                SimpleNamespace(
+                    name=f"{_KEY}/cryptoKeyVersions/1",
+                    create_time=naive,
+                ),
+                SimpleNamespace(
+                    name=f"{_KEY}/cryptoKeyVersions/3",
+                    create_time=SimpleNamespace(ToDatetime=lambda tzinfo=None: converted),
+                ),
+            ]
+        )
+    )
+
+    versions = await _client_with(inner).list_crypto_key_versions(_KEY)
+
+    assert versions == (
+        (f"{_KEY}/cryptoKeyVersions/1", datetime(2025, 1, 1, tzinfo=UTC)),
+        (f"{_KEY}/cryptoKeyVersions/2", aware),
+        (f"{_KEY}/cryptoKeyVersions/3", converted),
+    )
+
+
+async def test_list_crypto_key_versions_absent_key_is_empty() -> None:
+    inner = _gcp()
+    inner.list_crypto_key_versions = AsyncMock(side_effect=NotFound("gone"))
+
+    assert await _client_with(inner).list_crypto_key_versions(_KEY) == ()
+
+
+async def test_list_crypto_key_versions_without_usable_create_time_is_internal() -> None:
+    inner = _gcp()
+    inner.list_crypto_key_versions = AsyncMock(
+        return_value=await _aiter(
+            [SimpleNamespace(name=f"{_KEY}/cryptoKeyVersions/1", create_time=None)]
+        )
+    )
+
+    with pytest.raises(CoreException) as caught:
+        await _client_with(inner).list_crypto_key_versions(_KEY)
+    assert caught.value.kind is ExceptionKind.INTERNAL

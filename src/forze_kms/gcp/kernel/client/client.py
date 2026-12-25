@@ -9,6 +9,7 @@ require_kms_gcp()
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from ipaddress import ip_address
 from typing import Any, Final, final
 from urllib.parse import urlsplit
@@ -16,7 +17,7 @@ from urllib.parse import urlsplit
 import attrs
 import grpc
 from google.api_core.client_options import ClientOptions
-from google.api_core.exceptions import AlreadyExists
+from google.api_core.exceptions import AlreadyExists, NotFound
 from google.auth.credentials import Credentials
 from google.cloud.kms_v1.services.key_management_service import (
     KeyManagementServiceAsyncClient,
@@ -377,3 +378,40 @@ class GcpKmsClient(GcpKmsClientPort):
                 destroyed += 1
 
         return destroyed
+
+    # ....................... #
+
+    @exc_interceptor.coroutine("gcpkms.list_crypto_key_versions")
+    async def list_crypto_key_versions(self, key_name: str) -> tuple[tuple[str, datetime], ...]:
+        """Return ``(version_name, create_time)`` for every version under *key_name*."""
+
+        c = self.__require_client()
+
+        try:
+            versions = await c.list_crypto_key_versions(  # pyright: ignore[reportUnknownMemberType]
+                parent=key_name,
+                **self.__timeout_kwargs(),
+            )
+
+        except NotFound:
+            return ()
+
+        result: list[tuple[str, datetime]] = []
+
+        async for version in versions:
+            created = version.create_time
+
+            if not isinstance(created, datetime):
+                to_datetime = getattr(created, "ToDatetime", None)
+                if not callable(to_datetime):
+                    raise exc.internal(
+                        f"GCP KMS version {version.name!r} has no usable create_time"
+                    )
+                created = to_datetime(tzinfo=UTC)
+            elif created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+
+            result.append((version.name, created))
+
+        result.sort(key=lambda item: item[0])
+        return tuple(result)

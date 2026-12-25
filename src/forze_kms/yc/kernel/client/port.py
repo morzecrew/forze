@@ -1,6 +1,7 @@
 """Port for the low-level Yandex Cloud KMS client."""
 
 from collections.abc import Awaitable
+from datetime import datetime
 from typing import Protocol
 
 from .value_objects import YcGeneratedDataKey
@@ -62,6 +63,14 @@ class YcKmsClientPort(Protocol):
         Yandex Cloud mints a key id itself and the crypto API addresses keys by id, so a
         caller-chosen *name* has to be resolved to an id before a key can be used.
         """
+
+        ...  # pragma: no cover
+
+    def find_key_identity(
+        self, folder_id: str, name: str
+    ) -> Awaitable[tuple[str, datetime] | None]:
+        """Return ``(key_id, created_at)`` for the symmetric key called *name*, or
+        ``None`` when no such key exists."""
 
         ...  # pragma: no cover
 

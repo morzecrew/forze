@@ -1,6 +1,7 @@
 """Port for the low-level GCP KMS client."""
 
 from collections.abc import Awaitable
+from datetime import datetime
 from typing import Protocol
 
 # ----------------------- #
@@ -63,6 +64,16 @@ class GcpKmsClientPort(Protocol):
 
         Google Cloud KMS cannot delete a CryptoKey — destroying its versions is the
         strongest teardown available, and the (empty) key resource remains.
+        """
+
+        ...  # pragma: no cover
+
+    def list_crypto_key_versions(
+        self, key_name: str
+    ) -> Awaitable[tuple[tuple[str, datetime], ...]]:
+        """Return ``(version_name, create_time)`` for every version under *key_name*.
+
+        An absent CryptoKey returns an empty tuple.
         """
 
         ...  # pragma: no cover

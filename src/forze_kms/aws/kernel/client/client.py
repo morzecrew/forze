@@ -9,6 +9,7 @@ require_kms_aws()
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, suppress
+from datetime import datetime
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -395,6 +396,33 @@ class AwsKmsClient(AwsKmsClientPort):
                 raise
 
         return resp.get("KeyMetadata", {}).get("KeyState")
+
+    # ....................... #
+
+    @exc_interceptor.coroutine("awskms.describe_key_identity")
+    async def describe_key_identity(self, key_id: str) -> tuple[str, datetime] | None:
+        """Return the CMK's ``(ARN, CreationDate)``, or ``None`` when absent."""
+
+        async with self.client() as c:
+            try:
+                resp = await c.describe_key(KeyId=key_id)
+
+            except c.exceptions.ClientError as e:  # type: ignore[attr-defined]
+                code = (e.response or {}).get("Error", {}).get("Code")
+
+                if code in {"NotFoundException", "NotFound"}:
+                    return None
+
+                raise
+
+        metadata = resp.get("KeyMetadata", {})
+        arn = metadata.get("Arn")
+        created = metadata.get("CreationDate")
+
+        if not isinstance(arn, str) or not isinstance(created, datetime):
+            raise exc.internal("AWS KMS DescribeKey returned no ARN or CreationDate")
+
+        return arn, created
 
     # ....................... #
 

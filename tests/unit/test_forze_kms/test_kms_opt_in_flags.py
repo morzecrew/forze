@@ -9,6 +9,7 @@ from forze_kms.aws.adapters.tenant_provisioner import AwsKmsTenantProvisioner
 from forze_kms.gcp.adapters.tenant_provisioner import GcpKmsTenantProvisioner
 from forze_kms.gcp.kernel.client.client import GcpKmsClient
 from forze_kms.yc.adapters.tenant_provisioner import YcKmsTenantProvisioner
+from tests.support.retirement_proof import LifecycleProof
 from tests.support.opt_in_flags import assert_flag_takes_only_a_bool, flag_case
 
 pytestmark = pytest.mark.unit
@@ -16,8 +17,7 @@ pytestmark = pytest.mark.unit
 # ----------------------- #
 
 
-async def _proof(key_ref: object) -> bool:
-    return True
+_proof = LifecycleProof()
 
 
 @pytest.mark.parametrize(

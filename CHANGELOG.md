@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Version 1 cursor tokens are refused by default.** `CursorTokenSigner` and `CursorTokenCipher` have `accept_v1` off unless constructed with `accept_v1=True`; the v1 branch is removed in the release after. **Breaking** for apps holding a version 1 cursor across the upgrade: their next request returns the uniform `core.validation` "Invalid cursor token" and pagination restarts from page one.
 
+- **Retirement approval binds to the provider key instance and requires a lifecycle-capable proof.** `allow_deletion=True` now refuses a plain `retirement_proof` callable at construction (**Breaking**), and provisioning is fenced while any retirement row for the name is non-terminal.
+
 ### Removed
 
 - **`forze[inngest]`, `forze[firestore]`, `forze[bigquery]` (breaking)** — the `forze_inngest`, `forze_firestore` and `forze_bigquery` integration packages and their docs are retired outright, with no shim; git history is the restore path.
