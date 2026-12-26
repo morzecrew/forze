@@ -237,6 +237,20 @@ class FanoutRedisManager(AsyncRedisManager, FanoutManager):
 
     # ....................... #
 
+    def forget_transport_evidence(self) -> None:
+        """Forget the evidence this manager's leg holds, keeping the guard it is bound to.
+
+        Beyond the evidence TTL the manager no longer refreshes stale probes; it may still
+        reconnect and admit its leg again. Idempotent.
+        """
+
+        guard = self.__guard
+
+        if guard is not None:
+            guard.forget(self.__owner)
+
+    # ....................... #
+
     def _redis_connect(self) -> None:
         self.__admit()
         super()._redis_connect()  # type: ignore[misc]  # untyped in the stubs
