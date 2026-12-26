@@ -1,9 +1,9 @@
-"""Generation-scoped rollback identity and ownership probes (P1-P6)."""
+"""Generation-scoped rollback identity and ownership probes (P1-P9)."""
 
 from __future__ import annotations
 
 import threading
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import attrs
@@ -24,6 +24,7 @@ from forze.application.contracts.transport import (
 )
 from forze.application.contracts.transport import evidence as evidence_module
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from forze.base.primitives import FrozenTimeSource, bind_time_source
 
 TTL = timedelta(minutes=15)
 KEX = CryptoRequirement(
@@ -356,3 +357,197 @@ def test_p6_rollback_drops_an_empty_target() -> None:
         raise RuntimeError("second")
 
     assert TARGET not in evidence._targets
+
+
+def test_p7_post_replacement_writes_in_same_transaction_restore_new_preimages() -> None:
+    origin = ("db.internal.example", 5432)
+    tls = _hybrid_tls()
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=1)
+    t2 = t0 + timedelta(minutes=2)
+    t3 = t0 + timedelta(minutes=3)
+    foreign_leg = attrs.evolve(_leg(), stack="rustls")
+
+    # _put_source: restoring G1's source onto Gf would leave a dead connection.
+    evidence = _evidence()
+    with bind_time_source(FrozenTimeSource(t0)):
+        evidence.admitted(_leg(), TransportPolicy(), owner="base")
+        evidence.observe(TARGET, "client", origin, tls, at=t0)
+    replaced = threading.Event()
+
+    def replace_for_put() -> None:
+        with bind_time_source(FrozenTimeSource(t2)):
+            evidence.forget("base")
+            evidence.forget("client")
+            evidence.admitted(foreign_leg, TransportPolicy(), tenant="foreign")
+        replaced.set()
+
+    with pytest.raises(RuntimeError, match="p7"), evidence.transaction():
+        with bind_time_source(FrozenTimeSource(t1)):
+            evidence.observe(TARGET, "client", origin, tls, at=t1)
+        worker = threading.Thread(target=replace_for_put)
+        worker.start()
+        assert replaced.wait(2), "the foreign replacement did not finish for _put_source"
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+        with bind_time_source(FrozenTimeSource(t2)):
+            evidence.observe(TARGET, "client", origin, tls, at=t2)
+        raise RuntimeError("p7")
+
+    assert [key[:2] for key in _sources(evidence)] == [("foreign", "leg")]
+
+    # _pop_source: restoring G1's source after popping Gf's would swap in a dead source.
+    evidence = _evidence()
+    with bind_time_source(FrozenTimeSource(t0)):
+        evidence.admitted(_leg(), TransportPolicy(), owner="base")
+        evidence.observe(TARGET, "client", origin, tls, at=t0)
+    key = next(key for key in _sources(evidence) if key[:2] == ("client", "connection"))
+    replaced = threading.Event()
+    foreign_sources: list[object] = []
+
+    def replace_for_pop() -> None:
+        with bind_time_source(FrozenTimeSource(t2)):
+            evidence.forget("base")
+            evidence.admitted(foreign_leg, TransportPolicy(), tenant="foreign")
+            evidence.observe(TARGET, "client", origin, tls, at=t2)
+            foreign_sources.append(_sources(evidence)[key])
+        replaced.set()
+
+    with pytest.raises(RuntimeError, match="p7"), evidence.transaction():
+        evidence.forget("client")
+        worker = threading.Thread(target=replace_for_pop)
+        worker.start()
+        assert replaced.wait(2), "the foreign replacement did not finish for _pop_source"
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+        evidence.forget("client")
+        raise RuntimeError("p7")
+
+    assert key in _sources(evidence)
+    assert _sources(evidence)[key] is foreign_sources[0]
+
+    # _journal_field: restoring G1's lapse time onto Gf would rewind Gf's clock.
+    evidence = _evidence()
+    with bind_time_source(FrozenTimeSource(t0)):
+        evidence.admitted(_leg(), TransportPolicy(), owner="base")
+    replaced = threading.Event()
+
+    def replace_for_field() -> None:
+        with bind_time_source(FrozenTimeSource(t2)):
+            evidence.forget("base")
+            evidence.forget("client")
+            evidence.admitted(foreign_leg, TransportPolicy(), tenant="foreign")
+        replaced.set()
+
+    with pytest.raises(RuntimeError, match="outer"), evidence.transaction():
+        try:
+            with evidence.transaction():
+                with bind_time_source(FrozenTimeSource(t1)):
+                    evidence.observe(TARGET, "client", origin, tls, at=t1)
+                worker = threading.Thread(target=replace_for_field)
+                worker.start()
+                assert replaced.wait(2), "the foreign replacement did not finish for _journal_field"
+                worker.join(timeout=2)
+                assert not worker.is_alive()
+                with bind_time_source(FrozenTimeSource(t3)):
+                    evidence.observe(TARGET, "client", origin, tls, at=t3)
+                raise RuntimeError("inner")
+
+        except RuntimeError as error:
+            assert str(error) == "inner"
+            assert evidence._targets[TARGET].lapses_at == t2 + TTL
+            assert [key[:2] for key in _sources(evidence)] == [("foreign", "leg")]
+
+        raise RuntimeError("outer")
+
+    # _journal_target: restoring G1's absent pre-image would delete Gf on rollback.
+    evidence = _evidence()
+    replaced = threading.Event()
+
+    def replace_for_target() -> None:
+        with bind_time_source(FrozenTimeSource(t2)):
+            evidence.forget("txn")
+            evidence.admitted(foreign_leg, TransportPolicy(), tenant="foreign")
+        replaced.set()
+
+    with pytest.raises(RuntimeError, match="p7"), evidence.transaction():
+        with bind_time_source(FrozenTimeSource(t1)):
+            evidence.admitted(_leg(), TransportPolicy(), owner="txn")
+        worker = threading.Thread(target=replace_for_target)
+        worker.start()
+        assert replaced.wait(2), "the foreign replacement did not finish for _journal_target"
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+        with bind_time_source(FrozenTimeSource(t3)):
+            evidence.forget("foreign")
+        raise RuntimeError("p7")
+
+    restored = evidence._targets.get(TARGET)
+    assert restored is not None
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.TENANT_STORAGE,
+        "rustls",
+        True,
+    )
+    assert [key[:2] for key in _sources(evidence)] == [("foreign", "leg")]
+
+
+def test_p8_a_source_admitted_after_replacement_still_rolls_back_when_restored() -> None:
+    evidence = _evidence()
+    evidence.admitted(_leg(), TransportPolicy(), owner="original")
+    admitted = threading.Event()
+    proceed = threading.Event()
+    errors: list[BaseException] = []
+
+    def second() -> None:
+        try:
+            with evidence.transaction():
+                evidence.admitted(_leg(), TransportPolicy(), owner="second")
+                admitted.set()
+                assert proceed.wait(5)
+                raise RuntimeError("second")
+
+        except BaseException as error:
+            errors.append(error)
+
+    with pytest.raises(RuntimeError, match="first"), evidence.transaction():
+        evidence.forget("original")
+        evidence.admitted(_leg(), TransportPolicy(), owner="first")
+        worker = threading.Thread(target=second)
+        worker.start()
+        assert admitted.wait(5), "the second admission did not finish during the first transaction"
+        raise RuntimeError("first")
+
+    proceed.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["second"]
+    assert [key[0] for key in _sources(evidence)] == ["original"]
+
+
+def test_p9_a_concurrent_field_write_survives_target_restoration() -> None:
+    evidence = _evidence()
+    evidence.admitted(_leg(), TransportPolicy(), owner="original")
+    filled = threading.Event()
+
+    def fill() -> None:
+        tls = _hybrid_tls()
+        observed_at = datetime.now(UTC) - timedelta(minutes=5)
+
+        for port in range(evidence_module.MAX_ORIGINS):
+            evidence.observe(TARGET, "filler", ("f", port), tls, at=observed_at)
+
+        filled.set()
+
+    with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+        evidence.forget("original")
+        evidence.admitted(_leg(), TransportPolicy(), owner="first")
+        worker = threading.Thread(target=fill)
+        worker.start()
+        assert filled.wait(5), "the concurrent field writer did not finish"
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert evidence._targets[TARGET].overflow is True
+        raise RuntimeError("rollback")
+
+    assert evidence._targets[TARGET].overflow is True

@@ -270,6 +270,9 @@ class _Transaction:
     """What one thread's evidence changes touched, so a rollback undoes only those."""
 
     start_epochs: dict[str, int] = attrs.field(factory=dict[str, int])
+    owned_generations: set[object] = attrs.field(factory=set[object])
+    """Target generations this transaction created; its own recreations keep the outer
+    pre-image, while a foreign replacement's pre-image replaces a stale one."""
     targets: dict[str, _TargetWrite] = attrs.field(factory=dict[str, _TargetWrite])
     fields: dict[tuple[str, str], _FieldWrite] = attrs.field(
         factory=dict[tuple[str, str], _FieldWrite]
@@ -862,12 +865,17 @@ class TransportEvidence:
         generation: object | None,
     ) -> None:
         for txn in self._txn_stack():
+            if not old.existed and generation is not None:
+                txn.owned_generations.add(generation)
+
             entry = txn.targets.get(name)
 
             if entry is None:
                 txn.targets[name] = _TargetWrite(old=old, written=written, generation=generation)
 
             else:
+                if entry.generation is not generation and generation not in txn.owned_generations:
+                    entry.old = old
                 entry.written = written
                 entry.generation = generation
 
@@ -893,8 +901,15 @@ class TransportEvidence:
                 )
 
             else:
+                if entry.generation is not generation and generation not in txn.owned_generations:
+                    entry.old = old
                 entry.written = written
                 entry.generation = generation
+
+            target_entry = txn.targets.get(name)
+
+            if target_entry is not None and target_entry.written.existed:
+                setattr(target_entry.written, field, written)
 
     def _set_overflow(self, name: str, target: _Target, value: bool) -> None:
         old = target.overflow
@@ -924,6 +939,11 @@ class TransportEvidence:
                     )
 
                 else:
+                    if (
+                        entry.generation is not target.generation
+                        and target.generation not in txn.owned_generations
+                    ):
+                        entry.old = old_live
                     entry.written = source
                     entry.generation = target.generation
 
@@ -947,6 +967,11 @@ class TransportEvidence:
                     )
 
                 else:
+                    if (
+                        entry.generation is not target.generation
+                        and target.generation not in txn.owned_generations
+                    ):
+                        entry.old = old_live
                     entry.written = _MISSING
                     entry.generation = target.generation
 
@@ -1001,6 +1026,10 @@ class TransportEvidence:
             fentry = enclosing.fields[(name, field)]
             fentry.written = value
             fentry.generation = target.generation
+            target_entry = enclosing.targets.get(name)
+
+            if target_entry is not None and target_entry.written.existed:
+                setattr(target_entry.written, field, value)
 
     def _propagate_source(
         self,
@@ -1043,8 +1072,12 @@ class TransportEvidence:
                 live.scope = entry.old.scope
                 live.implementation = entry.old.implementation
                 live.routed = entry.old.routed
-                live.overflow = entry.old.overflow
-                live.lapses_at = entry.old.lapses_at
+
+                if live.overflow == entry.written.overflow:
+                    live.overflow = entry.old.overflow
+
+                if live.lapses_at == entry.written.lapses_at:
+                    live.lapses_at = entry.old.lapses_at
 
                 owned_targets.add(name)
                 self._propagate_target(name, self._image(live), live)
@@ -1080,12 +1113,16 @@ class TransportEvidence:
             if target is None:
                 continue
 
-            allowed = name in owned_targets or target.generation is source_entry.generation
+            current = target.sources.get(key, _MISSING)
+            allowed = (
+                name in owned_targets
+                or target.generation is source_entry.generation
+                or (source_entry.old is _MISSING and current is source_entry.written)
+            )
 
             if not allowed:
                 continue
 
-            current = target.sources.get(key, _MISSING)
             unchanged = (current is _MISSING and source_entry.written is _MISSING) or (
                 current is not _MISSING and current is source_entry.written
             )
