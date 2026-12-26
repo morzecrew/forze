@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 
 from forze.application.contracts.crypto import (
@@ -15,6 +16,9 @@ from forze.application.contracts.crypto import (
     SuiteId,
 )
 from forze.application.contracts.transport import (
+    KEX_UNMET,
+    PLAINTEXT,
+    TRANSPORT_REFUSED,
     TransportEvidence,
     TransportGuard,
     TransportPolicy,
@@ -24,6 +28,7 @@ from forze.application.contracts.transport import guard as guard_module
 from forze.application.contracts.transport import policy as policy_module
 from forze.application.contracts.transport.kex import KexObservation
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from forze.base.exceptions import CoreException
 from forze.base.primitives import utcnow
 from forze_http.kernel.client import HttpClient
 from tests.support.tls_peer import make_pki
@@ -106,6 +111,102 @@ async def test_an_adopting_strict_guard_skips_an_established_leg_on_another_anch
 
         second = second_ledger.current("http_service:b", CryptoPurpose.TRANSPORT)
         assert second is not None and second.verification == "passed"
+
+    finally:
+        await client.close()
+
+
+async def test_http_skips_established_legs_on_the_admit_and_refusal_paths(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first_pki = make_pki(tmp_path / "first")
+    second_pki = make_pki(tmp_path / "second")
+    first_guard = TransportGuard(
+        policy=TransportPolicy(enforce=True, ca_file=first_pki.ca_file),
+        production=True,
+    )
+    second_guard = TransportGuard(
+        policy=TransportPolicy(enforce=True, ca_file=second_pki.ca_file),
+        production=True,
+    )
+    third_guard = TransportGuard(
+        policy=TransportPolicy(enforce=True, ca_file=second_pki.ca_file),
+        production=True,
+    )
+    client = HttpClient()
+    await client.initialize()
+
+    try:
+        client.admit_service(
+            "https://a.example",
+            target="http_service:a",
+            transport_guard=first_guard,
+        )
+        client.admit_service(
+            "https://b.example",
+            target="http_service:b",
+            transport_guard=second_guard,
+        )
+        client.admit_service("https://a.example", target="http_service:a")
+
+        assert ("https://a.example", "http_service:a") in client._HttpClient__admitted  # type: ignore[attr-defined]
+
+        with pytest.raises(CoreException) as caught:
+            client.admit_service(
+                "http://c.example",
+                target="http_service:c",
+                transport_guard=third_guard,
+            )
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details == {
+            "target": "http_service:c",
+            "rules": [PLAINTEXT],
+        }
+        assert [each[:2] for each in client._HttpClient__refused] == [  # type: ignore[attr-defined]
+            ("http://c.example", "http_service:c")
+        ]
+
+    finally:
+        await client.close()
+
+
+async def test_an_adopting_strict_guard_skips_an_established_destination_origin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first_pki = make_pki(tmp_path / "first")
+    second_pki = make_pki(tmp_path / "second")
+    _strict_probe(monkeypatch)
+    first_guard, _ = _strict_guard(first_pki.ca_file)
+    second_guard, _ = _strict_guard(second_pki.ca_file)
+    client = HttpClient()
+    await client.initialize(transport_guard=first_guard, transport_target="forze_http:anchored")
+
+    try:
+        await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+            httpx.Request("GET", "https://first.example/a")
+        )
+        await client.initialize(
+            transport_guard=second_guard, transport_target="forze_http:anchored"
+        )
+        await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+            httpx.Request("GET", "https://first.example/b")
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+                httpx.Request("GET", "https://new.example/a")
+            )
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details == {
+            "target": "forze_http:anchored",
+            "rules": [KEX_UNMET],
+        }
 
     finally:
         await client.close()

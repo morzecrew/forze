@@ -167,6 +167,11 @@ class InferenceHttpClient(InferenceHttpClientPort):
 
     # ....................... #
 
+    def __skips(self, guard: TransportGuard, established: bool) -> bool:
+        """Whether *guard* skips an established leg built on another CA anchor."""
+
+        return established and guard.policy.ca_file != self.__built_with.policy.ca_file
+
     async def initialize(
         self,
         base_url: str,
@@ -281,20 +286,24 @@ class InferenceHttpClient(InferenceHttpClientPort):
                     adopted_guard,
                     self.__built_with,
                 )
-                origin_legs = [
-                    _anchored(
-                        endpoint_leg(
-                            url,
-                            target=transport_target,
-                            guard=self.__built_with,
-                            injected=self.__injected,
-                            proxied_schemes=self.__proxied,
-                        ),
-                        adopted_guard,
-                        self.__built_with,
-                    )
-                    for url in self.__destinations.values()
-                ]
+                origin_legs = (
+                    []
+                    if self.__skips(adopted_guard, True)
+                    else [
+                        _anchored(
+                            endpoint_leg(
+                                url,
+                                target=transport_target,
+                                guard=self.__built_with,
+                                injected=self.__injected,
+                                proxied_schemes=self.__proxied,
+                            ),
+                            adopted_guard,
+                            self.__built_with,
+                        )
+                        for url in self.__destinations.values()
+                    ]
+                )
                 previous = self.__guard
 
                 with previous.changing(adopted_guard):
@@ -323,6 +332,11 @@ class InferenceHttpClient(InferenceHttpClientPort):
 
         # Another scheme, host or port is a leg of its own, as for a path given as a full URL.
         if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+            key = (url.scheme, url.host, url.port)
+
+            if self.__skips(self.__guard, key in self.__destinations):
+                return
+
             leg = endpoint_leg(
                 str(url),
                 target=self.__target,
@@ -335,7 +349,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 owner=id(self),
                 context=self.__verify,
             )
-            self.__destinations[(url.scheme, url.host, url.port)] = str(url)
+            self.__destinations[key] = str(url)
 
     # ....................... #
 
