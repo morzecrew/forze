@@ -6,6 +6,7 @@ from __future__ import annotations
 import ssl
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -404,6 +405,109 @@ class TestTheOwner:
 
         assert evidence._targets[_TARGET].sources == before
         assert manager._FanoutRedisManager__guard is previous  # type: ignore[attr-defined]
+
+
+class TestShutdownForgets:
+    async def test_the_gateway_shutdown_forgets_the_backplane_owner_s_evidence(
+        self, connected: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence = _evidence()
+        keeper = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        manager = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        monkeypatch.setattr(
+            gateway_lifecycle,
+            "transport_guard_of",
+            lambda deps: TransportGuard(evidence=evidence),
+        )
+        sio = MagicMock(manager=manager)
+        gateway = RealtimeGateway(
+            sio=sio,
+            source=StreamGroupSignalSource(stream_spec=realtime_stream_spec()),
+            dedup=GatewayDedup(inbox_spec=realtime_inbox_spec(), tx_route="mock"),
+        )
+        step = realtime_gateway_lifecycle_step(gateway)
+        runtime = ExecutionRuntime(deps=DepsRegistry.from_modules(MockDepsModule()).freeze())
+        manager_owner = manager._FanoutRedisManager__owner  # type: ignore[attr-defined]
+        keeper_owner = keeper._FanoutRedisManager__owner  # type: ignore[attr-defined]
+
+        async with runtime.scope():
+            ctx = runtime.get_context()
+            await step.startup(ctx)
+            await step.shutdown(ctx)
+
+        owners = {key[0] for key in evidence._targets[_TARGET].sources if key[1] == "leg"}
+
+        assert manager_owner not in owners
+        assert keeper_owner in owners
+
+    def test_forget_transport_evidence_is_idempotent_and_keeps_the_guard(
+        self, connected: MagicMock
+    ) -> None:
+        evidence = _evidence()
+        keeper = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        manager = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        owner = manager._FanoutRedisManager__owner  # type: ignore[attr-defined]
+        keeper_owner = keeper._FanoutRedisManager__owner  # type: ignore[attr-defined]
+        guard = manager._FanoutRedisManager__guard  # type: ignore[attr-defined]
+
+        manager.forget_transport_evidence()
+        manager.forget_transport_evidence()
+
+        sources = evidence._targets[_TARGET].sources
+
+        assert {key[0] for key in sources if key[1] == "leg"} == {keeper_owner}
+        assert manager._FanoutRedisManager__guard is guard  # type: ignore[attr-defined]
+
+        manager._redis_connect()
+
+        re_admitted = {key[0] for key in evidence._targets[_TARGET].sources if key[1] == "leg"}
+
+        assert re_admitted == {owner, keeper_owner}
+
+    def test_forget_transport_evidence_without_a_guard_is_a_no_op(
+        self, connected: MagicMock
+    ) -> None:
+        manager = FanoutRedisManager("rediss://cache.example/0")
+
+        manager.forget_transport_evidence()
+
+        assert manager._FanoutRedisManager__guard is None  # type: ignore[attr-defined]
+
+    async def test_a_failed_presence_validation_leaves_no_owner_source(
+        self, connected: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        evidence = _evidence()
+        manager = FanoutRedisManager("rediss://cache.example/0")
+        monkeypatch.setattr(
+            gateway_lifecycle,
+            "transport_guard_of",
+            lambda deps: TransportGuard(evidence=evidence),
+        )
+        gateway = RealtimeGateway(
+            sio=MagicMock(manager=manager),
+            source=StreamGroupSignalSource(stream_spec=realtime_stream_spec()),
+            presence=SimpleNamespace(tenant_aware=True),  # type: ignore[arg-type]
+            mailbox_factory=lambda _ctx: MagicMock(),
+        )
+        step = realtime_gateway_lifecycle_step(gateway)
+        runtime = ExecutionRuntime(deps=DepsRegistry.from_modules(MockDepsModule()).freeze())
+
+        async with runtime.scope():
+            with pytest.raises(CoreException) as caught:
+                await step.startup(runtime.get_context())
+
+        assert caught.value.code == "tenant_global_required"
+        target = evidence._targets.get(_TARGET)
+        assert target is None or not [key for key in target.sources if key[1] == "leg"]
+        assert manager._FanoutRedisManager__guard is None  # type: ignore[attr-defined]
 
 
 class TestStrictRefusalIsAtomic:

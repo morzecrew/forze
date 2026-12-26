@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Socket.IO backplane teardown forgets its admitted transport evidence.** A stopped runtime gateway drops its manager's owner-keyed evidence, so stale evidence no longer outlives the backplane, and a refused startup leaves none behind.
+
 - **Crypto migration resume and record writes are fenced to the full target and durable attempt.** Migration records persist a canonical fingerprint of the full target configuration (suites, key reference and version, surface configuration); resume refuses any target delta with `crypto_migration.resume_target_mismatch`, with legacy rows falling back to the recorded suite and key under a warning. Verify verdicts carry their explicit `selected` scope, and kit-owned record writes check the durable run's current attempt so a stale worker cannot land a checkpoint, counter or status after reclaim (#1242, #1243).
 
 - **SQLite document query and command ports share one queued-fill registry.** A hard delete through either port now supersedes cache fills queued by the other, so a deleted document is no longer republished from the cache.

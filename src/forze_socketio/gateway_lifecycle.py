@@ -112,14 +112,14 @@ class _RealtimeGatewayStartup(LifecycleHook):
 
         require_source_tenancy(self.gateway.source, ctx, what="Realtime gateway")
 
-        # The backplane connects on its first use; the runtime's guard judges its leg now.
-        if isinstance(manager := getattr(self.gateway.sio, "manager", None), FanoutRedisManager):
-            manager.adopt_transport_guard(transport_guard_of(ctx.deps))
-
         if self.gateway.presence is not None and self.gateway.mailbox_factory is not None:
             # Rooms carry their tenant, and the live path counts them unbound, for a
             # mailboxed signal only: without a mailbox the gateway never reads presence.
             require_tenant_global(self.gateway.presence, what="Realtime gateway presence")
+
+        # The backplane connects on its first use; the runtime's guard judges its leg now.
+        if isinstance(manager := getattr(self.gateway.sio, "manager", None), FanoutRedisManager):
+            manager.adopt_transport_guard(transport_guard_of(ctx.deps))
 
         stop = self.control.arm()
 
@@ -158,6 +158,11 @@ class _RealtimeGatewayShutdown(LifecycleHook):
     async def __call__(self, ctx: ExecutionContext) -> None:
         clock = asyncio.get_running_loop()
         await self.startup.stop(deadline=clock.time() + DEFAULT_STOP_GRACE_SECONDS)
+
+        if isinstance(
+            manager := getattr(self.startup.gateway.sio, "manager", None), FanoutRedisManager
+        ):
+            manager.forget_transport_evidence()
 
 
 # ----------------------- #
