@@ -935,6 +935,50 @@ async def test_rekey_converged_rows_require_same_unbound_qualification() -> None
     assert converged.skipped == 1
 
 
+async def test_rekey_down_refuses_unmapped_scoped_rows_even_when_key_absent() -> None:
+    store, _ = _store()
+    await _create(store, key_id=TARGET_A, key_instance="yc:aa1")
+    await _create(store, key_id=TARGET_B, key_instance="yc:bb2")
+    before = {str(row.id): row.model_dump(mode="json") for row in await _all(store)}
+
+    dry = await rekey_retirement_rows(
+        store, assignments={TARGET_A: "nameA"}, dry_run=True
+    )
+    applied = await rekey_retirement_rows(
+        store, assignments={TARGET_A: "nameA"}, dry_run=False
+    )
+    assert dry == applied
+    assert {item.reason for item in applied.conflicts} == {"unmapped_scoped_row"}
+    assert applied.rekeyed == 0
+    assert {
+        str(row.id): row.model_dump(mode="json") for row in await _all(store)
+    } == before
+
+    mapping = {TARGET_A: "nameA", TARGET_B: "nameB"}
+    full_dry = await rekey_retirement_rows(store, assignments=mapping, dry_run=True)
+    full_apply = await rekey_retirement_rows(store, assignments=mapping, dry_run=False)
+    assert full_dry == full_apply
+    assert full_apply.conflicts == () and full_apply.rekeyed == 2
+    rerun = await rekey_retirement_rows(store, assignments=mapping, dry_run=False)
+    assert rerun.conflicts == ()
+    assert rerun.rekeyed == 0 and rerun.skipped == 2
+
+    store, _ = _store()
+    row_a = await _create(store, key_id=TARGET_A, key_instance="yc:aa1")
+    row_b = await _create(store, key_id=TARGET_B, key_instance="yc:bb2")
+    overridden = await rekey_retirement_rows(
+        store,
+        assignments={TARGET_A: "nameA"},
+        row_assignments={str(row_b.id): "nameB"},
+        dry_run=False,
+    )
+    assert overridden.conflicts == () and overridden.rekeyed == 2
+    assert {str(row.id): row.key_id for row in await _all(store)} == {
+        str(row_a.id): "nameA",
+        str(row_b.id): "nameB",
+    }
+
+
 @pytest.mark.parametrize("operation", ["insert", "delete", "move"])
 async def test_rekey_rerun_revalidates_expected_inventory(operation: str) -> None:
     store, _ = _store()

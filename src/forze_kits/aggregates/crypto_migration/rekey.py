@@ -416,6 +416,44 @@ def _check_folder_scope(
             )
 
 
+def _is_reverse_shaped(
+    mapping: Mapping[str, str],
+    overrides: Mapping[str, str],
+    by_id: Mapping[str, CryptoMigrationRecord],
+) -> bool:
+    for source, target in mapping.items():
+        if _yc_folder(source) is not None and _yc_folder(target) is None:
+            return True
+
+    for row_id, target in overrides.items():
+        row = by_id.get(row_id)
+        if row is not None and _yc_folder(row.key_id) is not None and _yc_folder(target) is None:
+            return True
+
+    return False
+
+
+def _check_reverse_coverage(
+    rows: list[CryptoMigrationRecord],
+    mapping: Mapping[str, str],
+    overrides: Mapping[str, str],
+    operator_folders: set[str],
+    conflicts: list[RekeyConflict],
+) -> None:
+    for row in rows:
+        folder = _yc_folder(row.key_id)
+        if folder is None or folder not in operator_folders:
+            continue
+        if str(row.id) in overrides or row.key_id in mapping:
+            continue
+        _add_conflict(
+            conflicts,
+            row_id=str(row.id),
+            key_id=row.key_id,
+            reason="unmapped_scoped_row",
+        )
+
+
 async def rekey_retirement_rows(
     store: MigrationRecordStore,
     *,
@@ -458,6 +496,8 @@ async def rekey_retirement_rows(
     _check_target_collisions(rows, plan, conflicts)
     operator_folders = _collect_operator_folders(mapping, overrides, plan, converged)
     _check_folder_scope(rows, operator_folders, conflicts)
+    if _is_reverse_shaped(mapping, overrides, by_id):
+        _check_reverse_coverage(rows, mapping, overrides, operator_folders, conflicts)
 
     source_counts: dict[str, int] = defaultdict(int)
     target_counts: dict[str, int] = defaultdict(int)
