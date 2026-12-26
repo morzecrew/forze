@@ -31,6 +31,7 @@ from forze.application.contracts.transport import (
     env_proxy_snapshot,
     group_readable,
 )
+from forze.application.contracts.transport.evidence import MAX_ORIGINS
 from forze.base.exceptions import CoreException, exc
 from forze.base.exceptions._utils import reraise_mapped
 from forze.base.primitives import GuardedLifecycle, JsonDict, utcnow
@@ -56,7 +57,7 @@ def _merge_url(base_url: str | None, url: str) -> str:
 
 
 def _origin_url(url: str) -> str:
-    parts = urlsplit(url)
+    parts = urlsplit(_redact_url(url) or "")
     return urlunsplit((parts.scheme, parts.netloc, "", "", ""))
 
 
@@ -71,13 +72,11 @@ def _redact_url(url: str | None) -> str | None:
 
     parts = urlsplit(url)
 
-    if not (parts.username or parts.password):
+    if "@" not in parts.netloc:
         return url
 
-    host = parts.hostname or ""
-    netloc = f"{host}:{parts.port}" if parts.port else host
-
-    return urlunsplit(parts._replace(netloc=netloc))
+    hostinfo = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=hostinfo))
 
 
 # ....................... #
@@ -836,9 +835,15 @@ class HttpClient(HttpClientPort):
 
     # ....................... #
 
-    def __leg(self, url: str, target: str, context: ssl.SSLContext | None) -> TransportLeg:
+    def __leg(
+        self, url: str, target: str, context: ssl.SSLContext | None, guard: TransportGuard
+    ) -> TransportLeg:
         """The leg to *url* from the open client, with the facts of the policy that built the
-        context carrying it; the open client's own policy for its shared context."""
+        context carrying it; the open client's own policy for its shared context.
+
+        A probe under *guard* trusts its policy's CA file, not the one the open client's context
+        was built with, so *guard* measures that client only where the two agree (RFC 0112 row
+        35, extending row 25; RFC 0111 row 14)."""
 
         policy = self.__shared_policy()
 
@@ -852,13 +857,16 @@ class HttpClient(HttpClientPort):
                 policy,
             )
 
-        return leg_for_policy(
+        leg = leg_for_policy(
             url,
             target=target,
             policy=policy,
             injected=self.__injected,
             proxied_schemes=self.__proxied,
         )
+        anchored = guard.policy.ca_file == policy.ca_file
+
+        return attrs.evolve(leg, accepts_context=leg.accepts_context and anchored)
 
     def __shared_policy(self) -> TransportPolicy:
         """The policy that built the open client's shared context."""
@@ -867,6 +875,47 @@ class HttpClient(HttpClientPort):
             return self.__verify_policy
 
         return self.__built_with.policy_for(self.__target)
+
+    def __context_policy(self, context: ssl.SSLContext | None) -> TransportPolicy:
+        """The policy that built *context*: a held lane's own, else the open client's."""
+
+        shared = self.__shared_policy()
+
+        return next(
+            (policy for _, held, policy in self.__held.values() if held is context),
+            shared,
+        )
+
+    def __skips(
+        self,
+        guard: TransportGuard,
+        context: ssl.SSLContext | None,
+        established: bool,
+    ) -> bool:
+        """Whether *guard* skips an established leg on *context*: its CA file differs from the
+        policy that built *context*."""
+
+        return established and guard.policy.ca_file != self.__context_policy(context).ca_file
+
+    def __destination_established(
+        self,
+        origin: str,
+        url: str,
+        target: str,
+        context: ssl.SSLContext | None,
+        admitted: set[tuple[str, str]],
+    ) -> bool:
+        """Whether the destination to *url* under *target* on *context* is established: its
+        origin key was admitted, or an admitted service with *target* base holds *url*, never a
+        shared target name alone."""
+
+        return (origin, target, context) in self.__destinations or any(
+            name == target
+            and (base, name) in admitted
+            and self.__service_context(name) is context
+            and _is_under(url, base)
+            for base, name in self.__services
+        )
 
     def __adopt(self, guard: TransportGuard, target: str, generation: int) -> None:
         """Judge the open legs with *guard*, the client's own under *target*, then admit every
@@ -885,36 +934,55 @@ class HttpClient(HttpClientPort):
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
 
-        prepared: list[tuple[str, str, ssl.SSLContext | None, TransportLeg]] = []
+        admitted_before = set(self.__admitted)
+        prepared: list[tuple[str, str, ssl.SSLContext | None, TransportLeg, bool]] = []
 
         for url, leg_target in legs:
             context = self.__service_context(leg_target)
-            prepared.append((url, leg_target, context, self.__leg(url, leg_target, context)))
+            leg = self.__leg(url, leg_target, context, guard)
+            service = (url, leg_target)
+            established = service in self.__services and service in admitted_before
+            skipped = self.__skips(guard, context, established)
+            prepared.append((url, leg_target, context, leg, skipped))
 
         refusal_legs = len(prepared)
 
         for url, leg_target, context in self.__destinations:
             adopted_target = target if leg_target == previous_target else leg_target
+            skipped = self.__skips(guard, context, adopted_target == leg_target)
             prepared.append(
-                (url, adopted_target, context, self.__leg(url, adopted_target, context))
+                (
+                    url,
+                    adopted_target,
+                    context,
+                    self.__leg(url, adopted_target, context, guard),
+                    skipped,
+                )
             )
 
         previous = self.__guard
 
         try:
             with previous.changing(guard):
-                for _, _, _, leg in prepared:
-                    guard.check(leg)
+                for _, _, _, leg, skipped in prepared:
+                    if not skipped:
+                        guard.check(leg)
 
                 if guard is not previous:
                     previous.forget(id(self))
 
-                for _, _, context, leg in prepared:
+                for _, _, context, leg, skipped in prepared:
+                    if skipped:
+                        continue
+
                     guard.admit(leg, owner=id(self), context=context)
 
         except BaseException as error:
             if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
-                for index, (url, leg_target, _, _) in enumerate(prepared[:refusal_legs]):
+                for index, (url, leg_target, _, _, skipped) in enumerate(prepared[:refusal_legs]):
+                    if skipped:
+                        continue
+
                     if any(
                         each[:2] == (url, leg_target) and each[2] is guard
                         for each in self.__refused
@@ -933,18 +1001,44 @@ class HttpClient(HttpClientPort):
 
         # The legs admitted here, and the client's own base under its replacement target,
         # supersede their refusals; a rolled-back service keeps its refusal until re-admitted.
-        admitted_legs = {(url, leg_target) for url, leg_target in legs}
+        admitted_legs = {
+            (url, leg_target)
+            for url, leg_target, _, _, skipped in prepared[:refusal_legs]
+            if not skipped
+        }
+        own_base_admitted = base_own and refusal_legs > 0 and not prepared[0][4]
         self.__refused = [
             each
             for each in self.__refused
-            if each[:2] not in admitted_legs and not (each[3] and each[0] == self.__base_url)
+            if each[:2] not in admitted_legs
+            and not (each[3] and own_base_admitted and each[0] == self.__base_url)
         ]
         self.__guard = guard
         if target != previous_target:
-            self.__destinations = [
-                (url, target if leg_target == previous_target else leg_target, context)
+            kept = [
+                (url, leg_target, context)
                 for url, leg_target, context in self.__destinations
+                if leg_target != previous_target
             ]
+            seen = list(kept)
+            used = sum(1 for _, seen_target, _ in kept if seen_target == target)
+            remapped: list[tuple[str, str, ssl.SSLContext | None]] = []
+
+            for url, leg_target, context in self.__destinations:
+                if leg_target != previous_target:
+                    remapped.append((url, leg_target, context))
+                    continue
+
+                key = (url, target, context)
+
+                if key in seen or used >= MAX_ORIGINS:
+                    continue
+
+                seen.append(key)
+                used += 1
+                remapped.append(key)
+
+            self.__destinations = remapped
         self.__target = target
         self.__observe_connections()
         self.__generation += 1
@@ -1116,9 +1210,21 @@ class HttpClient(HttpClientPort):
 
     def __admit(self, url: str, target: str, context: ssl.SSLContext | None = None) -> None:
         context = self.__verify if context is None else context
+        established = (
+            (url, target) in self.__services
+            and (url, target) in self.__admitted
+            and self.__service_context(target) is context
+        )
+
+        if self.__skips(self.__guard, context, established):
+            return
+
         self.__admitted = [each for each in self.__admitted if each != (url, target)]
-        self.__guard.admit(self.__leg(url, target, context), owner=id(self), context=context)
+        self.__guard.admit(
+            self.__leg(url, target, context, self.__guard), owner=id(self), context=context
+        )
         self.__admitted.append((url, target))
+        self.__refused = [each for each in self.__refused if each[:2] != (url, target)]
 
     async def __judge_destination(
         self, request: httpx.Request, *, lane: ssl.SSLContext | None = None
@@ -1131,7 +1237,7 @@ class HttpClient(HttpClientPort):
         # guard, on the context this request actually runs on, until it is admitted again.
         for base, target, guard, _ in self.__refused:
             if _is_under_refusal(url, base):
-                guard.admit(self.__leg(url, target, context), context=context)
+                guard.admit(self.__leg(url, target, context, guard), context=context)
 
         # The contexts the services it falls under are admitted on, admitted or refused: with
         # none held to a list of its own, every one is the open client's.
@@ -1154,16 +1260,31 @@ class HttpClient(HttpClientPort):
         # services held to other lists: judged on the context it runs on, under the targets its
         # connection is reported to; not admitted for later.
         held = [name for base, name in self.__services if _is_under(url, base)]
+        origin = _origin_url(url)
 
         for target in dict.fromkeys(held or [self.__target]):
-            self.__guard.admit(self.__leg(url, target, context), owner=id(self), context=context)
-            origin = _origin_url(url)
+            key = (origin, target, context)
+            established = self.__destination_established(origin, url, target, context, admitted)
 
-            if not any(
-                existing == origin and seen_target == target and seen_context is context
-                for existing, seen_target, seen_context in self.__destinations
-            ):
-                self.__destinations.append((origin, target, context))
+            if self.__skips(self.__guard, context, established):
+                continue
+
+            self.__guard.admit(
+                self.__leg(url, target, context, self.__guard),
+                owner=id(self),
+                context=context,
+            )
+
+            if key not in self.__destinations and not self.__destination_cap_reached(target):
+                self.__destinations.append(key)
+
+    def __destination_cap_reached(self, target: str) -> bool:
+        """Whether *target* already holds MAX_ORIGINS destinations, so none past it is added."""
+
+        return (
+            sum(1 for _, seen_target, _ in self.__destinations if seen_target == target)
+            >= MAX_ORIGINS
+        )
 
     def admit_service(
         self, base_url: str, *, target: str, transport_guard: TransportGuard | None = None
@@ -1260,8 +1381,6 @@ class HttpClient(HttpClientPort):
 
         if held is not None:
             self.__open_lane(base_url, held)
-
-        self.__refused = [each for each in self.__refused if each[:2] != service]
 
     # ....................... #
 

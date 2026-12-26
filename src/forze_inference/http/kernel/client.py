@@ -124,6 +124,17 @@ def endpoint_leg(
     )
 
 
+def _anchored(leg: TransportLeg, guard: TransportGuard, built_with: TransportGuard) -> TransportLeg:
+    """*leg* admitted under *guard*, clearing ``accepts_context`` where *guard*'s policy names
+    another CA file than the open client's context was built with (RFC 0112 row 35, extending
+    row 25; RFC 0111 row 14)."""
+
+    return attrs.evolve(
+        leg,
+        accepts_context=leg.accepts_context and guard.policy.ca_file == built_with.policy.ca_file,
+    )
+
+
 # ....................... #
 
 
@@ -155,6 +166,11 @@ class InferenceHttpClient(InferenceHttpClientPort):
     again when a guard swaps."""
 
     # ....................... #
+
+    def __skips(self, guard: TransportGuard, established: bool) -> bool:
+        """Whether *guard* skips an established leg built on another CA anchor."""
+
+        return established and guard.policy.ca_file != self.__built_with.policy.ca_file
 
     async def initialize(
         self,
@@ -265,17 +281,29 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 if self.__client is None or self.__leg is None:
                     return
 
-                leg = attrs.evolve(self.__leg, target=transport_target)
-                origin_legs = [
-                    endpoint_leg(
-                        url,
-                        target=transport_target,
-                        guard=self.__built_with,
-                        injected=self.__injected,
-                        proxied_schemes=self.__proxied,
-                    )
-                    for url in self.__destinations.values()
-                ]
+                leg = _anchored(
+                    attrs.evolve(self.__leg, target=transport_target),
+                    adopted_guard,
+                    self.__built_with,
+                )
+                origin_legs = (
+                    []
+                    if self.__skips(adopted_guard, True)
+                    else [
+                        _anchored(
+                            endpoint_leg(
+                                url,
+                                target=transport_target,
+                                guard=self.__built_with,
+                                injected=self.__injected,
+                                proxied_schemes=self.__proxied,
+                            ),
+                            adopted_guard,
+                            self.__built_with,
+                        )
+                        for url in self.__destinations.values()
+                    ]
+                )
                 previous = self.__guard
 
                 with previous.changing(adopted_guard):
@@ -304,6 +332,11 @@ class InferenceHttpClient(InferenceHttpClientPort):
 
         # Another scheme, host or port is a leg of its own, as for a path given as a full URL.
         if (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port):
+            key = (url.scheme, url.host, url.port)
+
+            if self.__skips(self.__guard, key in self.__destinations):
+                return
+
             leg = endpoint_leg(
                 str(url),
                 target=self.__target,
@@ -312,11 +345,11 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 proxied_schemes=self.__proxied,
             )
             self.__guard.admit(
-                leg,
+                _anchored(leg, self.__guard, self.__built_with),
                 owner=id(self),
                 context=self.__verify,
             )
-            self.__destinations[(url.scheme, url.host, url.port)] = str(url)
+            self.__destinations[key] = str(url)
 
     # ....................... #
 

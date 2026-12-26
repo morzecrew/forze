@@ -218,6 +218,7 @@ class _Target:
     scope: CryptoScope
     implementation: str
     routed: bool
+    generation: object = attrs.field(factory=object)
     sources: dict[_SourceKey, _Source] = attrs.field(factory=dict[_SourceKey, _Source])
     overflow: bool = False
     lapses_at: datetime | None = None
@@ -225,27 +226,46 @@ class _Target:
 
 
 @attrs.define(slots=True)
-class _TxnTarget:
-    """One target's state before the first change a transaction made to it."""
+class _TargetFacts:
+    """A target's existence facts at one generation."""
 
-    existed: bool = False
-    scope: CryptoScope = CryptoScope.DEPLOYMENT
-    implementation: str = ""
-    routed: bool = False
-    overflow: bool = False
-    lapses_at: datetime | None = None
+    generation: object
+    scope: CryptoScope
+    implementation: str
+    routed: bool
+
+
+@attrs.define(slots=True, eq=False)
+class _JournalRecord:
+    """One component write; its predecessor is the value the write masked."""
+
+    prev: "_JournalRecord | None"
+    value: object
+    generation: object | None
+    owners: tuple["_Transaction", ...]
+    state: str
+    kind: str
 
 
 @attrs.define(slots=True)
+class _Journal:
+    """Per-component write chains for one target."""
+
+    facts: _JournalRecord | None = None
+    fields: dict[str, _JournalRecord] = attrs.field(factory=dict[str, _JournalRecord])
+    sources: dict[_SourceKey, _JournalRecord] = attrs.field(
+        factory=dict[_SourceKey, _JournalRecord]
+    )
+
+
+@attrs.define(slots=True, eq=False)
 class _Transaction:
     """What one thread's evidence changes touched, so a rollback undoes only those."""
 
     start_epochs: dict[str, int] = attrs.field(factory=dict[str, int])
-    targets: dict[str, _TxnTarget] = attrs.field(factory=dict[str, _TxnTarget])
-    sources: dict[tuple[str, _SourceKey], tuple[object, object]] = attrs.field(
-        factory=dict[tuple[str, _SourceKey], tuple[object, object]]
+    records: list[tuple[str, _JournalRecord]] = attrs.field(
+        factory=list[tuple[str, _JournalRecord]]
     )
-    overflow_touched: set[str] = attrs.field(factory=set[str])
     dirty: dict[str, bool] = attrs.field(factory=dict[str, bool])
     logged: set[tuple[str, str, str, str]] = attrs.field(factory=set[tuple[str, str, str, str]])
 
@@ -275,6 +295,7 @@ class TransportEvidence:
 
     _lock: threading.RLock = attrs.field(factory=threading.RLock, init=False)
     _targets: dict[str, _Target] = attrs.field(factory=dict[str, _Target], init=False)
+    _journals: dict[str, _Journal] = attrs.field(factory=dict[str, _Journal], init=False)
     _threads: set[threading.Thread] = attrs.field(factory=set[threading.Thread], init=False)
     _logged: set[tuple[str, str, str, str]] = attrs.field(
         factory=set[tuple[str, str, str, str]], init=False
@@ -282,6 +303,8 @@ class TransportEvidence:
     _idle: list[Callable[[], None]] = attrs.field(factory=list[Callable[[], None]], init=False)
     _ledger_epochs: dict[str, int] = attrs.field(factory=dict[str, int], init=False)
     _txn_local: threading.local = attrs.field(factory=threading.local, init=False)
+    _deriving: bool = attrs.field(default=False, init=False)
+    """Whether rollback is materializing state, so overflow keeps its derived latch."""
 
     # ....................... #
 
@@ -334,12 +357,13 @@ class TransportEvidence:
             target = self._targets.get(leg.target)
 
             if target is None:
-                self._note_target(leg.target)
-                target = self._targets[leg.target] = _Target(
+                target = _Target(
                     scope=CryptoScope.DEPLOYMENT if tenant is None else CryptoScope.TENANT_STORAGE,
                     implementation=leg.stack,
                     routed=tenant is not None,
                 )
+                self._targets[leg.target] = target
+                self._append_target(leg.target, self._facts(target), target.generation)
 
             groups = self.strict_groups(leg.target) if refusing else None
 
@@ -430,8 +454,7 @@ class TransportEvidence:
                     probe.observation = probe.passed_at = None
 
                     if all(each.observation is None for each in entry.sources.values()):
-                        self._note_target(leg.target)
-                        entry.lapses_at = None
+                        self._set_lapses_at(leg.target, entry, None)
                         self._invalidate_record(leg.target)
 
                     else:
@@ -797,140 +820,425 @@ class TransportEvidence:
 
         return stack
 
-    def _note_target(self, name: str) -> None:
+    def _journal(self, name: str) -> _Journal:
+        journal = self._journals.get(name)
+
+        if journal is None:
+            journal = _Journal()
+            self._journals[name] = journal
+
+        return journal
+
+    def _facts(self, target: _Target) -> _TargetFacts:
+        return _TargetFacts(
+            generation=target.generation,
+            scope=target.scope,
+            implementation=target.implementation,
+            routed=target.routed,
+        )
+
+    def _append(
+        self,
+        name: str,
+        prev: _JournalRecord | None,
+        value: object,
+        generation: object | None,
+        kind: str,
+    ) -> _JournalRecord:
         stack = self._txn_stack()
-
-        if not stack:
-            return
-
-        target = self._targets.get(name)
-        snapshot = (
-            _TxnTarget(
-                existed=True,
-                scope=target.scope,
-                implementation=target.implementation,
-                routed=target.routed,
-                overflow=target.overflow,
-                lapses_at=target.lapses_at,
-            )
-            if target is not None
-            else _TxnTarget()
+        record = _JournalRecord(
+            prev=prev,
+            value=value,
+            generation=generation,
+            owners=tuple(stack),
+            state="active" if stack else "committed",
+            kind=kind,
         )
 
         for txn in stack:
-            txn.targets.setdefault(name, snapshot)
+            txn.records.append((name, record))
 
-    def _note_overflow(self, name: str, target: _Target) -> None:
-        stack = self._txn_stack()
+        return record
 
-        if not stack:
-            return
+    def _append_target(
+        self,
+        name: str,
+        value: object,
+        generation: object | None,
+    ) -> None:
+        journal = self._journal(name)
+        record = self._append(name, journal.facts, value, generation, "target")
+        journal.facts = record
 
-        self._note_target(name)
+        if record.state == "committed":
+            self._collapse_facts(name)
 
-        for txn in stack:
-            txn.overflow_touched.add(name)
+    def _append_field(self, name: str, field: str, value: object, generation: object) -> None:
+        journal = self._journal(name)
+        record = self._append(name, journal.fields.get(field), value, generation, "field")
+        journal.fields[field] = record
 
-    def _put_source(self, name: str, target: _Target, key: _SourceKey, source: _Source) -> None:
-        stack = self._txn_stack()
+        if record.state == "committed":
+            self._promote_generation(name, generation)
+            self._collapse_facts(name)
+            self._collapse_field(name, field)
 
-        if stack:
-            self._note_target(name)
+    def _append_source(
+        self,
+        name: str,
+        key: _SourceKey,
+        value: object,
+        generation: object,
+    ) -> None:
+        journal = self._journal(name)
+        record = self._append(name, journal.sources.get(key), value, generation, "source")
+        journal.sources[key] = record
 
-            for txn in stack:
-                old, _ = txn.sources.get((name, key), (target.sources.get(key, _MISSING), _MISSING))
-                txn.sources[(name, key)] = (old, source)
+        if record.state == "committed":
+            self._promote_generation(name, generation)
+            self._collapse_facts(name)
+            self._collapse_source(name, key)
 
-        target.sources[key] = source
+    def _promote_generation(self, name: str, generation: object) -> None:
+        journal = self._journals.get(name)
+        record = None if journal is None else journal.facts
 
-    def _pop_source(self, name: str, target: _Target, key: _SourceKey) -> None:
-        stack = self._txn_stack()
+        while record is not None:
+            if record.generation is generation and record.value is not _MISSING:
+                if record.state != "committed":
+                    record.state = "committed"
+                    record.owners = ()
+                return
 
-        if stack:
-            self._note_target(name)
+            record = record.prev
 
-            for txn in stack:
-                old, _ = txn.sources.get((name, key), (target.sources.get(key, _MISSING), _MISSING))
-                txn.sources[(name, key)] = (old, _MISSING)
+    def _has_live_dependent(self, journal: _Journal, generation: object) -> bool:
+        for chain in (journal.fields.values(), journal.sources.values()):
+            for record in chain:
+                current: _JournalRecord | None = record
 
-        del target.sources[key]
+                while current is not None:
+                    if (
+                        current.state != "aborted"
+                        and current.generation is generation
+                        and current.value is not _MISSING
+                    ):
+                        return True
+                    current = current.prev
 
-    def _drop_target(self, name: str, target: _Target) -> None:
-        if self._txn_stack():
-            self._note_target(name)
+        return False
 
-        if self._targets.get(name) is target:
-            del self._targets[name]
+    def _resolve_target(self, name: str) -> _TargetFacts | None:
+        journal = self._journals.get(name)
 
-    def _rollback(self, txn: _Transaction) -> None:
-        for name, before in txn.targets.items():
-            if before.existed and name not in self._targets:
-                self._targets[name] = _Target(
-                    scope=before.scope,
-                    implementation=before.implementation,
-                    routed=before.routed,
-                    overflow=before.overflow,
-                    lapses_at=before.lapses_at,
-                )
+        if journal is None:
+            return None
 
-        for (name, key), (old, written) in txn.sources.items():
-            target = self._targets.get(name)
+        record = journal.facts
 
-            if target is None:
-                continue
+        while record is not None:
+            if record.state == "aborted":
+                if (
+                    record.value is not _MISSING
+                    and record.generation is not None
+                    and self._has_live_dependent(journal, record.generation)
+                ):
+                    return cast(_TargetFacts, record.value)
 
-            current = target.sources.get(key, _MISSING)
-            unchanged = (current is _MISSING and written is _MISSING) or (
-                current is not _MISSING and current is written
-            )
-
-            if not unchanged:
-                continue
-
-            if old is _MISSING:
-                target.sources.pop(key, None)
+            elif record.value is _MISSING:
+                return None
 
             else:
-                target.sources[key] = cast(_Source, old)
+                return cast(_TargetFacts, record.value)
 
-            restored = target.sources.get(key, _MISSING)
+            record = record.prev
 
-            for enclosing in self._txn_stack():
-                if (name, key) in enclosing.sources:
-                    outer_old, _ = enclosing.sources[(name, key)]
-                    enclosing.sources[(name, key)] = (outer_old, restored)
+        return None
 
-                    # The inner transaction's _invalidate_record also wrote
-                    # dirty[name] = False into every enclosing transaction; undo that
-                    # when the source it dropped comes back, or the enclosing commit
-                    # would invalidate a target whose record was restored.
-                    if restored is not _MISSING:
-                        enclosing.dirty[name] = True
+    @staticmethod
+    def _resolve_field(
+        journal: _Journal | None,
+        field: str,
+        generation: object,
+        default: object,
+    ) -> object:
+        record = None if journal is None else journal.fields.get(field)
 
-        for name, before in txn.targets.items():
-            target = self._targets.get(name)
-
-            if target is None:
+        while record is not None:
+            if record.state == "aborted":
+                record = record.prev
                 continue
 
-            if not before.existed:
-                if not target.sources:
-                    del self._targets[name]
+            if record.generation is not generation:
+                break
 
-                continue
+            return default if record.value is _MISSING else record.value
 
-            if name in txn.overflow_touched:
-                target.overflow = before.overflow
+        return default
 
-            target.lapses_at = before.lapses_at
+    @staticmethod
+    def _resolve_sources(journal: _Journal, generation: object) -> dict[_SourceKey, _Source]:
+        sources: dict[_SourceKey, _Source] = {}
 
-        for entry in txn.logged:
-            self._logged.discard(entry)
+        for key, record in journal.sources.items():
+            current: _JournalRecord | None = record
 
-        if self._txn_stack():
+            while current is not None:
+                if current.state == "aborted":
+                    current = current.prev
+                    continue
+
+                if current.generation is not generation or current.value is _MISSING:
+                    break
+
+                sources[key] = cast(_Source, current.value)
+                break
+
+        return sources
+
+    def _materialize(self, name: str) -> None:
+        facts = self._resolve_target(name)
+        journal = self._journals.get(name)
+
+        if facts is None or journal is None:
+            self._targets.pop(name, None)
             return
 
-        for name in set(txn.targets) | set(txn.dirty):
+        sources = self._resolve_sources(journal, facts.generation)
+
+        if not sources:
+            self._targets.pop(name, None)
+            return
+
+        target = self._targets.get(name)
+
+        if target is None:
+            target = _Target(
+                scope=facts.scope,
+                implementation=facts.implementation,
+                routed=facts.routed,
+                generation=facts.generation,
+            )
+            self._targets[name] = target
+
+        else:
+            target.scope = facts.scope
+            target.implementation = facts.implementation
+            target.routed = facts.routed
+            target.generation = facts.generation
+
+        target.sources.clear()
+        target.sources.update(sources)
+        target.overflow = cast(
+            bool,
+            self._resolve_field(journal, "overflow", facts.generation, False),
+        )
+        target.lapses_at = cast(
+            datetime | None,
+            self._resolve_field(journal, "lapses_at", facts.generation, None),
+        )
+
+    @staticmethod
+    def _records(tail: _JournalRecord | None) -> list[_JournalRecord]:
+        records: list[_JournalRecord] = []
+
+        while tail is not None:
+            records.append(tail)
+            tail = tail.prev
+
+        return records
+
+    @staticmethod
+    def _collapse_chain(
+        records: list[_JournalRecord],
+        needed: frozenset[object] = frozenset(),
+    ) -> _JournalRecord | None:
+        """Keep the live record and what active txns or retained facts still need."""
+
+        if not records:
+            return None
+
+        anchor = next(
+            (
+                index
+                for index, record in enumerate(records)
+                if record.state == "committed" and not record.owners
+            ),
+            None,
+        )
+
+        if anchor is None:
+            kept = records
+            extras: list[_JournalRecord] = []
+
+        else:
+            kept = records[: anchor + 1]
+            present = {
+                record.generation
+                for record in kept
+                if record.state == "committed"
+                and not record.owners
+                and record.value is not _MISSING
+                and record.generation in needed
+            }
+            hidden = {
+                record.generation: record
+                for record in records[anchor + 1 :]
+                if record.state == "committed"
+                and not record.owners
+                and record.value is not _MISSING
+                and record.generation in needed
+                and record.generation not in present
+            }
+            hidden_ids = {id(record) for record in hidden.values()}
+            extras = [
+                record
+                for record in records[anchor + 1 :]
+                if record.state == "active" or bool(record.owners) or id(record) in hidden_ids
+            ]
+
+        previous: _JournalRecord | None = None
+
+        for record in reversed(kept):
+            record.prev = previous
+            previous = record
+
+        if extras:
+            previous = None
+
+            for record in reversed(extras):
+                record.prev = previous
+                previous = record
+
+            kept[-1].prev = previous
+
+        return kept[0]
+
+    @staticmethod
+    def _needed_generations(journal: _Journal) -> frozenset[object]:
+        needed: set[object] = set()
+        record = journal.facts
+
+        while record is not None:
+            if (
+                record.state == "aborted"
+                and record.value is not _MISSING
+                and record.generation is not None
+            ):
+                needed.add(record.generation)
+
+            record = record.prev
+
+        return frozenset(needed)
+
+    def _collapse_facts(self, name: str) -> None:
+        journal = self._journals[name]
+        journal.facts = self._collapse_chain(self._records(journal.facts))
+
+    def _collapse_field(self, name: str, field: str) -> None:
+        journal = self._journals[name]
+        journal.fields[field] = cast(
+            _JournalRecord,
+            self._collapse_chain(
+                self._records(journal.fields[field]), needed=self._needed_generations(journal)
+            ),
+        )
+
+    def _collapse_source(self, name: str, key: _SourceKey) -> None:
+        journal = self._journals[name]
+        journal.sources[key] = cast(
+            _JournalRecord,
+            self._collapse_chain(
+                self._records(journal.sources[key]), needed=self._needed_generations(journal)
+            ),
+        )
+
+    def _prune(self, names: set[str]) -> None:
+        for name in names:
+            journal = self._journals.get(name)
+
+            if journal is None:
+                continue
+
+            facts: list[_JournalRecord] = []
+
+            for record in self._records(journal.facts):
+                if record.state != "aborted" or (
+                    record.value is not _MISSING
+                    and record.generation is not None
+                    and self._has_live_dependent(journal, record.generation)
+                ):
+                    facts.append(record)
+
+            journal.facts = self._collapse_chain(facts)
+            needed = self._needed_generations(journal)
+
+            for field, tail in list(journal.fields.items()):
+                kept = [record for record in self._records(tail) if record.state != "aborted"]
+                collapsed = self._collapse_chain(kept, needed=needed)
+
+                if collapsed is None:
+                    del journal.fields[field]
+                else:
+                    journal.fields[field] = collapsed
+
+            for key, tail in list(journal.sources.items()):
+                kept = [record for record in self._records(tail) if record.state != "aborted"]
+                collapsed = self._collapse_chain(kept, needed=needed)
+
+                if collapsed is None:
+                    del journal.sources[key]
+                else:
+                    journal.sources[key] = collapsed
+
+            if journal.facts is None and not journal.fields and not journal.sources:
+                del self._journals[name]
+
+    def _set_overflow(self, name: str, target: _Target, value: bool) -> None:
+        target.overflow = value
+        self._append_field(name, "overflow", value, target.generation)
+
+    def _set_lapses_at(self, name: str, target: _Target, value: datetime | None) -> None:
+        target.lapses_at = value
+        self._append_field(name, "lapses_at", value, target.generation)
+
+    def _put_source(self, name: str, target: _Target, key: _SourceKey, source: _Source) -> None:
+        target.sources[key] = source
+        self._append_source(name, key, source, target.generation)
+
+    def _pop_source(self, name: str, target: _Target, key: _SourceKey) -> None:
+        del target.sources[key]
+        self._append_source(name, key, _MISSING, target.generation)
+
+    def _drop_target(self, name: str, target: _Target) -> None:
+        del self._targets[name]
+        self._append_target(name, _MISSING, None)
+
+    def _rollback(self, txn: _Transaction) -> None:
+        touched = {name for name, _ in txn.records}
+
+        for _, record in txn.records:
+            if record.state == "active" and any(owner is txn for owner in record.owners):
+                record.state = "aborted"
+                record.owners = ()
+
+        for name in touched:
+            self._materialize(name)
+
+        self._prune(touched)
+
+        for log_entry in txn.logged:
+            self._logged.discard(log_entry)
+
+        if self._txn_stack():
+            for name in touched:
+                if name in self._targets:
+                    for enclosing in self._txn_stack():
+                        enclosing.dirty[name] = True
+
+            return
+
+        for name in touched | set(txn.dirty):
             if self._ledger_epochs.get(name, 0) != txn.start_epochs.get(name, 0):
                 target = self._targets.get(name)
 
@@ -938,14 +1246,39 @@ class TransportEvidence:
                     self._ledger_invalidate(name)
 
                 else:
-                    self._refold(name, target)
+                    self._deriving = True
+
+                    try:
+                        self._refold(name, target)
+
+                    finally:
+                        self._deriving = False
 
     def _commit(self, txn: _Transaction) -> None:
         if self._txn_stack():
+            for _, record in txn.records:
+                if record.state == "active" and any(owner is txn for owner in record.owners):
+                    record.owners = tuple(owner for owner in record.owners if owner is not txn)
+
             return
 
-        for name, record in txn.dirty.items():
-            if not record:
+        promoted: list[tuple[str, object]] = []
+
+        for name, record in txn.records:
+            if record.state == "active" and any(owner is txn for owner in record.owners):
+                record.state = "committed"
+                record.owners = ()
+
+                if record.kind != "target" and record.generation is not None:
+                    promoted.append((name, record.generation))
+
+        for name, generation in promoted:
+            self._promote_generation(name, generation)
+
+        self._prune({name for name, _ in txn.records})
+
+        for name, flag in txn.dirty.items():
+            if not flag:
                 target = self._targets.get(name)
 
                 if target is not None and self._ledger_epochs.get(name, 0) != txn.start_epochs.get(
@@ -1050,8 +1383,7 @@ class TransportEvidence:
             return any(key[2] == origin for key in target.sources)
 
         if len({key[2] for key in target.sources} | {origin}) > MAX_ORIGINS:
-            self._note_overflow(name, target)
-            target.overflow = True
+            self._set_overflow(name, target, True)
             return False
 
         return True
@@ -1059,9 +1391,12 @@ class TransportEvidence:
     def _settle_overflow(self, name: str, target: _Target) -> None:
         """Clear an overflow latch once retired sources leave room under the cap."""
 
-        if target.overflow and len({key[2] for key in target.sources}) < MAX_ORIGINS:
-            self._note_overflow(name, target)
-            target.overflow = False
+        if (
+            target.overflow
+            and not self._deriving
+            and len({key[2] for key in target.sources}) < MAX_ORIGINS
+        ):
+            self._set_overflow(name, target, False)
 
     def _probe(self, target: str, key: _SourceKey, source: _Source) -> None:
         """Probe *source* in a thread of its own, which no event loop or caller waits for."""
@@ -1165,7 +1500,6 @@ class TransportEvidence:
         ttl = self.policy.evidence_ttl
         views: list[KexObservation] = []
         expiries: list[datetime] = []
-        self._note_target(name)
 
         for key, source in list(target.sources.items()):
             observation = source.observation
@@ -1204,8 +1538,9 @@ class TransportEvidence:
             views.append(_unsettled())
 
         # The record holds until its first live source expires, and is folded again then.
-        target.lapses_at = min(expiries, default=now + ttl)
-        evidence = self._record(name, target, views, now, target.lapses_at)
+        lapses_at = min(expiries, default=now + ttl)
+        self._set_lapses_at(name, target, lapses_at)
+        evidence = self._record(name, target, views, now, lapses_at)
         self._record_evidence(evidence)
         self._log(evidence, now)
 

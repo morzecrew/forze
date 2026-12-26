@@ -190,6 +190,7 @@ class FanoutRedisManager(AsyncRedisManager, FanoutManager):
 
         super().__init__(*args, **kwargs)
         self.__guard = transport_guard
+        self.__owner = object()
         self.__options: dict[str, Any] = dict(self.redis_options)
 
         # python-socketio retries a failed connect and logs, so a refusal is raised here once.
@@ -201,12 +202,38 @@ class FanoutRedisManager(AsyncRedisManager, FanoutManager):
     def adopt_transport_guard(self, guard: TransportGuard) -> None:
         """Bind *guard* and judge the leg with it now, before the backplane connects.
 
+        The previous guard's evidence for this manager's leg goes inside the change, so a
+        refusal leaves it as it was.
+
         :raises CoreException: ``configuration``, code ``core.transport.refused``, when *guard*
             refuses the leg.
         """
 
+        previous = self.__guard
+
+        if previous is None:
+            options, leg = _backplane_leg(self.redis_url, self.__options, guard.policy)
+
+            with guard.changing(guard):
+                guard.check(leg)
+                guard.admit(leg, owner=self.__owner)
+
+            self.redis_options = options
+            self.__guard = guard
+            return
+
+        options, leg = _backplane_leg(self.redis_url, self.__options, guard.policy)
+
+        with previous.changing(guard):
+            guard.check(leg)
+
+            if guard is not previous:
+                previous.forget(self.__owner)
+
+            guard.admit(leg, owner=self.__owner)
+
+        self.redis_options = options
         self.__guard = guard
-        self.__admit()
 
     # ....................... #
 
@@ -219,7 +246,10 @@ class FanoutRedisManager(AsyncRedisManager, FanoutManager):
     def __admit(self) -> None:
         guard = self.__guard or DEFAULT_TRANSPORT_GUARD
         options, leg = _backplane_leg(self.redis_url, self.__options, guard.policy)
-        guard.admit(leg)
+
+        with guard.changing(guard):
+            guard.admit(leg, owner=self.__owner)
+
         self.redis_options = options
 
 

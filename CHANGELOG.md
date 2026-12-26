@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Existing-key crypto tenant provision retries are no-ops for GCP KMS and Vault Transit while a non-terminal retirement row is pending; GCP keys with zero versions remain fenced.**
 
+- **A failed transport-evidence transaction restores a recreated target's original scope, implementation and routing.** A target the rolled-back transaction dropped and re-admitted with other facts no longer keeps the new facts; a concurrently recreated target keeps that actor's facts (#1262).
+
+- **Socket.IO backplane managers own their Redis transport leg, adopting a guard drops the previous owner's evidence, and a refused admission leaves the guard, Redis options and evidence unchanged.** Two managers on one origin no longer share an ownerless source (#1262).
+
+- **The HTTP client keeps at most 256 destination origins per target and stores them without userinfo, preserving IPv6/IPvFuture brackets and explicit ports including 0.** Destinations past the cap are still judged on each request; credentials never reach the recorded origin (#1262).
+
+- **HTTP and inference clients anchor every new leg and destination to the open client's CA file and skip established ones on another anchor.** A new admission, including per-request destinations and services, clears `accepts_context` where the open client's context was built with a different CA and a strict guard refuses it; an already-established leg or destination stays on its lane and is neither re-admitted nor refused on CA mismatch (#1262).
+
+- **Skipped HTTP admissions keep retained refusals, remapped or cross-lane destinations are re-judged, and transport-evidence rollbacks are commit-aware.** A retained refusal clears only after an actual admission or close; a destination on a changed target or a service on another lane is judged on its actual lane; rollback journals every target, field and source write in a per-component chain owned by active transactions, commits top-level writes, marks only the rolling-back transaction's writes aborted, derives live state from the newest non-aborted record across masked pre-images, keeps committed writes' generation facts pinned and never relabels another transaction's committed generation or facts, recovers committed pre-images masked by failed writes, never crosses an incompatible dead generation, never leaves an empty target, and collapses settled committed journal chains to the live record so history and retained sources stay bounded by active transactions (#1262).
+
 ### Security
 
 - **YC KMS retirement key identity is folder-scoped.** The YC provisioner now keys retirement rows by `yc:{folder_id}:{name}` (physical `key_instance` stays `yc:{uuid}`), so a same-named key in another folder cannot consume, fence or authorize deletion against another folder's row; existing name-keyed rows migrate in place through the kit's `rekey_retirement_rows` helper with operator-supplied folder mapping, fail-closed preflight and dry-run report (#1257).

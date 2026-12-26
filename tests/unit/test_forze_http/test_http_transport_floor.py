@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 from typing import Any
 from unittest.mock import MagicMock
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -22,6 +23,7 @@ from forze.application.contracts.transport import (
     url_leg,
 )
 from forze.application.contracts.transport import guard as guard_module
+from forze.application.contracts.transport.evidence import MAX_ORIGINS
 from forze.application.execution import Exempt, ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
 from forze_http import HttpClientDepKey, http_lifecycle_step
@@ -29,6 +31,7 @@ from forze_http.execution.deps.configs import HttpServiceConfig
 from forze_http.execution.deps.factories import ConfigurableHttpService
 from forze_http.execution.deps.module import HttpDepsModule
 from forze_http.kernel.client import HttpClient, HttpRoutingCredentials, RoutedHttpClient
+from forze_http.kernel.client.client import _origin_url, _redact_url
 from forze_http.kernel.client.port import HttpClientPort
 from forze_http.kernel.client.transport import leg, policy_verify
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
@@ -63,6 +66,36 @@ def pki(tmp_path_factory: pytest.TempPathFactory) -> Pki:
 
 def _enforcing(**kwargs: Any) -> TransportGuard:
     return TransportGuard(policy=TransportPolicy(enforce=True, **kwargs), production=True)
+
+
+class _LegRecorder:
+    """An evidence double that records every leg admitted."""
+
+    def __init__(self) -> None:
+        self.legs: list[Any] = []
+
+    def strict_groups(self, target: str) -> tuple[str, ...] | None:
+        return None
+
+    def admitted(
+        self,
+        leg: Any,
+        transport: Any,
+        *,
+        tenant: Any = None,
+        owner: Any = None,
+        context: Any = None,
+        refusing: bool = False,
+        alternative: bool = False,
+    ) -> bool:
+        self.legs.append(leg)
+        return True
+
+    def forget(self, owner: Any) -> None:
+        pass
+
+    def forget_admitted(self, owner: Any) -> None:
+        pass
 
 
 # ....................... #
@@ -208,6 +241,139 @@ class TestTheClient:
 
 
 class TestDestinations:
+    def test_a_destination_origin_url_strips_userinfo(self) -> None:
+        assert (
+            _origin_url("https://user:secret@api.example.com:8443/v1?key=k")
+            == "https://api.example.com:8443"
+        )
+        assert _origin_url("https://api.example.com:8443/v1") == "https://api.example.com:8443"
+
+    def test_a_destination_origin_url_keeps_ipv6_brackets(self) -> None:
+        origin = _origin_url("https://user:secret@[2001:db8::1]:8443/v1?key=k")
+
+        assert origin == "https://[2001:db8::1]:8443"
+        assert urlsplit(origin).hostname == "2001:db8::1"
+        assert urlsplit(origin).port == 8443
+        assert _origin_url("https://user@[2001:db8::1]/v1") == "https://[2001:db8::1]"
+
+    @pytest.mark.parametrize(
+        ("url", "redacted", "origin"),
+        [
+            (
+                "https://user:secret@api.example.com:8443/v1?key=k",
+                "https://api.example.com:8443/v1?key=k",
+                "https://api.example.com:8443",
+            ),
+            (
+                "https://api.example.com:8443/v1",
+                "https://api.example.com:8443/v1",
+                "https://api.example.com:8443",
+            ),
+            ("https://:@api.example.com/x", "https://api.example.com/x", "https://api.example.com"),
+            (
+                "https://user@api.example.com:0/x",
+                "https://api.example.com:0/x",
+                "https://api.example.com:0",
+            ),
+            (
+                "https://user:secret@[2001:db8::1]:8443/v1?key=k",
+                "https://[2001:db8::1]:8443/v1?key=k",
+                "https://[2001:db8::1]:8443",
+            ),
+            (
+                "https://user@[2001:db8::1]/x",
+                "https://[2001:db8::1]/x",
+                "https://[2001:db8::1]",
+            ),
+            (
+                "http://user:pass@[v1.fe80::a+en1]:8080/p?q=1#f",
+                "http://[v1.fe80::a+en1]:8080/p?q=1#f",
+                "http://[v1.fe80::a+en1]:8080",
+            ),
+            ("https://@api.example.com/x", "https://api.example.com/x", "https://api.example.com"),
+            (
+                "https://user:@api.example.com/x",
+                "https://api.example.com/x",
+                "https://api.example.com",
+            ),
+            (
+                "https://:pass@api.example.com/x",
+                "https://api.example.com/x",
+                "https://api.example.com",
+            ),
+            (
+                "https://user:pass@api.example.com:443/x",
+                "https://api.example.com:443/x",
+                "https://api.example.com:443",
+            ),
+            (
+                "ftp://user:pass@ftp.example.com:2121/pub/file.txt",
+                "ftp://ftp.example.com:2121/pub/file.txt",
+                "ftp://ftp.example.com:2121",
+            ),
+            ("relative/path?x=1#frag", "relative/path?x=1#frag", ""),
+            (
+                "https://User:Pass@API.Example.COM:8443/Path?q=1#Frag",
+                "https://API.Example.COM:8443/Path?q=1#Frag",
+                "https://API.Example.COM:8443",
+            ),
+            (
+                "https://user:pass@api.example.com/a@b?q=c@d#e@f",
+                "https://api.example.com/a@b?q=c@d#e@f",
+                "https://api.example.com",
+            ),
+        ],
+    )
+    def test_the_authority_strips_all_userinfo_textually(
+        self, url: str, redacted: str, origin: str
+    ) -> None:
+        parts = urlsplit(url)
+        authority = parts.netloc.rpartition("@")[2] if "@" in parts.netloc else parts.netloc
+
+        assert _redact_url(url) == redacted
+        assert _redact_url(url) == urlunsplit(
+            (parts.scheme, authority, parts.path, parts.query, parts.fragment)
+        )
+        assert _origin_url(url) == origin
+        assert _origin_url(url) == urlunsplit((parts.scheme, authority, "", "", ""))
+
+    def test_redact_url_checks_edge_inputs(self) -> None:
+        assert _redact_url(None) is None
+        assert _redact_url("") == ""
+        assert _redact_url("https://u:p@h:0/p?q") == "https://h:0/p?q"
+        assert _redact_url("https://:@h/p") == "https://h/p"
+
+        with pytest.raises(ValueError):
+            _redact_url("https://[::1")
+
+        with pytest.raises(ValueError):
+            _origin_url("https://[::1")
+
+    async def test_destinations_stop_at_the_origin_cap(self) -> None:
+        recorder = _LegRecorder()
+        guard = TransportGuard(policy=TransportPolicy(), evidence=recorder)  # type: ignore[arg-type]
+        client = HttpClient()
+        await client.initialize(
+            "https://base.example",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            transport_guard=guard,
+            transport_target="forze_http:h",
+        )
+
+        try:
+            for index in range(MAX_ORIGINS + 1):
+                await client.request("GET", f"https://h{index}.example/x")
+
+            # The client's own leg, then every request was judged, past the cap too.
+            assert len(recorder.legs) == 1 + MAX_ORIGINS + 1
+            assert recorder.legs[-1].host == f"h{MAX_ORIGINS}.example"
+            destinations = client._HttpClient__destinations  # type: ignore[attr-defined]
+            origins = [entry[0] for entry in destinations]
+            assert origins == [f"https://h{index}.example" for index in range(MAX_ORIGINS)]
+
+        finally:
+            await client.close()
+
     async def test_a_destination_keeps_the_proxy_the_client_was_built_with(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -790,3 +956,88 @@ class TestAnOpenClient:
             await client.close()
 
         assert caught.value.details == {"target": "forze_http:h", "rules": [PLAINTEXT]}
+
+    @pytest.mark.parametrize(
+        ("ca_file", "probed"),
+        [("/etc/later-ca.pem", False), (None, True)],
+        ids=["other-ca", "same-ca"],
+    )
+    async def test_a_later_guard_probes_only_on_the_open_client_s_anchors(
+        self, ca_file: str | None, probed: bool
+    ) -> None:
+        guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+        guard.policy_for.side_effect = lambda target: guard.policy
+        guard.evidence = None
+        client = HttpClient()
+        await client.initialize("https://api.example")
+
+        try:
+            await client.initialize("https://api.example", transport_guard=guard)
+
+            assert guard.admit.call_args.args[0].accepts_context is probed
+
+        finally:
+            await client.close()
+
+    async def test_a_later_guard_probes_again_once_it_names_the_opening_anchors(self) -> None:
+        between = MagicMock(policy=TransportPolicy(ca_file="/etc/later-ca.pem"))
+        between.policy_for.side_effect = lambda target: between.policy
+        between.changing.side_effect = None
+        between.evidence = None
+        later = MagicMock(policy=TransportPolicy())
+        later.policy_for.side_effect = lambda target: later.policy
+        later.evidence = None
+        client = HttpClient()
+        await client.initialize("https://api.example")
+
+        try:
+            await client.initialize("https://api.example", transport_guard=between)
+            await client.initialize("https://api.example", transport_guard=later)
+
+            assert later.admit.call_args.args[0].accepts_context is True
+
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        ("ca_file", "probed"),
+        [("/etc/later-ca.pem", False), (None, True)],
+        ids=["other-ca", "same-ca"],
+    )
+    async def test_a_destination_is_anchored_to_the_open_client_s_context(
+        self, ca_file: str | None, probed: bool
+    ) -> None:
+        guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+        guard.policy_for.side_effect = lambda target: guard.policy
+        guard.evidence = None
+        client = HttpClient()
+        await client.initialize("https://api.example")
+        await client.initialize("https://api.example", transport_guard=guard)
+
+        try:
+            await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+                httpx.Request("GET", "https://elsewhere.example/x")
+            )
+
+            assert guard.admit.call_args.args[0].accepts_context is probed
+
+        finally:
+            await client.close()
+
+    async def test_a_service_admitted_after_a_guard_swap_is_anchored_to_the_open_context(
+        self,
+    ) -> None:
+        guard = MagicMock(policy=TransportPolicy(ca_file="/etc/later-ca.pem"))
+        guard.policy_for.side_effect = lambda target: guard.policy
+        guard.evidence = None
+        client = HttpClient()
+        await client.initialize("https://api.example")
+        await client.initialize("https://api.example", transport_guard=guard)
+
+        try:
+            client.admit_service("https://svc.example", target="http_service:svc")
+
+            assert guard.admit.call_args.args[0].accepts_context is False
+
+        finally:
+            await client.close()
