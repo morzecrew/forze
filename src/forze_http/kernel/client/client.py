@@ -876,6 +876,16 @@ class HttpClient(HttpClientPort):
 
         return self.__built_with.policy_for(self.__target)
 
+    def __context_policy(self, context: ssl.SSLContext | None) -> TransportPolicy:
+        """The policy that built *context*: a held lane's own, else the open client's."""
+
+        shared = self.__shared_policy()
+
+        return next(
+            (policy for _, held, policy in self.__held.values() if held is context),
+            shared,
+        )
+
     def __adopt(self, guard: TransportGuard, target: str, generation: int) -> None:
         """Judge the open legs with *guard*, the client's own under *target*, then admit every
         destination with it from then on. Where it refuses one, the guard stays as it was and
@@ -893,22 +903,31 @@ class HttpClient(HttpClientPort):
         if self.__base_url is not None:
             legs.insert(0, (self.__base_url, target))
 
-        prepared: list[tuple[str, str, ssl.SSLContext | None, TransportLeg]] = []
+        admitted_before = set(self.__admitted)
+        prepared: list[tuple[str, str, ssl.SSLContext | None, TransportLeg, bool]] = []
 
         for url, leg_target in legs:
             context = self.__service_context(leg_target)
-            prepared.append((url, leg_target, context, self.__leg(url, leg_target, context, guard)))
+            leg = self.__leg(url, leg_target, context, guard)
+            service = (url, leg_target)
+            established = service in self.__services and service in admitted_before
+            skipped = established and (
+                guard.policy.ca_file != self.__context_policy(context).ca_file
+            )
+            prepared.append((url, leg_target, context, leg, skipped))
 
         refusal_legs = len(prepared)
 
         for url, leg_target, context in self.__destinations:
             adopted_target = target if leg_target == previous_target else leg_target
+            skipped = guard.policy.ca_file != self.__context_policy(context).ca_file
             prepared.append(
                 (
                     url,
                     adopted_target,
                     context,
                     self.__leg(url, adopted_target, context, guard),
+                    skipped,
                 )
             )
 
@@ -916,18 +935,25 @@ class HttpClient(HttpClientPort):
 
         try:
             with previous.changing(guard):
-                for _, _, _, leg in prepared:
-                    guard.check(leg)
+                for _, _, _, leg, skipped in prepared:
+                    if not skipped:
+                        guard.check(leg)
 
                 if guard is not previous:
                     previous.forget(id(self))
 
-                for _, _, context, leg in prepared:
+                for _, _, context, leg, skipped in prepared:
+                    if skipped:
+                        continue
+
                     guard.admit(leg, owner=id(self), context=context)
 
         except BaseException as error:
             if isinstance(error, CoreException) and error.code == TRANSPORT_REFUSED:
-                for index, (url, leg_target, _, _) in enumerate(prepared[:refusal_legs]):
+                for index, (url, leg_target, _, _, skipped) in enumerate(prepared[:refusal_legs]):
+                    if skipped:
+                        continue
+
                     if any(
                         each[:2] == (url, leg_target) and each[2] is guard
                         for each in self.__refused
@@ -946,7 +972,11 @@ class HttpClient(HttpClientPort):
 
         # The legs admitted here, and the client's own base under its replacement target,
         # supersede their refusals; a rolled-back service keeps its refusal until re-admitted.
-        admitted_legs = {(url, leg_target) for url, leg_target in legs}
+        admitted_legs = {
+            (url, leg_target)
+            for url, leg_target, _, _, skipped in prepared[:refusal_legs]
+            if not skipped
+        }
         self.__refused = [
             each
             for each in self.__refused
