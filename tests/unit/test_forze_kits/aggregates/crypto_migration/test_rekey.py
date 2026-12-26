@@ -978,6 +978,34 @@ async def test_rekey_down_refuses_unmapped_scoped_rows_even_when_key_absent() ->
         str(row_b.id): "nameB",
     }
 
+    store, _ = _store()
+    await _create(store, key_id=TARGET_A, key_instance="yc:aa1")
+    await _create(store, key_id=TARGET_B, key_instance="yc:bb2")
+    same_folder = f"yc:{A}:nameB-renamed"
+    scoped_mapping = await rekey_retirement_rows(
+        store,
+        assignments={TARGET_A: "nameA", TARGET_B: same_folder},
+        dry_run=False,
+    )
+    assert {item.reason for item in scoped_mapping.conflicts} == {
+        "unmapped_scoped_row"
+    }
+    assert scoped_mapping.rekeyed == 0
+    assert {row.key_id for row in await _all(store)} == {TARGET_A, TARGET_B}
+
+    row_b = next(row for row in await _all(store) if row.key_id == TARGET_B)
+    scoped_override = await rekey_retirement_rows(
+        store,
+        assignments={TARGET_A: "nameA"},
+        row_assignments={str(row_b.id): same_folder},
+        dry_run=False,
+    )
+    assert {item.reason for item in scoped_override.conflicts} == {
+        "unmapped_scoped_row"
+    }
+    assert scoped_override.rekeyed == 0
+    assert {row.key_id for row in await _all(store)} == {TARGET_A, TARGET_B}
+
 
 @pytest.mark.parametrize("operation", ["insert", "delete", "move"])
 async def test_rekey_rerun_revalidates_expected_inventory(operation: str) -> None:

@@ -444,11 +444,13 @@ def _check_reverse_coverage(
         folder = _yc_folder(row.key_id)
         if folder is None or folder not in operator_folders:
             continue
-        if str(row.id) in overrides or row.key_id in mapping:
+        row_id = str(row.id)
+        target = overrides[row_id] if row_id in overrides else mapping.get(row.key_id or "")
+        if target and _yc_folder(target) is None:
             continue
         _add_conflict(
             conflicts,
-            row_id=str(row.id),
+            row_id=row_id,
             key_id=row.key_id,
             reason="unmapped_scoped_row",
         )
