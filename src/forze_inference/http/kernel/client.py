@@ -20,6 +20,7 @@ from forze.application.contracts.transport import (
     env_proxied_schemes,
     url_leg,
 )
+from forze.application.contracts.transport.evidence import MAX_ORIGINS
 from forze.base.exceptions import exc
 from forze.base.logging import get_logger
 from forze.base.primitives import GuardedLifecycle
@@ -349,6 +350,10 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 owner=id(self),
                 context=self.__verify,
             )
+
+            if key not in self.__destinations and len(self.__destinations) >= MAX_ORIGINS:
+                return
+
             self.__destinations[key] = str(url)
 
     # ....................... #
