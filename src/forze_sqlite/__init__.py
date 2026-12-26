@@ -27,10 +27,11 @@ from .execution import (
     SqliteClientDepKey,
     SqliteDepsModule,
     SqliteShutdownHook,
+    reseal_sqlite_store,
     sqlite_counter_purge_lifecycle_step,
     sqlite_lifecycle_step,
 )
-from .kernel import SqliteClient, SqliteStore, safe_file_stem
+from .kernel import ResealReport, ResealUnreadable, SqliteClient, SqliteStore, safe_file_stem
 
 # ----------------------- #
 
@@ -52,6 +53,9 @@ __all__ = [
     "SqliteCounter",
     "SqliteShutdownHook",
     "sqlite_lifecycle_step",
+    "reseal_sqlite_store",
+    "ResealReport",
+    "ResealUnreadable",
     "SQLITE_CLIENT_CAPABILITY",
     "sqlite_counter_purge_lifecycle_step",
     "safe_file_stem",

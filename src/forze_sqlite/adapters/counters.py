@@ -29,7 +29,13 @@ from forze.base.exceptions import CoreException, exc
 from forze.base.primitives import utcnow
 
 from ..kernel.payload import decode_payload, encode_payload
-from ..kernel.sealed import ROW_UNREADABLE_CODE, SealedFile, token_ref
+from ..kernel.sealed import (
+    ROW_UNREADABLE_CODE,
+    ResealReport,
+    ResealUnreadable,
+    SealedFile,
+    token_ref,
+)
 
 # ----------------------- #
 
@@ -58,6 +64,85 @@ class SqliteCountersFile(SealedFile):
         "CREATE INDEX counters_expiry ON counters (expires_at) WHERE expires_at IS NOT NULL",
     )
 
+    # ....................... #
+
+    async def reseal(
+        self,
+        cipher: BytesCipherPort,
+        lockable: LockableKeyManagementPort | None = None,
+    ) -> ResealReport:
+        """Re-seal this file's token key and every counter row under the keyring's current key.
+
+        The token key and every row are opened and written again in one transaction; each
+        row keeps its ref, expiry, AAD and original plaintext bytes. A row that does not
+        open is reported and left untouched. A missing file is left missing.
+
+        :raises CoreException: the keyring's ``core.crypto.locked`` while keys are locked; a
+            key-id or infrastructure failure; ``unavailable``
+            (``sqlite_store_unopenable``) for a file that does not open.
+        """
+        if not self.path.exists():
+            return ResealReport(resealed=0, unreadable=())
+
+        key = await self.ready(cipher, lockable)
+        unreadable: list[ResealUnreadable] = []
+        resealed = 0
+
+        async with self.transaction():
+            await self.reseal_token_key(cipher, key)
+            rows = await self.fetch(
+                lambda conn: conn.execute(
+                    "SELECT spec, ref, blob FROM counters ORDER BY spec, ref"
+                ).fetchall()
+            )
+
+            for spec, ref, blob in rows:
+                if (
+                    not isinstance(spec, str)
+                    or not isinstance(ref, bytes)
+                    or not isinstance(blob, bytes)
+                ):
+                    unreadable.append(self._reseal_unreadable(spec, ref, ROW_UNREADABLE_CODE))
+                    continue
+
+                aad = self.aad("counter", spec, ref.hex())
+
+                try:
+                    payload = await cipher.decrypt(blob, aad=aad, tenant=None)
+
+                except CoreException as error:
+                    if not unopenable(error):
+                        raise
+
+                    unreadable.append(self._reseal_unreadable(spec, ref, error.code))
+                    continue
+
+                try:
+                    _check_counter_payload(payload)
+
+                except ValueError:
+                    unreadable.append(self._reseal_unreadable(spec, ref, ROW_UNREADABLE_CODE))
+                    continue
+
+                new_blob = await cipher.encrypt(payload, tenant=None, aad=aad)
+
+                def update(
+                    conn: sqlite3.Connection,
+                    *,
+                    spec: str = spec,
+                    ref: bytes = ref,
+                    new_blob: bytes = new_blob,
+                ) -> None:
+                    conn.execute(
+                        "UPDATE counters SET blob = ? WHERE spec = ? AND ref = ?",
+                        (new_blob, spec, ref),
+                    )
+
+                await self.run(update)
+                resealed += 1
+
+        return ResealReport(resealed=resealed, unreadable=tuple(unreadable))
+
 
 # ....................... #
 
@@ -70,6 +155,23 @@ def _deadline_ms(at: datetime) -> int:
     # Rounded up: a deadline floored to its millisecond could fall at the millisecond the
     # write runs in, where reads and the sweep already count the counter as lapsed.
     return -((_EPOCH - at) // _MS)
+
+
+# ....................... #
+
+
+def _check_counter_payload(payload: bytes) -> None:
+    """Validate a decrypted counter payload's suffix and value shape."""
+
+    try:
+        decoded = decode_payload(payload)
+        suffix, value = decoded["suffix"], decoded["value"]
+
+    except (ValueError, KeyError) as error:
+        raise ValueError("its payload is malformed") from error
+
+    if type(value) is not int or not (suffix is None or isinstance(suffix, str)):
+        raise ValueError("its payload is malformed")
 
 
 # ....................... #

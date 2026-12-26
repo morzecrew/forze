@@ -61,7 +61,14 @@ from forze.domain.constants import ID_FIELD, REV_FIELD
 from forze.domain.models import BaseDTO, Document
 
 from ..kernel.payload import decode_payload, encode_payload
-from ..kernel.sealed import ROW_UNREADABLE_CODE, SealedFile, id_ref, ref_id
+from ..kernel.sealed import (
+    ROW_UNREADABLE_CODE,
+    ResealReport,
+    ResealUnreadable,
+    SealedFile,
+    id_ref,
+    ref_id,
+)
 
 # ----------------------- #
 
@@ -89,6 +96,96 @@ class SqliteDocumentsFile(SealedFile):
             PRIMARY KEY (spec, ref)
         ) WITHOUT ROWID""",
     )
+
+    # ....................... #
+
+    async def reseal(
+        self,
+        cipher: BytesCipherPort,
+        lockable: LockableKeyManagementPort | None = None,
+    ) -> ResealReport:
+        """Re-seal this file's token key and every document row under the keyring's current key.
+
+        The token key and every row are opened and written again in one transaction; each
+        row keeps its ref, AAD and original plaintext bytes. A row that does not open is
+        reported and left untouched. A missing file is left missing.
+
+        :raises CoreException: the keyring's ``core.crypto.locked`` while keys are locked; a
+            key-id or infrastructure failure; ``unavailable``
+            (``sqlite_store_unopenable``) for a file that does not open.
+        """
+        if not self.path.exists():
+            return ResealReport(resealed=0, unreadable=())
+
+        key = await self.ready(cipher, lockable)
+        unreadable: list[ResealUnreadable] = []
+        resealed = 0
+
+        async with self.transaction():
+            await self.reseal_token_key(cipher, key)
+            rows = await self.fetch(
+                lambda conn: conn.execute(
+                    "SELECT spec, ref, blob FROM documents ORDER BY spec, ref"
+                ).fetchall()
+            )
+
+            for spec, ref, blob in rows:
+                if (
+                    not isinstance(spec, str)
+                    or not isinstance(ref, bytes)
+                    or not isinstance(blob, bytes)
+                ):
+                    unreadable.append(self._reseal_unreadable(spec, ref, ROW_UNREADABLE_CODE))
+                    continue
+
+                try:
+                    record_id = ref_id(key, spec, ref)
+
+                except Exception as error:
+                    # ref_id raises InvalidTag (a bare Exception) or ValueError for a bad ref.
+                    if not isinstance(error, ValueError) and type(error).__name__ != "InvalidTag":
+                        raise
+
+                    unreadable.append(self._reseal_unreadable(spec, ref, ROW_UNREADABLE_CODE))
+                    continue
+
+                aad = self.aad("doc", spec, str(record_id))
+
+                try:
+                    payload = await cipher.decrypt(blob, aad=aad, tenant=None)
+
+                except CoreException as error:
+                    if not unopenable(error):
+                        raise
+
+                    unreadable.append(self._reseal_unreadable(spec, ref, error.code))
+                    continue
+
+                try:
+                    decode_payload(payload)
+
+                except ValueError:
+                    unreadable.append(self._reseal_unreadable(spec, ref, ROW_UNREADABLE_CODE))
+                    continue
+
+                new_blob = await cipher.encrypt(payload, tenant=None, aad=aad)
+
+                def update(
+                    conn: sqlite3.Connection,
+                    *,
+                    spec: str = spec,
+                    ref: bytes = ref,
+                    new_blob: bytes = new_blob,
+                ) -> None:
+                    conn.execute(
+                        "UPDATE documents SET blob = ? WHERE spec = ? AND ref = ?",
+                        (new_blob, spec, ref),
+                    )
+
+                await self.run(update)
+                resealed += 1
+
+        return ResealReport(resealed=resealed, unreadable=tuple(unreadable))
 
 
 # ....................... #
