@@ -26,6 +26,7 @@ from forze.application.contracts.transport import (
     CHAIN_OFF,
     FLOOR_BELOW,
     HOSTNAME_OFF,
+    KEX_UNMET,
     PLAINTEXT,
     TRANSPORT_REFUSED,
     UNDETERMINED,
@@ -68,6 +69,30 @@ def _evidence() -> TransportEvidence:
         evidence_ttl=timedelta(minutes=15),
     )
     return TransportEvidence(ledger=ledger, policy=policy)
+
+
+def _strict_evidence() -> tuple[TransportGuard, TransportEvidence, InMemoryCryptoEvidenceLedger]:
+    ledger = InMemoryCryptoEvidenceLedger(ttl=timedelta(minutes=15))
+    kex = CryptoRequirement(
+        id="transport.kex",
+        purpose=CryptoPurpose.TRANSPORT,
+        permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+    )
+    evidence = TransportEvidence(
+        ledger=ledger,
+        policy=CryptoPolicy(
+            name="app/1",
+            requirements=(kex,),
+            mode="enforce",
+            evidence_ttl=timedelta(minutes=15),
+        ),
+    )
+    guard = TransportGuard(
+        policy=TransportPolicy(enforce=True),
+        evidence=evidence,
+        production=True,
+    )
+    return guard, evidence, ledger
 
 
 @pytest.fixture
@@ -379,6 +404,86 @@ class TestTheOwner:
 
         assert evidence._targets[_TARGET].sources == before
         assert manager._FanoutRedisManager__guard is previous  # type: ignore[attr-defined]
+
+
+class TestStrictRefusalIsAtomic:
+    def test_a_refused_strict_init_leaves_no_owner_source(self, connected: MagicMock) -> None:
+        strict, evidence, ledger = _strict_evidence()
+
+        with pytest.raises(CoreException) as caught:
+            FanoutRedisManager("rediss://cache.example/0", transport_guard=strict)
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details == {"target": _TARGET, "rules": [KEX_UNMET]}
+        target = evidence._targets.get(_TARGET)
+        assert target is None or not [key for key in target.sources if key[1] == "leg"]
+        assert ledger.current(_TARGET, CryptoPurpose.TRANSPORT) is None
+
+    def test_a_refused_strict_first_adopt_keeps_evidence_and_manager_state(
+        self, connected: MagicMock
+    ) -> None:
+        strict, evidence, ledger = _strict_evidence()
+        FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        before_sources = dict(evidence._targets[_TARGET].sources)
+        before_record = ledger.current(_TARGET, CryptoPurpose.TRANSPORT)
+        manager = FanoutRedisManager("rediss://cache.example/0")
+        before_options = dict(manager.redis_options)
+
+        with pytest.raises(CoreException) as caught:
+            manager.adopt_transport_guard(strict)
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert evidence._targets[_TARGET].sources == before_sources
+        assert manager._FanoutRedisManager__guard is None  # type: ignore[attr-defined]
+        assert manager.redis_options == before_options
+        assert ledger.current(_TARGET, CryptoPurpose.TRANSPORT) is before_record
+
+    def test_a_refused_strict_reconnect_keeps_evidence_and_options(
+        self, connected: MagicMock
+    ) -> None:
+        strict, evidence, ledger = _strict_evidence()
+        manager = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        manager._redis_connect()
+        before_sources = dict(evidence._targets[_TARGET].sources)
+        before_record = ledger.current(_TARGET, CryptoPurpose.TRANSPORT)
+        before_options = dict(manager.redis_options)
+        manager._FanoutRedisManager__guard = strict  # type: ignore[attr-defined]
+
+        with pytest.raises(CoreException) as caught:
+            manager._redis_connect()
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert evidence._targets[_TARGET].sources == before_sources
+        assert manager._FanoutRedisManager__guard is strict  # type: ignore[attr-defined]
+        assert manager.redis_options == before_options
+        assert ledger.current(_TARGET, CryptoPurpose.TRANSPORT) is before_record
+
+    def test_a_refused_strict_init_beside_a_live_manager_keeps_its_source(
+        self, connected: MagicMock
+    ) -> None:
+        strict, evidence, ledger = _strict_evidence()
+        first = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        first_owner = first._FanoutRedisManager__owner  # type: ignore[attr-defined]
+        before_sources = dict(evidence._targets[_TARGET].sources)
+        first_key = next(
+            key for key in before_sources if key[0] is first_owner and key[1] == "leg"
+        )
+        before_record = ledger.current(_TARGET, CryptoPurpose.TRANSPORT)
+
+        with pytest.raises(CoreException) as caught:
+            FanoutRedisManager("rediss://cache.example/0", transport_guard=strict)
+
+        assert caught.value.details == {"target": _TARGET, "rules": [KEX_UNMET]}
+        sources = evidence._targets[_TARGET].sources
+        assert {key[0] for key in sources if key[1] == "leg"} == {first_owner}
+        assert sources[first_key] is before_sources[first_key]
+        assert ledger.current(_TARGET, CryptoPurpose.TRANSPORT) is before_record
 
 
 # ....................... #

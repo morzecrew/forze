@@ -47,9 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A failed transport-evidence transaction restores a recreated target's original scope, implementation and routing.** A target the rolled-back transaction dropped and re-admitted with other facts no longer keeps the new facts; a concurrently recreated target keeps that actor's facts (#1262).
 
-- **Socket.IO backplane managers own their Redis transport leg, adopting a guard drops the previous owner's evidence, and a refused adoption leaves the guard and Redis options unchanged.** Two managers on one origin no longer share an ownerless source (#1262).
+- **Socket.IO backplane managers own their Redis transport leg, adopting a guard drops the previous owner's evidence, and a refused admission leaves the guard, Redis options and evidence unchanged.** Two managers on one origin no longer share an ownerless source (#1262).
 
-- **The HTTP client keeps at most 256 destination origins per target and stores them without userinfo.** Destinations past the cap are still judged on each request; credentials never reach the recorded origin (#1262).
+- **The HTTP client keeps at most 256 destination origins per target and stores them without userinfo, preserving IPv6/IPvFuture brackets and explicit ports including 0.** Destinations past the cap are still judged on each request; credentials never reach the recorded origin (#1262).
 
 - **HTTP and inference clients stop claiming context support when a new guard names another CA file.** Every admission, including per-request destinations and services, clears it where the open client's context was built with a different CA (#1262).
 

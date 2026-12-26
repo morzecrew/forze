@@ -5,7 +5,7 @@ from __future__ import annotations
 import socket
 from typing import Any
 from unittest.mock import MagicMock
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -31,7 +31,7 @@ from forze_http.execution.deps.configs import HttpServiceConfig
 from forze_http.execution.deps.factories import ConfigurableHttpService
 from forze_http.execution.deps.module import HttpDepsModule
 from forze_http.kernel.client import HttpClient, HttpRoutingCredentials, RoutedHttpClient
-from forze_http.kernel.client.client import _origin_url
+from forze_http.kernel.client.client import _origin_url, _redact_url
 from forze_http.kernel.client.port import HttpClientPort
 from forze_http.kernel.client.transport import leg, policy_verify
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
@@ -255,6 +255,99 @@ class TestDestinations:
         assert urlsplit(origin).hostname == "2001:db8::1"
         assert urlsplit(origin).port == 8443
         assert _origin_url("https://user@[2001:db8::1]/v1") == "https://[2001:db8::1]"
+
+    @pytest.mark.parametrize(
+        ("url", "redacted", "origin"),
+        [
+            (
+                "https://user:secret@api.example.com:8443/v1?key=k",
+                "https://api.example.com:8443/v1?key=k",
+                "https://api.example.com:8443",
+            ),
+            (
+                "https://api.example.com:8443/v1",
+                "https://api.example.com:8443/v1",
+                "https://api.example.com:8443",
+            ),
+            ("https://:@api.example.com/x", "https://api.example.com/x", "https://api.example.com"),
+            (
+                "https://user@api.example.com:0/x",
+                "https://api.example.com:0/x",
+                "https://api.example.com:0",
+            ),
+            (
+                "https://user:secret@[2001:db8::1]:8443/v1?key=k",
+                "https://[2001:db8::1]:8443/v1?key=k",
+                "https://[2001:db8::1]:8443",
+            ),
+            (
+                "https://user@[2001:db8::1]/x",
+                "https://[2001:db8::1]/x",
+                "https://[2001:db8::1]",
+            ),
+            (
+                "http://user:pass@[v1.fe80::a+en1]:8080/p?q=1#f",
+                "http://[v1.fe80::a+en1]:8080/p?q=1#f",
+                "http://[v1.fe80::a+en1]:8080",
+            ),
+            ("https://@api.example.com/x", "https://api.example.com/x", "https://api.example.com"),
+            (
+                "https://user:@api.example.com/x",
+                "https://api.example.com/x",
+                "https://api.example.com",
+            ),
+            (
+                "https://:pass@api.example.com/x",
+                "https://api.example.com/x",
+                "https://api.example.com",
+            ),
+            (
+                "https://user:pass@api.example.com:443/x",
+                "https://api.example.com:443/x",
+                "https://api.example.com:443",
+            ),
+            (
+                "ftp://user:pass@ftp.example.com:2121/pub/file.txt",
+                "ftp://ftp.example.com:2121/pub/file.txt",
+                "ftp://ftp.example.com:2121",
+            ),
+            ("relative/path?x=1#frag", "relative/path?x=1#frag", ""),
+            (
+                "https://User:Pass@API.Example.COM:8443/Path?q=1#Frag",
+                "https://API.Example.COM:8443/Path?q=1#Frag",
+                "https://API.Example.COM:8443",
+            ),
+            (
+                "https://user:pass@api.example.com/a@b?q=c@d#e@f",
+                "https://api.example.com/a@b?q=c@d#e@f",
+                "https://api.example.com",
+            ),
+        ],
+    )
+    def test_the_authority_strips_all_userinfo_textually(
+        self, url: str, redacted: str, origin: str
+    ) -> None:
+        parts = urlsplit(url)
+        authority = parts.netloc.rpartition("@")[2] if "@" in parts.netloc else parts.netloc
+
+        assert _redact_url(url) == redacted
+        assert _redact_url(url) == urlunsplit(
+            (parts.scheme, authority, parts.path, parts.query, parts.fragment)
+        )
+        assert _origin_url(url) == origin
+        assert _origin_url(url) == urlunsplit((parts.scheme, authority, "", "", ""))
+
+    def test_redact_url_checks_edge_inputs(self) -> None:
+        assert _redact_url(None) is None
+        assert _redact_url("") == ""
+        assert _redact_url("https://u:p@h:0/p?q") == "https://h:0/p?q"
+        assert _redact_url("https://:@h/p") == "https://h/p"
+
+        with pytest.raises(ValueError):
+            _redact_url("https://[::1")
+
+        with pytest.raises(ValueError):
+            _origin_url("https://[::1")
 
     async def test_destinations_stop_at_the_origin_cap(self) -> None:
         recorder = _LegRecorder()

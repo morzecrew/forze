@@ -213,8 +213,11 @@ class FanoutRedisManager(AsyncRedisManager, FanoutManager):
 
         if previous is None:
             options, leg = _backplane_leg(self.redis_url, self.__options, guard.policy)
-            guard.check(leg)
-            guard.admit(leg, owner=self.__owner)
+
+            with guard.changing(guard):
+                guard.check(leg)
+                guard.admit(leg, owner=self.__owner)
+
             self.redis_options = options
             self.__guard = guard
             return
@@ -243,7 +246,10 @@ class FanoutRedisManager(AsyncRedisManager, FanoutManager):
     def __admit(self) -> None:
         guard = self.__guard or DEFAULT_TRANSPORT_GUARD
         options, leg = _backplane_leg(self.redis_url, self.__options, guard.policy)
-        guard.admit(leg, owner=self.__owner)
+
+        with guard.changing(guard):
+            guard.admit(leg, owner=self.__owner)
+
         self.redis_options = options
 
 

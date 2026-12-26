@@ -72,17 +72,11 @@ def _redact_url(url: str | None) -> str | None:
 
     parts = urlsplit(url)
 
-    if not (parts.username or parts.password):
+    if "@" not in parts.netloc:
         return url
 
-    host = parts.hostname or ""
-
-    if ":" in host:
-        host = f"[{host}]"
-
-    netloc = f"{host}:{parts.port}" if parts.port else host
-
-    return urlunsplit(parts._replace(netloc=netloc))
+    hostinfo = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=hostinfo))
 
 
 # ....................... #
