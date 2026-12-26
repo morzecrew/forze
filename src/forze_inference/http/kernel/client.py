@@ -124,6 +124,17 @@ def endpoint_leg(
     )
 
 
+def _anchored(leg: TransportLeg, guard: TransportGuard, built_with: TransportGuard) -> TransportLeg:
+    """*leg* admitted under *guard*, clearing ``accepts_context`` where *guard*'s policy names
+    another CA file than the open client's context was built with (RFC 0112 row 35, extending
+    row 25; RFC 0111 row 14)."""
+
+    return attrs.evolve(
+        leg,
+        accepts_context=leg.accepts_context and guard.policy.ca_file == built_with.policy.ca_file,
+    )
+
+
 # ....................... #
 
 
@@ -265,14 +276,22 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 if self.__client is None or self.__leg is None:
                     return
 
-                leg = attrs.evolve(self.__leg, target=transport_target)
+                leg = _anchored(
+                    attrs.evolve(self.__leg, target=transport_target),
+                    adopted_guard,
+                    self.__built_with,
+                )
                 origin_legs = [
-                    endpoint_leg(
-                        url,
-                        target=transport_target,
-                        guard=self.__built_with,
-                        injected=self.__injected,
-                        proxied_schemes=self.__proxied,
+                    _anchored(
+                        endpoint_leg(
+                            url,
+                            target=transport_target,
+                            guard=self.__built_with,
+                            injected=self.__injected,
+                            proxied_schemes=self.__proxied,
+                        ),
+                        adopted_guard,
+                        self.__built_with,
                     )
                     for url in self.__destinations.values()
                 ]
@@ -312,7 +331,7 @@ class InferenceHttpClient(InferenceHttpClientPort):
                 proxied_schemes=self.__proxied,
             )
             self.__guard.admit(
-                leg,
+                _anchored(leg, self.__guard, self.__built_with),
                 owner=id(self),
                 context=self.__verify,
             )

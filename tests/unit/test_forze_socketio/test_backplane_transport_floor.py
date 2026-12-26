@@ -4,6 +4,7 @@ connect."""
 from __future__ import annotations
 
 import ssl
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -15,6 +16,12 @@ from socketio.async_redis_manager import AsyncRedisManager
 import forze_redis.kernel.transport as redis_transport
 import forze_socketio._redis_transport as backplane_transport
 import forze_socketio.gateway_lifecycle as gateway_lifecycle
+from forze.application.contracts.crypto import (
+    CryptoPolicy,
+    CryptoPurpose,
+    CryptoRequirement,
+    SuiteId,
+)
 from forze.application.contracts.transport import (
     CHAIN_OFF,
     FLOOR_BELOW,
@@ -23,10 +30,12 @@ from forze.application.contracts.transport import (
     TRANSPORT_REFUSED,
     UNDETERMINED,
     TlsFloor,
+    TransportEvidence,
     TransportGuard,
     TransportPolicy,
 )
 from forze.application.execution import DepsRegistry, ExecutionRuntime
+from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
 from forze.base.exceptions import CoreException
 from forze_kits.integrations.realtime import realtime_inbox_spec, realtime_stream_spec
 from forze_mock import MockDepsModule
@@ -43,6 +52,22 @@ from tests.support.tls_peer import Pki, TlsPeer, make_pki
 
 _ENFORCING = TransportGuard(policy=TransportPolicy(enforce=True), production=True)
 _TARGET = "forze_socketio:FanoutRedisManager"
+
+
+def _evidence() -> TransportEvidence:
+    ledger = InMemoryCryptoEvidenceLedger(ttl=timedelta(minutes=15))
+    kex = CryptoRequirement(
+        id="transport.kex",
+        purpose=CryptoPurpose.TRANSPORT,
+        permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+    )
+    policy = CryptoPolicy(
+        name="app/1",
+        requirements=(kex,),
+        mode="report",
+        evidence_ttl=timedelta(minutes=15),
+    )
+    return TransportEvidence(ledger=ledger, policy=policy)
 
 
 @pytest.fixture
@@ -254,6 +279,92 @@ class TestWhereItIsAdmitted:
 
         assert caught.value.details == {"target": _TARGET, "rules": [PLAINTEXT]}
         assert step.startup.task is None  # type: ignore[attr-defined]
+
+
+class TestTheOwner:
+    def test_each_manager_admits_its_leg_with_its_own_owner(
+        self, connected: MagicMock
+    ) -> None:
+        evidence = _evidence()
+        first = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        second = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+
+        sources = [key for key in evidence._targets[_TARGET].sources if key[1] == "leg"]
+        owners = {
+            first._FanoutRedisManager__owner,  # type: ignore[attr-defined]
+            second._FanoutRedisManager__owner,  # type: ignore[attr-defined]
+        }
+
+        assert len(sources) == 2
+        assert {key[0] for key in sources} == owners
+
+    def test_adopting_a_guard_forgets_the_previous_owner_s_evidence(
+        self, connected: MagicMock
+    ) -> None:
+        evidence = _evidence()
+        manager = FanoutRedisManager(
+            "rediss://cache.example/0", transport_guard=TransportGuard(evidence=evidence)
+        )
+        owner = manager._FanoutRedisManager__owner  # type: ignore[attr-defined]
+        key = (owner, "leg", ("cache.example", 6379))
+        before = evidence._targets[_TARGET].sources[key]
+
+        manager.adopt_transport_guard(TransportGuard(evidence=evidence))
+
+        sources = evidence._targets[_TARGET].sources
+
+        assert list(sources) == [key]
+        assert sources[key] is not before
+
+    def test_adopting_the_first_guard_admits_with_the_owner(self, connected: MagicMock) -> None:
+        evidence = _evidence()
+        manager = FanoutRedisManager("rediss://cache.example/0")
+        guard = TransportGuard(evidence=evidence)
+
+        manager.adopt_transport_guard(guard)
+
+        owner = manager._FanoutRedisManager__owner  # type: ignore[attr-defined]
+        key = (owner, "leg", ("cache.example", 6379))
+
+        assert list(evidence._targets[_TARGET].sources) == [key]
+        assert manager._FanoutRedisManager__guard is guard  # type: ignore[attr-defined]
+
+    def test_re_adopting_the_same_guard_keeps_the_owner_s_evidence(
+        self, connected: MagicMock
+    ) -> None:
+        evidence = _evidence()
+        guard = TransportGuard(evidence=evidence)
+        manager = FanoutRedisManager("rediss://cache.example/0", transport_guard=guard)
+        owner = manager._FanoutRedisManager__owner  # type: ignore[attr-defined]
+        key = (owner, "leg", ("cache.example", 6379))
+        before = evidence._targets[_TARGET].sources[key]
+
+        manager.adopt_transport_guard(guard)
+
+        assert evidence._targets[_TARGET].sources[key] is before
+
+    def test_a_refused_adopted_guard_keeps_the_previous_owner_s_evidence(
+        self, connected: MagicMock
+    ) -> None:
+        evidence = _evidence()
+        previous = TransportGuard(evidence=evidence)
+        manager = FanoutRedisManager(
+            "rediss://cache.example/0?ssl_cert_reqs=none", transport_guard=previous
+        )
+        before = dict(evidence._targets[_TARGET].sources)
+        refusing = TransportGuard(
+            policy=TransportPolicy(enforce=True), production=True, evidence=evidence
+        )
+
+        with pytest.raises(CoreException):
+            manager.adopt_transport_guard(refusing)
+
+        assert evidence._targets[_TARGET].sources == before
+        assert manager._FanoutRedisManager__guard is previous  # type: ignore[attr-defined]
 
 
 # ....................... #

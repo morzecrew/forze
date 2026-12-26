@@ -22,6 +22,7 @@ from forze.application.contracts.transport import (
     url_leg,
 )
 from forze.application.contracts.transport import guard as guard_module
+from forze.application.contracts.transport.evidence import MAX_ORIGINS
 from forze.application.execution import Exempt, ProductionPosture, build_runtime
 from forze.base.exceptions import CoreException
 from forze_http import HttpClientDepKey, http_lifecycle_step
@@ -29,6 +30,7 @@ from forze_http.execution.deps.configs import HttpServiceConfig
 from forze_http.execution.deps.factories import ConfigurableHttpService
 from forze_http.execution.deps.module import HttpDepsModule
 from forze_http.kernel.client import HttpClient, HttpRoutingCredentials, RoutedHttpClient
+from forze_http.kernel.client.client import _origin_url
 from forze_http.kernel.client.port import HttpClientPort
 from forze_http.kernel.client.transport import leg, policy_verify
 from tests.support.tls_peer import Pki, TlsPeer, make_pki
@@ -63,6 +65,36 @@ def pki(tmp_path_factory: pytest.TempPathFactory) -> Pki:
 
 def _enforcing(**kwargs: Any) -> TransportGuard:
     return TransportGuard(policy=TransportPolicy(enforce=True, **kwargs), production=True)
+
+
+class _LegRecorder:
+    """An evidence double that records every leg admitted."""
+
+    def __init__(self) -> None:
+        self.legs: list[Any] = []
+
+    def strict_groups(self, target: str) -> tuple[str, ...] | None:
+        return None
+
+    def admitted(
+        self,
+        leg: Any,
+        transport: Any,
+        *,
+        tenant: Any = None,
+        owner: Any = None,
+        context: Any = None,
+        refusing: bool = False,
+        alternative: bool = False,
+    ) -> bool:
+        self.legs.append(leg)
+        return True
+
+    def forget(self, owner: Any) -> None:
+        pass
+
+    def forget_admitted(self, owner: Any) -> None:
+        pass
 
 
 # ....................... #
@@ -208,6 +240,41 @@ class TestTheClient:
 
 
 class TestDestinations:
+    def test_a_destination_origin_url_strips_userinfo(self) -> None:
+        assert (
+            _origin_url("https://user:secret@api.example.com:8443/v1?key=k")
+            == "https://api.example.com:8443"
+        )
+        assert _origin_url("https://api.example.com:8443/v1") == "https://api.example.com:8443"
+
+    async def test_destinations_stop_at_the_origin_cap(self) -> None:
+        recorder = _LegRecorder()
+        guard = TransportGuard(policy=TransportPolicy(), evidence=recorder)  # type: ignore[arg-type]
+        client = HttpClient()
+        await client.initialize(
+            "https://base.example",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            transport_guard=guard,
+            transport_target="forze_http:h",
+        )
+
+        try:
+            for index in range(MAX_ORIGINS + 1):
+                await client.request("GET", f"https://h{index}.example/x")
+
+            # The client's own leg, then every request was judged, past the cap too.
+            assert len(recorder.legs) == 1 + MAX_ORIGINS + 1
+            assert recorder.legs[-1].host == f"h{MAX_ORIGINS}.example"
+            destinations = client._HttpClient__destinations  # type: ignore[attr-defined]
+            origins = [entry[0] for entry in destinations]
+            assert len(origins) == MAX_ORIGINS
+            assert "https://h0.example" in origins
+            assert f"https://h{MAX_ORIGINS - 1}.example" in origins
+            assert f"https://h{MAX_ORIGINS}.example" not in origins
+
+        finally:
+            await client.close()
+
     async def test_a_destination_keeps_the_proxy_the_client_was_built_with(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -790,3 +857,88 @@ class TestAnOpenClient:
             await client.close()
 
         assert caught.value.details == {"target": "forze_http:h", "rules": [PLAINTEXT]}
+
+    @pytest.mark.parametrize(
+        ("ca_file", "probed"),
+        [("/etc/later-ca.pem", False), (None, True)],
+        ids=["other-ca", "same-ca"],
+    )
+    async def test_a_later_guard_probes_only_on_the_open_client_s_anchors(
+        self, ca_file: str | None, probed: bool
+    ) -> None:
+        guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+        guard.policy_for.side_effect = lambda target: guard.policy
+        guard.evidence = None
+        client = HttpClient()
+        await client.initialize("https://api.example")
+
+        try:
+            await client.initialize("https://api.example", transport_guard=guard)
+
+            assert guard.admit.call_args.args[0].accepts_context is probed
+
+        finally:
+            await client.close()
+
+    async def test_a_later_guard_probes_again_once_it_names_the_opening_anchors(self) -> None:
+        between = MagicMock(policy=TransportPolicy(ca_file="/etc/later-ca.pem"))
+        between.policy_for.side_effect = lambda target: between.policy
+        between.changing.side_effect = None
+        between.evidence = None
+        later = MagicMock(policy=TransportPolicy())
+        later.policy_for.side_effect = lambda target: later.policy
+        later.evidence = None
+        client = HttpClient()
+        await client.initialize("https://api.example")
+
+        try:
+            await client.initialize("https://api.example", transport_guard=between)
+            await client.initialize("https://api.example", transport_guard=later)
+
+            assert later.admit.call_args.args[0].accepts_context is True
+
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        ("ca_file", "probed"),
+        [("/etc/later-ca.pem", False), (None, True)],
+        ids=["other-ca", "same-ca"],
+    )
+    async def test_a_destination_is_anchored_to_the_open_client_s_context(
+        self, ca_file: str | None, probed: bool
+    ) -> None:
+        guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+        guard.policy_for.side_effect = lambda target: guard.policy
+        guard.evidence = None
+        client = HttpClient()
+        await client.initialize("https://api.example")
+        await client.initialize("https://api.example", transport_guard=guard)
+
+        try:
+            await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+                httpx.Request("GET", "https://elsewhere.example/x")
+            )
+
+            assert guard.admit.call_args.args[0].accepts_context is probed
+
+        finally:
+            await client.close()
+
+    async def test_a_service_admitted_after_a_guard_swap_is_anchored_to_the_open_context(
+        self,
+    ) -> None:
+        guard = MagicMock(policy=TransportPolicy(ca_file="/etc/later-ca.pem"))
+        guard.policy_for.side_effect = lambda target: guard.policy
+        guard.evidence = None
+        client = HttpClient()
+        await client.initialize("https://api.example")
+        await client.initialize("https://api.example", transport_guard=guard)
+
+        try:
+            client.admit_service("https://svc.example", target="http_service:svc")
+
+            assert guard.admit.call_args.args[0].accepts_context is False
+
+        finally:
+            await client.close()

@@ -270,3 +270,51 @@ async def test_a_destination_keeps_the_proxy_the_client_was_built_with(
 
     assert caught.value.details["target"] == "forze_inference:m"
     assert PLAINTEXT in caught.value.details["rules"]
+
+
+@pytest.mark.parametrize(
+    ("ca_file", "probed"),
+    [("/etc/later-ca.pem", False), (None, True)],
+    ids=["other-ca", "same-ca"],
+)
+async def test_a_later_guard_probes_only_on_the_open_client_s_anchors(
+    ca_file: str | None, probed: bool
+) -> None:
+    guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+    guard.policy_for.side_effect = lambda target: guard.policy
+    guard.evidence = None
+    client = InferenceHttpClient()
+    await client.initialize("https://models.example")
+    await client.initialize("https://models.example", transport_guard=guard)
+
+    try:
+        assert guard.admit.call_args.args[0].accepts_context is probed
+
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize(
+    ("ca_file", "probed"),
+    [("/etc/later-ca.pem", False), (None, True)],
+    ids=["other-ca", "same-ca"],
+)
+async def test_a_destination_is_anchored_to_the_open_client_s_context(
+    ca_file: str | None, probed: bool
+) -> None:
+    guard = MagicMock(policy=TransportPolicy(ca_file=ca_file))
+    guard.policy_for.side_effect = lambda target: guard.policy
+    guard.evidence = None
+    client = InferenceHttpClient()
+    await client.initialize("https://models.example")
+    await client.initialize("https://models.example", transport_guard=guard)
+
+    try:
+        await client._InferenceHttpClient__judge_destination(  # type: ignore[attr-defined]
+            httpx.Request("GET", "https://elsewhere.example/v1/score")
+        )
+
+        assert guard.admit.call_args.args[0].accepts_context is probed
+
+    finally:
+        await client.close()

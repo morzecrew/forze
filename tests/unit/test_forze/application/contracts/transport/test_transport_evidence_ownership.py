@@ -19,6 +19,7 @@ from forze.application.contracts.crypto import (
     CryptoPolicy,
     CryptoPurpose,
     CryptoRequirement,
+    CryptoScope,
     SuiteId,
 )
 from forze.application.contracts.transport import (
@@ -1228,6 +1229,36 @@ class TestTransactionIsolation:
 
         assert _sources(evidence, TARGET) == before_sources
         assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is before_record
+
+    def test_a_failed_transaction_restores_a_recreated_target_s_facts(self) -> None:
+        evidence, _ = _evidence()
+        tenant_leg = attrs.evolve(_leg(TARGET), stack="rustls")
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+
+        original = evidence._targets[TARGET]
+        assert (original.scope, original.implementation, original.routed) == (
+            CryptoScope.DEPLOYMENT,
+            "python-ssl",
+            False,
+        )
+
+        with pytest.raises(RuntimeError, match="refused"), evidence.transaction():
+            evidence.forget("client")
+            evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+            recreated = evidence._targets[TARGET]
+            assert (recreated.scope, recreated.implementation, recreated.routed) == (
+                CryptoScope.TENANT_STORAGE,
+                "rustls",
+                True,
+            )
+            raise RuntimeError("refused")
+
+        restored = evidence._targets[TARGET]
+        assert (restored.scope, restored.implementation, restored.routed) == (
+            CryptoScope.DEPLOYMENT,
+            "python-ssl",
+            False,
+        )
 
     def test_a_failed_transaction_keeps_a_concurrent_observation_and_syncs_it(self) -> None:
         evidence, ledger = _evidence()

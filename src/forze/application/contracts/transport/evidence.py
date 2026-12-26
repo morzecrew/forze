@@ -919,6 +919,12 @@ class TransportEvidence:
 
                 continue
 
+            # A target dropped and re-admitted inside the transaction keeps the facts it had
+            # before: one folded record, the least favourable (RFC 0112 row 11, design §5.2).
+            target.scope = before.scope
+            target.implementation = before.implementation
+            target.routed = before.routed
+
             if name in txn.overflow_touched:
                 target.overflow = before.overflow
 
