@@ -239,6 +239,20 @@ class TestWhereItIsAdmitted:
 
         connected.assert_not_called()
 
+    def test_a_refused_first_adopted_guard_leaves_the_manager_as_it_was(
+        self, connected: MagicMock
+    ) -> None:
+        manager = FanoutRedisManager("redis://cache.example/0", redis_options={"socket_timeout": 5})
+        before_options = dict(manager.redis_options)
+        assert manager._FanoutRedisManager__guard is None  # type: ignore[attr-defined]
+
+        with pytest.raises(CoreException):
+            manager.adopt_transport_guard(_ENFORCING)
+
+        assert manager._FanoutRedisManager__guard is None  # type: ignore[attr-defined]
+        assert manager.redis_options == before_options
+        connected.assert_not_called()
+
     def test_each_connect_is_admitted(self, connected: MagicMock) -> None:
         guard = MagicMock(policy=TransportPolicy())
         manager = FanoutRedisManager("rediss://cache.example/0", transport_guard=guard)

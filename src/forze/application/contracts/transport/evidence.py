@@ -242,6 +242,8 @@ class _Transaction:
 
     start_epochs: dict[str, int] = attrs.field(factory=dict[str, int])
     targets: dict[str, _TxnTarget] = attrs.field(factory=dict[str, _TxnTarget])
+    created_targets: dict[str, _Target] = attrs.field(factory=dict[str, _Target])
+    """Targets this transaction's own changes created, whose facts a rollback may restore."""
     sources: dict[tuple[str, _SourceKey], tuple[object, object]] = attrs.field(
         factory=dict[tuple[str, _SourceKey], tuple[object, object]]
     )
@@ -340,6 +342,9 @@ class TransportEvidence:
                     implementation=leg.stack,
                     routed=tenant is not None,
                 )
+
+                for txn in self._txn_stack():
+                    txn.created_targets[leg.target] = target
 
             groups = self.strict_groups(leg.target) if refusing else None
 
@@ -865,13 +870,17 @@ class TransportEvidence:
     def _rollback(self, txn: _Transaction) -> None:
         for name, before in txn.targets.items():
             if before.existed and name not in self._targets:
-                self._targets[name] = _Target(
+                restored_target = _Target(
                     scope=before.scope,
                     implementation=before.implementation,
                     routed=before.routed,
                     overflow=before.overflow,
                     lapses_at=before.lapses_at,
                 )
+                self._targets[name] = restored_target
+
+                for enclosing in self._txn_stack():
+                    enclosing.created_targets[name] = restored_target
 
         for (name, key), (old, written) in txn.sources.items():
             target = self._targets.get(name)
@@ -919,11 +928,13 @@ class TransportEvidence:
 
                 continue
 
-            # A target dropped and re-admitted inside the transaction keeps the facts it had
-            # before: one folded record, the least favourable (RFC 0112 row 11, design §5.2).
-            target.scope = before.scope
-            target.implementation = before.implementation
-            target.routed = before.routed
+            # A target this transaction dropped and re-admitted keeps the facts it had before:
+            # one folded record, the least favourable (RFC 0112 row 11, design §5.2). A target
+            # another actor recreated is left with that actor's facts (D8).
+            if txn.created_targets.get(name) is target:
+                target.scope = before.scope
+                target.implementation = before.implementation
+                target.routed = before.routed
 
             if name in txn.overflow_touched:
                 target.overflow = before.overflow

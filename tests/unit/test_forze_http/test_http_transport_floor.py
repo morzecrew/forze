@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 from typing import Any
 from unittest.mock import MagicMock
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -247,6 +248,14 @@ class TestDestinations:
         )
         assert _origin_url("https://api.example.com:8443/v1") == "https://api.example.com:8443"
 
+    def test_a_destination_origin_url_keeps_ipv6_brackets(self) -> None:
+        origin = _origin_url("https://user:secret@[2001:db8::1]:8443/v1?key=k")
+
+        assert origin == "https://[2001:db8::1]:8443"
+        assert urlsplit(origin).hostname == "2001:db8::1"
+        assert urlsplit(origin).port == 8443
+        assert _origin_url("https://user@[2001:db8::1]/v1") == "https://[2001:db8::1]"
+
     async def test_destinations_stop_at_the_origin_cap(self) -> None:
         recorder = _LegRecorder()
         guard = TransportGuard(policy=TransportPolicy(), evidence=recorder)  # type: ignore[arg-type]
@@ -267,10 +276,7 @@ class TestDestinations:
             assert recorder.legs[-1].host == f"h{MAX_ORIGINS}.example"
             destinations = client._HttpClient__destinations  # type: ignore[attr-defined]
             origins = [entry[0] for entry in destinations]
-            assert len(origins) == MAX_ORIGINS
-            assert "https://h0.example" in origins
-            assert f"https://h{MAX_ORIGINS - 1}.example" in origins
-            assert f"https://h{MAX_ORIGINS}.example" not in origins
+            assert origins == [f"https://h{index}.example" for index in range(MAX_ORIGINS)]
 
         finally:
             await client.close()
