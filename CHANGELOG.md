@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **YC retirement down-migration refuses unmapped folder-scoped rows.** Reverse-shaped `rekey_retirement_rows` calls refuse with `unmapped_scoped_row` and write nothing unless every folder-scoped row (any state) has a mapping or override; cutover docs cover writer quiescence and duplicate rows (#1283).
 
+- **Socket.IO backplane teardown forgets its admitted transport evidence.** A stopped runtime gateway drops its manager's owner-keyed evidence, so stale evidence no longer outlives the backplane, and a refused startup leaves none behind.
+
 - **Crypto migration resume and record writes are fenced to the full target and durable attempt.** Migration records persist a canonical fingerprint of the full target configuration (suites, key reference and version, surface configuration); resume refuses any target delta with `crypto_migration.resume_target_mismatch`, with legacy rows falling back to the recorded suite and key under a warning. Verify verdicts carry their explicit `selected` scope, and kit-owned record writes check the durable run's current attempt so a stale worker cannot land a checkpoint, counter or status after reclaim (#1242, #1243).
 
 - **SQLite document query and command ports share one queued-fill registry.** A hard delete through either port now supersedes cache fills queued by the other, so a deleted document is no longer republished from the cache.
@@ -52,6 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Socket.IO backplane managers own their Redis transport leg, adopting a guard drops the previous owner's evidence, and a refused admission leaves the guard, Redis options and evidence unchanged.** Two managers on one origin no longer share an ownerless source (#1262).
 
 - **The HTTP client keeps at most 256 destination origins per target and stores them without userinfo, preserving IPv6/IPvFuture brackets and explicit ports including 0.** Destinations past the cap are still judged on each request; credentials never reach the recorded origin (#1262).
+
+- **The inference client keeps at most 256 destination origins.** Destinations past the cap are still judged on each request and an existing destination refreshes its stored URL (#1262).
 
 - **HTTP and inference clients anchor every new leg and destination to the open client's CA file and skip established ones on another anchor.** A new admission, including per-request destinations and services, clears `accepts_context` where the open client's context was built with a different CA and a strict guard refuses it; an already-established leg or destination stays on its lane and is neither re-admitted nor refused on CA mismatch (#1262).
 
