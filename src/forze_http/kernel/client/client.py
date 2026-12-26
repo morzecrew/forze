@@ -897,6 +897,23 @@ class HttpClient(HttpClientPort):
 
         return established and guard.policy.ca_file != self.__context_policy(context).ca_file
 
+    def __destination_established(
+        self,
+        origin: str,
+        url: str,
+        target: str,
+        context: ssl.SSLContext | None,
+        admitted: set[tuple[str, str]],
+    ) -> bool:
+        """Whether the destination to *url* under *target* on *context* is established: its
+        origin key was admitted, or an admitted service with *target* base holds *url*, never a
+        shared target name alone."""
+
+        return (origin, target, context) in self.__destinations or any(
+            name == target and (base, name) in admitted and _is_under(url, base)
+            for base, name in self.__services
+        )
+
     def __adopt(self, guard: TransportGuard, target: str, generation: int) -> None:
         """Judge the open legs with *guard*, the client's own under *target*, then admit every
         destination with it from then on. Where it refuses one, the guard stays as it was and
@@ -1242,9 +1259,7 @@ class HttpClient(HttpClientPort):
 
         for target in dict.fromkeys(held or [self.__target]):
             key = (origin, target, context)
-            established = key in self.__destinations or any(
-                name == target and (base, name) in admitted for base, name in self.__services
-            )
+            established = self.__destination_established(origin, url, target, context, admitted)
 
             if self.__skips(self.__guard, context, established):
                 continue

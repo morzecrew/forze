@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -78,6 +79,14 @@ def _strict_probe(monkeypatch: pytest.MonkeyPatch) -> None:
             observed_at=utcnow(),
         ),
     )
+
+
+def _spy_guard(ca_file: str | None) -> MagicMock:
+    guard = MagicMock()
+    guard.policy = TransportPolicy(ca_file=ca_file)
+    guard.policy_for.side_effect = lambda target: guard.policy
+    guard.evidence = None
+    return guard
 
 
 async def test_an_adopting_strict_guard_skips_an_established_leg_on_another_anchor(
@@ -207,6 +216,108 @@ async def test_an_adopting_strict_guard_skips_an_established_destination_origin(
             "target": "forze_http:anchored",
             "rules": [KEX_UNMET],
         }
+
+    finally:
+        await client.close()
+
+
+async def test_a_new_destination_under_a_shared_target_name_is_admitted_with_anchoring(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first_pki = make_pki(tmp_path / "first")
+    second_pki = make_pki(tmp_path / "second")
+    first_guard = TransportGuard(
+        policy=TransportPolicy(ca_file=first_pki.ca_file),
+        production=True,
+    )
+    second_guard = _spy_guard(second_pki.ca_file)
+    client = HttpClient()
+    await client.initialize(transport_guard=first_guard, transport_target="forze_http:shared")
+
+    try:
+        client.admit_service(
+            "https://first.example/a",
+            target="forze_http:shared",
+            transport_guard=first_guard,
+        )
+        await client.initialize(transport_guard=second_guard, transport_target="forze_http:shared")
+        await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+            httpx.Request("GET", "https://new.example/a")
+        )
+
+        assert second_guard.admit.call_count == 1
+        leg = second_guard.admit.call_args.args[0]
+        assert leg.host == "new.example"
+        assert leg.accepts_context is False
+
+    finally:
+        await client.close()
+
+
+async def test_a_new_destination_under_a_shared_target_name_is_refused_by_a_strict_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first_pki = make_pki(tmp_path / "first")
+    second_pki = make_pki(tmp_path / "second")
+    _strict_probe(monkeypatch)
+    first_guard, _ = _strict_guard(first_pki.ca_file)
+    second_guard, _ = _strict_guard(second_pki.ca_file)
+    client = HttpClient()
+    await client.initialize(transport_guard=first_guard, transport_target="forze_http:shared")
+
+    try:
+        client.admit_service(
+            "https://first.example/a",
+            target="forze_http:shared",
+            transport_guard=first_guard,
+        )
+        await client.initialize(transport_guard=second_guard, transport_target="forze_http:shared")
+
+        with pytest.raises(CoreException) as caught:
+            await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+                httpx.Request("GET", "https://new.example/a")
+            )
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details == {
+            "target": "forze_http:shared",
+            "rules": [KEX_UNMET],
+        }
+
+    finally:
+        await client.close()
+
+
+async def test_an_established_destination_re_admits_under_a_guard_on_the_same_anchor(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "first").mkdir()
+    first_pki = make_pki(tmp_path / "first")
+    first_guard = TransportGuard(
+        policy=TransportPolicy(ca_file=first_pki.ca_file),
+        production=True,
+    )
+    second_guard = _spy_guard(first_pki.ca_file)
+    client = HttpClient()
+    await client.initialize(transport_guard=first_guard, transport_target="forze_http:anchored")
+
+    try:
+        await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+            httpx.Request("GET", "https://first.example/a")
+        )
+        await client.initialize(
+            transport_guard=second_guard, transport_target="forze_http:anchored"
+        )
+        await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+            httpx.Request("GET", "https://first.example/b")
+        )
+
+        assert second_guard.admit.call_args_list[-1].args[0].host == "first.example"
+        assert second_guard.admit.call_args_list[-1].args[0].accepts_context is True
 
     finally:
         await client.close()

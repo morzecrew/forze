@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The HTTP client keeps at most 256 destination origins per target and stores them without userinfo, preserving IPv6/IPvFuture brackets and explicit ports including 0.** Destinations past the cap are still judged on each request; credentials never reach the recorded origin (#1262).
 
-- **HTTP and inference clients stop claiming context support when a new guard names another CA file.** Every admission, including per-request destinations and services, clears it where the open client's context was built with a different CA (#1262).
+- **HTTP and inference clients anchor every new leg and destination to the open client's CA file and skip established ones on another anchor.** A new admission, including per-request destinations and services, clears `accepts_context` where the open client's context was built with a different CA and a strict guard refuses it; an already-established leg or destination stays on its lane and is neither re-admitted nor refused on CA mismatch (#1262).
 
 ### Security
 
