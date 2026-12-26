@@ -226,60 +226,45 @@ class _Target:
 
 
 @attrs.define(slots=True)
-class _TargetImage:
-    """One target's existence, generation and facts at a write."""
+class _TargetFacts:
+    """A target's existence facts at one generation."""
 
-    existed: bool = False
-    generation: object | None = None
-    scope: CryptoScope = CryptoScope.DEPLOYMENT
-    implementation: str = ""
-    routed: bool = False
-    overflow: bool = False
-    lapses_at: datetime | None = None
-
-
-@attrs.define(slots=True)
-class _TargetWrite:
-    """A target transition recorded at write time."""
-
-    old: _TargetImage
-    written: _TargetImage
-    generation: object | None = None
-
-
-@attrs.define(slots=True)
-class _FieldWrite:
-    """A mutable target field's value recorded at write time."""
-
-    old: object
-    written: object
-    generation: object | None
-
-
-@attrs.define(slots=True)
-class _SourceWrite:
-    """A source entry's value and target generation recorded at write time."""
-
-    old: object
-    old_generation: object
-    written: object
     generation: object
+    scope: CryptoScope
+    implementation: str
+    routed: bool
+
+
+@attrs.define(slots=True, eq=False)
+class _JournalRecord:
+    """One component write; its predecessor is the value the write masked."""
+
+    prev: "_JournalRecord | None"
+    value: object
+    generation: object | None
+    owners: tuple["_Transaction", ...]
+    state: str
+    kind: str
 
 
 @attrs.define(slots=True)
+class _Journal:
+    """Per-component write chains for one target."""
+
+    facts: _JournalRecord | None = None
+    fields: dict[str, _JournalRecord] = attrs.field(factory=dict[str, _JournalRecord])
+    sources: dict[_SourceKey, _JournalRecord] = attrs.field(
+        factory=dict[_SourceKey, _JournalRecord]
+    )
+
+
+@attrs.define(slots=True, eq=False)
 class _Transaction:
     """What one thread's evidence changes touched, so a rollback undoes only those."""
 
     start_epochs: dict[str, int] = attrs.field(factory=dict[str, int])
-    owned_generations: set[object] = attrs.field(factory=set[object])
-    """Target generations this transaction created; its own recreations keep the outer
-    pre-image, while a foreign replacement's pre-image replaces a stale one."""
-    targets: dict[str, _TargetWrite] = attrs.field(factory=dict[str, _TargetWrite])
-    fields: dict[tuple[str, str], _FieldWrite] = attrs.field(
-        factory=dict[tuple[str, str], _FieldWrite]
-    )
-    sources: dict[tuple[str, _SourceKey], _SourceWrite] = attrs.field(
-        factory=dict[tuple[str, _SourceKey], _SourceWrite]
+    records: list[tuple[str, _JournalRecord]] = attrs.field(
+        factory=list[tuple[str, _JournalRecord]]
     )
     dirty: dict[str, bool] = attrs.field(factory=dict[str, bool])
     logged: set[tuple[str, str, str, str]] = attrs.field(factory=set[tuple[str, str, str, str]])
@@ -310,6 +295,7 @@ class TransportEvidence:
 
     _lock: threading.RLock = attrs.field(factory=threading.RLock, init=False)
     _targets: dict[str, _Target] = attrs.field(factory=dict[str, _Target], init=False)
+    _journals: dict[str, _Journal] = attrs.field(factory=dict[str, _Journal], init=False)
     _threads: set[threading.Thread] = attrs.field(factory=set[threading.Thread], init=False)
     _logged: set[tuple[str, str, str, str]] = attrs.field(
         factory=set[tuple[str, str, str, str]], init=False
@@ -317,6 +303,8 @@ class TransportEvidence:
     _idle: list[Callable[[], None]] = attrs.field(factory=list[Callable[[], None]], init=False)
     _ledger_epochs: dict[str, int] = attrs.field(factory=dict[str, int], init=False)
     _txn_local: threading.local = attrs.field(factory=threading.local, init=False)
+    _deriving: bool = attrs.field(default=False, init=False)
+    """Whether rollback is materializing state, so overflow keeps its derived latch."""
 
     # ....................... #
 
@@ -375,12 +363,7 @@ class TransportEvidence:
                     routed=tenant is not None,
                 )
                 self._targets[leg.target] = target
-                self._journal_target(
-                    leg.target,
-                    _TargetImage(),
-                    self._image(target),
-                    target.generation,
-                )
+                self._append_target(leg.target, self._facts(target), target.generation)
 
             groups = self.strict_groups(leg.target) if refusing else None
 
@@ -837,330 +820,330 @@ class TransportEvidence:
 
         return stack
 
-    def _image(self, target: _Target) -> _TargetImage:
-        return _TargetImage(
-            existed=True,
+    def _journal(self, name: str) -> _Journal:
+        journal = self._journals.get(name)
+
+        if journal is None:
+            journal = _Journal()
+            self._journals[name] = journal
+
+        return journal
+
+    def _facts(self, target: _Target) -> _TargetFacts:
+        return _TargetFacts(
             generation=target.generation,
             scope=target.scope,
             implementation=target.implementation,
             routed=target.routed,
-            overflow=target.overflow,
-            lapses_at=target.lapses_at,
         )
 
-    @staticmethod
-    def _matches(live: _Target | None, written: _TargetImage) -> bool:
-        return (
-            live is not None
-            and live.generation is written.generation
-            and live.scope == written.scope
-            and live.implementation == written.implementation
-            and live.routed == written.routed
-        )
-
-    def _journal_target(
+    def _append(
         self,
         name: str,
-        old: _TargetImage,
-        written: _TargetImage,
+        prev: _JournalRecord | None,
+        value: object,
+        generation: object | None,
+        kind: str,
+    ) -> _JournalRecord:
+        stack = self._txn_stack()
+        record = _JournalRecord(
+            prev=prev,
+            value=value,
+            generation=generation,
+            owners=tuple(stack),
+            state="active" if stack else "committed",
+            kind=kind,
+        )
+
+        for txn in stack:
+            txn.records.append((name, record))
+
+        return record
+
+    def _append_target(
+        self,
+        name: str,
+        value: object,
         generation: object | None,
     ) -> None:
-        for txn in self._txn_stack():
-            if not old.existed and generation is not None:
-                txn.owned_generations.add(generation)
+        journal = self._journal(name)
+        journal.facts = self._append(name, journal.facts, value, generation, "target")
 
-            entry = txn.targets.get(name)
+    def _append_field(self, name: str, field: str, value: object, generation: object) -> None:
+        journal = self._journal(name)
+        record = self._append(name, journal.fields.get(field), value, generation, "field")
+        journal.fields[field] = record
 
-            if entry is None:
-                txn.targets[name] = _TargetWrite(old=old, written=written, generation=generation)
+        if record.state == "committed":
+            self._promote_generation(name, generation)
 
-            else:
-                if entry.generation is not generation and generation not in txn.owned_generations:
-                    entry.old = old
-                entry.written = written
-                entry.generation = generation
-
-    def _journal_field(
-        self,
-        name: str,
-        target: _Target,
-        field: str,
-        old: object,
-        written: object,
-    ) -> None:
-        generation = target.generation
-
-        for txn in self._txn_stack():
-            key = (name, field)
-            entry = txn.fields.get(key)
-
-            if entry is None:
-                txn.fields[key] = _FieldWrite(
-                    old=old,
-                    written=written,
-                    generation=generation,
-                )
-
-            else:
-                if entry.generation is not generation and generation not in txn.owned_generations:
-                    entry.old = old
-                entry.written = written
-                entry.generation = generation
-
-            target_entry = txn.targets.get(name)
-
-            if target_entry is not None and target_entry.written.existed:
-                setattr(target_entry.written, field, written)
-
-    def _set_overflow(self, name: str, target: _Target, value: bool) -> None:
-        old = target.overflow
-        target.overflow = value
-        self._journal_field(name, target, "overflow", old, value)
-
-    def _set_lapses_at(self, name: str, target: _Target, value: datetime | None) -> None:
-        old = target.lapses_at
-        target.lapses_at = value
-        self._journal_field(name, target, "lapses_at", old, value)
-
-    def _put_source(self, name: str, target: _Target, key: _SourceKey, source: _Source) -> None:
-        stack = self._txn_stack()
-
-        if stack:
-            old_live = target.sources.get(key, _MISSING)
-
-            for txn in stack:
-                jkey = (name, key)
-                entry = txn.sources.get(jkey)
-
-                if entry is None:
-                    txn.sources[jkey] = _SourceWrite(
-                        old=old_live,
-                        old_generation=target.generation,
-                        written=source,
-                        generation=target.generation,
-                    )
-
-                else:
-                    if (
-                        entry.generation is not target.generation
-                        and target.generation not in txn.owned_generations
-                    ):
-                        entry.old = old_live
-                        entry.old_generation = target.generation
-                    entry.written = source
-                    entry.generation = target.generation
-
-        target.sources[key] = source
-
-    def _pop_source(self, name: str, target: _Target, key: _SourceKey) -> None:
-        stack = self._txn_stack()
-
-        if stack:
-            old_live = target.sources.get(key, _MISSING)
-
-            for txn in stack:
-                jkey = (name, key)
-                entry = txn.sources.get(jkey)
-
-                if entry is None:
-                    txn.sources[jkey] = _SourceWrite(
-                        old=old_live,
-                        old_generation=target.generation,
-                        written=_MISSING,
-                        generation=target.generation,
-                    )
-
-                else:
-                    if (
-                        entry.generation is not target.generation
-                        and target.generation not in txn.owned_generations
-                    ):
-                        entry.old = old_live
-                        entry.old_generation = target.generation
-                    entry.written = _MISSING
-                    entry.generation = target.generation
-
-        del target.sources[key]
-
-    def _drop_target(self, name: str, target: _Target) -> None:
-        old = self._image(target)
-        del self._targets[name]
-        self._journal_target(name, old, _TargetImage(), target.generation)
-
-    def _propagate_target(
-        self,
-        name: str,
-        image: _TargetImage,
-        target: _Target | None,
-    ) -> None:
-        for enclosing in self._txn_stack():
-            entry = enclosing.targets.get(name)
-
-            if entry is not None:
-                entry.written = image
-                entry.generation = image.generation if image.existed else None
-
-                # The inner transaction's _invalidate_record may have written
-                # dirty[name] = False into every enclosing transaction; undo that when a
-                # restored target comes back, so the enclosing commit refolds its record.
-                if image.existed:
-                    enclosing.dirty[name] = True
-
-            for field in ("overflow", "lapses_at"):
-                fentry = enclosing.fields.get((name, field))
-
-                if fentry is None:
-                    continue
-
-                if image.existed and target is not None:
-                    fentry.written = getattr(target, field)
-                    fentry.generation = target.generation
-
-                else:
-                    fentry.written = _MISSING
-                    fentry.generation = None
-
-    def _propagate_field(
-        self,
-        name: str,
-        field: str,
-        target: _Target,
-        value: object,
-    ) -> None:
-        for enclosing in self._txn_stack():
-            fentry = enclosing.fields[(name, field)]
-            fentry.written = value
-            fentry.generation = target.generation
-            target_entry = enclosing.targets.get(name)
-
-            if target_entry is not None and target_entry.written.existed:
-                setattr(target_entry.written, field, value)
-
-    def _propagate_source(
+    def _append_source(
         self,
         name: str,
         key: _SourceKey,
-        restored: object,
-        target: _Target,
+        value: object,
+        generation: object,
     ) -> None:
-        for enclosing in self._txn_stack():
-            entry = enclosing.sources[(name, key)]
-            entry.written = restored
-            entry.generation = target.generation
+        journal = self._journal(name)
+        record = self._append(name, journal.sources.get(key), value, generation, "source")
+        journal.sources[key] = record
 
-            # The inner transaction's _invalidate_record also wrote
-            # dirty[name] = False into every enclosing transaction; undo that
-            # when the source it dropped comes back, or the enclosing commit
-            # would invalidate a target whose record was restored.
-            if restored is not _MISSING:
-                enclosing.dirty[name] = True
+        if record.state == "committed":
+            self._promote_generation(name, generation)
 
-    def _rollback(self, txn: _Transaction) -> None:
-        pending_drops: list[str] = []
+    def _promote_generation(self, name: str, generation: object) -> None:
+        journal = self._journals.get(name)
+        record = None if journal is None else journal.facts
 
-        for name, entry in txn.targets.items():
-            live = self._targets.get(name)
+        while record is not None:
+            if record.generation is generation and record.value is not _MISSING:
+                if record.state != "committed":
+                    record.state = "committed"
+                    record.owners = ()
+                return
 
-            if entry.written.existed:
-                if not self._matches(live, entry.written):
-                    continue
+            record = record.prev
 
-                live = cast(_Target, live)
+    def _has_live_dependent(self, journal: _Journal, generation: object) -> bool:
+        for chain in (journal.fields.values(), journal.sources.values()):
+            for record in chain:
+                current: _JournalRecord | None = record
 
-                if not entry.old.existed:
-                    pending_drops.append(name)
-                    continue
+                while current is not None:
+                    if (
+                        current.state != "aborted"
+                        and current.generation is generation
+                        and current.value is not _MISSING
+                    ):
+                        return True
+                    current = current.prev
 
-                live.generation = entry.old.generation
-                live.scope = entry.old.scope
-                live.implementation = entry.old.implementation
-                live.routed = entry.old.routed
+        return False
 
-                if live.overflow == entry.written.overflow:
-                    live.overflow = entry.old.overflow
+    def _resolve_target(self, name: str) -> _TargetFacts | None:
+        journal = self._journals.get(name)
 
-                if live.lapses_at == entry.written.lapses_at:
-                    live.lapses_at = entry.old.lapses_at
+        if journal is None:
+            return None
 
-                self._propagate_target(name, self._image(live), live)
+        record = journal.facts
 
-            elif live is None and entry.old.existed:
-                live = _Target(
-                    scope=entry.old.scope,
-                    implementation=entry.old.implementation,
-                    routed=entry.old.routed,
-                    generation=entry.old.generation,
-                    overflow=entry.old.overflow,
-                    lapses_at=entry.old.lapses_at,
-                )
-                self._targets[name] = live
-                self._propagate_target(name, self._image(live), live)
+        while record is not None:
+            if record.state == "aborted":
+                if (
+                    record.value is not _MISSING
+                    and record.generation is not None
+                    and self._has_live_dependent(journal, record.generation)
+                ):
+                    return cast(_TargetFacts, record.value)
 
-        for (name, field), field_entry in txn.fields.items():
-            target = self._targets.get(name)
-
-            if target is None or target.generation is not field_entry.generation:
-                continue
-
-            if getattr(target, field) != field_entry.written:
-                continue
-
-            setattr(target, field, field_entry.old)
-            self._propagate_field(name, field, target, field_entry.old)
-
-        for (name, key), source_entry in txn.sources.items():
-            target = self._targets.get(name)
-
-            if target is None:
-                continue
-
-            current = target.sources.get(key, _MISSING)
-            unchanged = (current is _MISSING and source_entry.written is _MISSING) or (
-                current is not _MISSING and current is source_entry.written
-            )
-
-            if not unchanged:
-                continue
-
-            if target.generation is source_entry.old_generation:
-                if source_entry.old is _MISSING:
-                    target.sources.pop(key, None)
-
-                else:
-                    target.sources[key] = cast(_Source, source_entry.old)
-
-            elif source_entry.written is not _MISSING:
-                target.sources.pop(key, None)
+            elif record.value is _MISSING:
+                return None
 
             else:
+                return cast(_TargetFacts, record.value)
+
+            record = record.prev
+
+        return None
+
+    @staticmethod
+    def _resolve_field(
+        journal: _Journal | None,
+        field: str,
+        generation: object,
+        default: object,
+    ) -> object:
+        record = None if journal is None else journal.fields.get(field)
+
+        while record is not None:
+            if record.state == "aborted":
+                record = record.prev
                 continue
 
-            restored = target.sources.get(key, _MISSING)
-            self._propagate_source(name, key, restored, target)
+            if record.generation is not generation:
+                break
 
-        touched = (
-            set(txn.targets) | {name for name, _ in txn.fields} | {name for name, _ in txn.sources}
+            return default if record.value is _MISSING else record.value
+
+        return default
+
+    @staticmethod
+    def _resolve_sources(journal: _Journal, generation: object) -> dict[_SourceKey, _Source]:
+        sources: dict[_SourceKey, _Source] = {}
+
+        for key, record in journal.sources.items():
+            current: _JournalRecord | None = record
+
+            while current is not None:
+                if current.state == "aborted":
+                    current = current.prev
+                    continue
+
+                if current.generation is not generation or current.value is _MISSING:
+                    break
+
+                sources[key] = cast(_Source, current.value)
+                break
+
+        return sources
+
+    def _materialize(self, name: str) -> None:
+        facts = self._resolve_target(name)
+        journal = self._journals.get(name)
+
+        if facts is None or journal is None:
+            self._targets.pop(name, None)
+            return
+
+        sources = self._resolve_sources(journal, facts.generation)
+
+        if not sources:
+            self._targets.pop(name, None)
+            return
+
+        target = self._targets.get(name)
+
+        if target is None:
+            target = _Target(
+                scope=facts.scope,
+                implementation=facts.implementation,
+                routed=facts.routed,
+                generation=facts.generation,
+            )
+            self._targets[name] = target
+
+        else:
+            target.scope = facts.scope
+            target.implementation = facts.implementation
+            target.routed = facts.routed
+            target.generation = facts.generation
+
+        target.sources.clear()
+        target.sources.update(sources)
+        target.overflow = cast(
+            bool,
+            self._resolve_field(journal, "overflow", facts.generation, False),
+        )
+        target.lapses_at = cast(
+            datetime | None,
+            self._resolve_field(journal, "lapses_at", facts.generation, None),
         )
 
-        for name in pending_drops:
-            target = self._targets.get(name)
+    def _prune(self, names: set[str]) -> None:
+        for name in names:
+            journal = self._journals.get(name)
 
-            if target is not None and target.sources:
-                self._propagate_target(name, self._image(target), target)
-
-        for name in touched:
-            target = self._targets.get(name)
-
-            if target is None or target.sources:
+            if journal is None:
                 continue
 
-            del self._targets[name]
-            self._propagate_target(name, _TargetImage(), None)
+            facts: list[_JournalRecord] = []
+            record = journal.facts
+
+            while record is not None:
+                if record.state != "aborted" or (
+                    record.value is not _MISSING
+                    and record.generation is not None
+                    and self._has_live_dependent(journal, record.generation)
+                ):
+                    facts.append(record)
+                record = record.prev
+
+            previous: _JournalRecord | None = None
+
+            for record in reversed(facts):
+                record.prev = previous
+                previous = record
+
+            journal.facts = facts[0] if facts else None
+
+            for field, tail in list(journal.fields.items()):
+                kept: list[_JournalRecord] = []
+                record = tail
+
+                while record is not None:
+                    if record.state != "aborted":
+                        kept.append(record)
+                    record = record.prev
+
+                if not kept:
+                    del journal.fields[field]
+                    continue
+
+                previous = None
+
+                for record in reversed(kept):
+                    record.prev = previous
+                    previous = record
+
+                journal.fields[field] = kept[0]
+
+            for key, tail in list(journal.sources.items()):
+                kept = []
+                record = tail
+
+                while record is not None:
+                    if record.state != "aborted":
+                        kept.append(record)
+                    record = record.prev
+
+                if not kept:
+                    del journal.sources[key]
+                    continue
+
+                previous = None
+
+                for record in reversed(kept):
+                    record.prev = previous
+                    previous = record
+
+                journal.sources[key] = kept[0]
+
+            if journal.facts is None and not journal.fields and not journal.sources:
+                del self._journals[name]
+
+    def _set_overflow(self, name: str, target: _Target, value: bool) -> None:
+        target.overflow = value
+        self._append_field(name, "overflow", value, target.generation)
+
+    def _set_lapses_at(self, name: str, target: _Target, value: datetime | None) -> None:
+        target.lapses_at = value
+        self._append_field(name, "lapses_at", value, target.generation)
+
+    def _put_source(self, name: str, target: _Target, key: _SourceKey, source: _Source) -> None:
+        target.sources[key] = source
+        self._append_source(name, key, source, target.generation)
+
+    def _pop_source(self, name: str, target: _Target, key: _SourceKey) -> None:
+        del target.sources[key]
+        self._append_source(name, key, _MISSING, target.generation)
+
+    def _drop_target(self, name: str, target: _Target) -> None:
+        del self._targets[name]
+        self._append_target(name, _MISSING, None)
+
+    def _rollback(self, txn: _Transaction) -> None:
+        touched = {name for name, _ in txn.records}
+
+        for _, record in txn.records:
+            if record.state == "active" and any(owner is txn for owner in record.owners):
+                record.state = "aborted"
+                record.owners = ()
+
+        for name in touched:
+            self._materialize(name)
+
+        self._prune(touched)
 
         for log_entry in txn.logged:
             self._logged.discard(log_entry)
 
         if self._txn_stack():
+            for name in touched:
+                if name in self._targets:
+                    for enclosing in self._txn_stack():
+                        enclosing.dirty[name] = True
+
             return
 
         for name in touched | set(txn.dirty):
@@ -1171,14 +1154,39 @@ class TransportEvidence:
                     self._ledger_invalidate(name)
 
                 else:
-                    self._refold(name, target)
+                    self._deriving = True
+
+                    try:
+                        self._refold(name, target)
+
+                    finally:
+                        self._deriving = False
 
     def _commit(self, txn: _Transaction) -> None:
         if self._txn_stack():
+            for _, record in txn.records:
+                if record.state == "active" and any(owner is txn for owner in record.owners):
+                    record.owners = tuple(owner for owner in record.owners if owner is not txn)
+
             return
 
-        for name, record in txn.dirty.items():
-            if not record:
+        promoted: list[tuple[str, object]] = []
+
+        for name, record in txn.records:
+            if record.state == "active" and any(owner is txn for owner in record.owners):
+                record.state = "committed"
+                record.owners = ()
+
+                if record.kind != "target" and record.generation is not None:
+                    promoted.append((name, record.generation))
+
+        for name, generation in promoted:
+            self._promote_generation(name, generation)
+
+        self._prune({name for name, _ in txn.records})
+
+        for name, flag in txn.dirty.items():
+            if not flag:
                 target = self._targets.get(name)
 
                 if target is not None and self._ledger_epochs.get(name, 0) != txn.start_epochs.get(
@@ -1291,7 +1299,11 @@ class TransportEvidence:
     def _settle_overflow(self, name: str, target: _Target) -> None:
         """Clear an overflow latch once retired sources leave room under the cap."""
 
-        if target.overflow and len({key[2] for key in target.sources}) < MAX_ORIGINS:
+        if (
+            target.overflow
+            and not self._deriving
+            and len({key[2] for key in target.sources}) < MAX_ORIGINS
+        ):
             self._set_overflow(name, target, False)
 
     def _probe(self, target: str, key: _SourceKey, source: _Source) -> None:

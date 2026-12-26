@@ -1,8 +1,9 @@
-"""Generation-scoped rollback identity and ownership probes (P1-P12)."""
+"""Generation-scoped rollback identity and ownership probes (P1-P18)."""
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
@@ -70,6 +71,38 @@ def _hybrid_tls() -> MagicMock:
         session_reused=False,
         group=lambda: "X25519MLKEM768",
     )
+
+
+def _start_blocked_transaction(
+    evidence: TransportEvidence,
+    action: Callable[[], None],
+    *,
+    message: str,
+) -> tuple[
+    threading.Thread, threading.Event, threading.Event, threading.Event, list[BaseException]
+]:
+    entered = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            with evidence.transaction():
+                action()
+                entered.set()
+                assert release.wait(5), "the test did not release the transaction"
+                raise RuntimeError(message)
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    return worker, entered, release, done, errors
 
 
 def test_p1_nested_double_restore_keeps_the_outer_original_facts() -> None:
@@ -648,3 +681,214 @@ def test_p12_own_recreated_source_key_keeps_original_preimage() -> None:
         False,
     )
     assert restored.sources[key] is original
+
+
+def test_p13_forgetting_a_committed_tenant_source_keeps_tenant_facts() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    def replace() -> None:
+        evidence.forget("base")
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, replace, message="t1"
+    )
+    assert entered.wait(5)
+
+    with evidence.transaction():
+        evidence.admitted(_leg(), TransportPolicy(), tenant="committed")
+
+    with pytest.raises(RuntimeError, match="t2"), evidence.transaction():
+        evidence.forget("committed")
+        release.set()
+        assert done.wait(5)
+        raise RuntimeError("t2")
+
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["t1"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.TENANT_STORAGE,
+        "rustls",
+        True,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("committed", "leg")]
+
+
+def test_p14_overwriting_a_committed_observation_restores_it_under_the_pinned_generation() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    origin = ("db.internal.example", 5432)
+    tls = _hybrid_tls()
+    t1 = datetime(2026, 1, 1, tzinfo=UTC)
+    t2 = t1 + timedelta(minutes=1)
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    def replace() -> None:
+        evidence.forget("base")
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, replace, message="t1"
+    )
+    assert entered.wait(5)
+
+    with bind_time_source(FrozenTimeSource(t1)):
+        evidence.observe(TARGET, "client", origin, tls, at=t1)
+
+    key = next(key for key in _sources(evidence) if key[:2] == ("client", "connection"))
+    committed = _sources(evidence)[key]
+
+    with pytest.raises(RuntimeError, match="t2"), evidence.transaction():
+        with bind_time_source(FrozenTimeSource(t2)):
+            evidence.observe(TARGET, "client", origin, tls, at=t2)
+        release.set()
+        assert done.wait(5)
+        raise RuntimeError("t2")
+
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["t1"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.TENANT_STORAGE,
+        "rustls",
+        True,
+    )
+    assert restored.sources[key] is committed
+
+
+def test_p15_overflow_after_generation_restore_returns_to_the_restored_base() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    def replace() -> None:
+        evidence.forget("base")
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, replace, message="t1"
+    )
+    assert entered.wait(5)
+
+    with pytest.raises(RuntimeError, match="t2"), evidence.transaction():
+        tls = _hybrid_tls()
+        observed_at = datetime.now(UTC) - timedelta(minutes=5)
+
+        for port in range(evidence_module.MAX_ORIGINS):
+            evidence.observe(TARGET, "filler", ("f", port), tls, at=observed_at)
+
+        assert evidence._targets[TARGET].overflow is True
+        release.set()
+        assert done.wait(5)
+        raise RuntimeError("t2")
+
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["t1"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert restored.overflow is False
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("base", "leg")]
+
+
+def test_p16_rolling_back_a_target_chain_does_not_resurrect_an_intermediate_generation() -> None:
+    evidence = _evidence()
+    first_leg = attrs.evolve(_leg(), stack="rustls")
+    second_leg = attrs.evolve(_leg(), stack="openssl")
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+    base_key = next(iter(_sources(evidence)))
+    base_source = _sources(evidence)[base_key]
+
+    def replace_first() -> None:
+        evidence.forget("base")
+        evidence.admitted(first_leg, TransportPolicy(), tenant="tenant-1")
+
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, replace_first, message="t1"
+    )
+    assert entered.wait(5)
+
+    with pytest.raises(RuntimeError, match="t2"), evidence.transaction():
+        evidence.forget("tenant-1")
+        evidence.admitted(second_leg, TransportPolicy(), tenant="tenant-2")
+        release.set()
+        assert done.wait(5)
+        raise RuntimeError("t2")
+
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["t1"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert restored.sources == {base_key: base_source}
+
+
+def test_p17_a_committed_source_pins_its_tenant_facts_against_generation_rollback() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    def replace() -> None:
+        evidence.forget("base")
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, replace, message="t1"
+    )
+    assert entered.wait(5)
+
+    with evidence.transaction():
+        evidence.admitted(_leg(), TransportPolicy(), tenant="committed")
+
+    release.set()
+    assert done.wait(5)
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["t1"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.TENANT_STORAGE,
+        "rustls",
+        True,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("committed", "leg")]
+
+
+def test_p18_a_masked_committed_source_is_restored_after_generation_keeps_same_generation() -> None:
+    evidence = _evidence()
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+    evidence.admitted(_leg(), TransportPolicy(), owner="C")
+    key = ("C", "leg", ("db.internal.example", 5432))
+    original = _sources(evidence)[key]
+
+    def forget_c() -> None:
+        evidence.forget("C")
+
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, forget_c, message="t1"
+    )
+    assert entered.wait(5)
+
+    with pytest.raises(RuntimeError, match="t2"), evidence.transaction():
+        evidence.admitted(_leg(), TransportPolicy(), owner="C")
+        release.set()
+        assert done.wait(5)
+        raise RuntimeError("t2")
+
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["t1"]
+    assert _sources(evidence)[key] is original
