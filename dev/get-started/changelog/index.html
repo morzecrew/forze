@@ -12265,6 +12265,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Sealed SQLite documents and counters can be re-sealed under a new master key.</strong> <code>forze_sqlite.reseal_sqlite_store(ctx, store="state")</code>, plus <code>reseal(cipher, lockable=None)</code> on <code>SqliteDocumentsFile</code> and <code>SqliteCountersFile</code>, re-encrypt the token key and every row under the current key in one transaction per file; rows that do not open are reported and left in place, and a missing file is not created (#1248).</p>
+</li>
+<li>
 <p><strong>Envelope v2 adds an authenticated header and dispatch by suite.</strong> The <code>fzev2</code> and <code>fzec2</code> reader/writer authenticate every header byte and dispatch by suite descriptor; v1 golden bytes are unchanged and v1 remains the default issue suite, with v2 issue gated on RFC 0105's minimum reader generation.</p>
 </li>
 <li>
@@ -12289,6 +12292,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>A sealed SQLite store sealed under a key the key directory does not name is refused as <code>sqlite_store_unopenable</code>.</strong> The store probe maps the keyring's key-id refusal to the store's own unopenable error and leaves the file untouched (#1248).</p>
+</li>
 <li>
 <p><strong>YC retirement down-migration refuses unmapped folder-scoped rows.</strong> Reverse-shaped <code>rekey_retirement_rows</code> calls refuse with <code>unmapped_scoped_row</code> and write nothing unless every folder-scoped row (any state) has a mapping or override; cutover docs cover writer quiescence and duplicate rows (#1283).</p>
 </li>

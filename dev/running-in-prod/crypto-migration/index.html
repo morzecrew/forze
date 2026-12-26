@@ -2523,6 +2523,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Surface classes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#manual-step-re-seal-sealed-sqlite-stores" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Manual step: re-seal sealed SQLite stores
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7047,6 +7064,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Surface classes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#manual-step-re-seal-sealed-sqlite-stores" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Manual step: re-seal sealed SQLite stores
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7371,12 +7405,12 @@ calls counts and listings only.</p>
 <tr>
 <td>Sealed SQLite documents</td>
 <td>no path</td>
-<td>no <code>reencrypt</code> until RFC 0092 P2; keep the old key and report a finding</td>
+<td>manual step: <code>forze_sqlite.reseal_sqlite_store</code> re-seals every row and the token key</td>
 </tr>
 <tr>
 <td>Sealed SQLite token key and counters</td>
 <td>no path</td>
-<td>keep the old key; reported as a finding</td>
+<td>manual step: the same helper re-seals the counters file</td>
 </tr>
 <tr>
 <td>Outbox, broker messages, idempotency results, caches, snapshots, durable payloads</td>
@@ -7398,6 +7432,21 @@ calls counts and listings only.</p>
 <p>A <code>no path</code> surface is a failing finding with a named owner, never a silent gap. Unbounded
 retention is reclassified <code>no path</code>. An exception needs an owner and a <code>legacy allowed until</code>
 date.</p>
+<h3 id="manual-step-re-seal-sealed-sqlite-stores">Manual step: re-seal sealed SQLite stores<a class="headerlink" href="#manual-step-re-seal-sealed-sqlite-stores" title="Permanent link">&para;</a></h3>
+<p>The crypto migration kit does not drive sealed SQLite files yet, so <code>plan</code> reports them as
+<code>no path</code>. Re-seal them by hand with <code>forze_sqlite.reseal_sqlite_store</code> on an execution
+context holding the store's <code>SqliteClient</code> and keyring, while the key directory names the
+old key as its previous key and the new key as current:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_sqlite</span><span class="w"> </span><span class="kn">import</span> <span class="n">reseal_sqlite_store</span>
+
+<span class="n">report</span> <span class="o">=</span> <span class="k">await</span> <span class="n">reseal_sqlite_store</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">store</span><span class="o">=</span><span class="s2">"state"</span><span class="p">)</span>
+</code></pre></div>
+<p>Each existing file's token key and every document and counter row are re-encrypted under
+the current key in one transaction per file; refs, document ids and revisions, counter
+suffixes, values and expiries, and the token-key plaintext stay unchanged. A row that does
+not open is reported in <code>report.unreadable</code> (file, spec, ref hex and code) and left in
+place; a missing file is not created. Re-running is safe; drop the old key only after the
+report has no unreadable rows and the store opens under the new key alone.</p>
 <h2 id="plan-execute-verify">Plan, execute, verify<a class="headerlink" href="#plan-execute-verify" title="Permanent link">&para;</a></h2>
 <ol>
 <li><strong>Survey.</strong> Run <code>crypto_migration.verify</code> before any execute. It is the same census pass
