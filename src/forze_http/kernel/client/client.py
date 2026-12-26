@@ -910,7 +910,10 @@ class HttpClient(HttpClientPort):
         shared target name alone."""
 
         return (origin, target, context) in self.__destinations or any(
-            name == target and (base, name) in admitted and _is_under(url, base)
+            name == target
+            and (base, name) in admitted
+            and self.__service_context(name) is context
+            and _is_under(url, base)
             for base, name in self.__services
         )
 
@@ -946,7 +949,7 @@ class HttpClient(HttpClientPort):
 
         for url, leg_target, context in self.__destinations:
             adopted_target = target if leg_target == previous_target else leg_target
-            skipped = self.__skips(guard, context, True)
+            skipped = self.__skips(guard, context, adopted_target == leg_target)
             prepared.append(
                 (
                     url,
@@ -1207,12 +1210,13 @@ class HttpClient(HttpClientPort):
 
     def __admit(self, url: str, target: str, context: ssl.SSLContext | None = None) -> None:
         context = self.__verify if context is None else context
+        established = (
+            (url, target) in self.__services
+            and (url, target) in self.__admitted
+            and self.__service_context(target) is context
+        )
 
-        if self.__skips(
-            self.__guard,
-            context,
-            (url, target) in self.__services and (url, target) in self.__admitted,
-        ):
+        if self.__skips(self.__guard, context, established):
             return
 
         self.__admitted = [each for each in self.__admitted if each != (url, target)]
@@ -1220,6 +1224,7 @@ class HttpClient(HttpClientPort):
             self.__leg(url, target, context, self.__guard), owner=id(self), context=context
         )
         self.__admitted.append((url, target))
+        self.__refused = [each for each in self.__refused if each[:2] != (url, target)]
 
     async def __judge_destination(
         self, request: httpx.Request, *, lane: ssl.SSLContext | None = None
@@ -1376,8 +1381,6 @@ class HttpClient(HttpClientPort):
 
         if held is not None:
             self.__open_lane(base_url, held)
-
-        self.__refused = [each for each in self.__refused if each[:2] != service]
 
     # ....................... #
 

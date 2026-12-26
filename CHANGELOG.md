@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **HTTP and inference clients anchor every new leg and destination to the open client's CA file and skip established ones on another anchor.** A new admission, including per-request destinations and services, clears `accepts_context` where the open client's context was built with a different CA and a strict guard refuses it; an already-established leg or destination stays on its lane and is neither re-admitted nor refused on CA mismatch (#1262).
 
+- **Skipped HTTP admissions keep retained refusals, remapped or cross-lane destinations are re-judged, and transport-evidence rollbacks are generation-scoped.** A retained refusal clears only after an actual admission or close; a destination on a changed target or a service on another lane is judged on its actual lane; rollback restores only the generation and pre-images its own writes produced, keeping concurrent replacements and never leaving an empty target (#1262).
+
 ### Security
 
 - **YC KMS retirement key identity is folder-scoped.** The YC provisioner now keys retirement rows by `yc:{folder_id}:{name}` (physical `key_instance` stays `yc:{uuid}`), so a same-named key in another folder cannot consume, fence or authorize deletion against another folder's row; existing name-keyed rows migrate in place through the kit's `rekey_retirement_rows` helper with operator-supplied folder mapping, fail-closed preflight and dry-run report (#1257).

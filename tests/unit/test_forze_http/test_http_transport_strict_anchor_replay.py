@@ -3,6 +3,7 @@ admits a newly declared service on its own anchor."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -87,6 +88,11 @@ def _spy_guard(ca_file: str | None) -> MagicMock:
     guard.policy_for.side_effect = lambda target: guard.policy
     guard.evidence = None
     return guard
+
+
+def _fake_kex_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(policy_module, "openssl_groups", lambda suites: ":".join(suites))
+    monkeypatch.setattr(policy_module, "hold", lambda context, suites: None)
 
 
 async def test_an_adopting_strict_guard_skips_an_established_leg_on_another_anchor(
@@ -377,6 +383,102 @@ async def test_a_skipped_base_leg_keeps_its_refusal(tmp_path: Path) -> None:
         assert [(each[:2], each[3]) for each in client._HttpClient__refused] == [  # type: ignore[attr-defined]
             (("http://a.example", "forze_http:base"), True)
         ]
+
+    finally:
+        await client.close()
+
+
+async def test_a_remapped_destination_is_re_judged_on_the_adopting_guard(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first_pki = make_pki(tmp_path / "first")
+    second_pki = make_pki(tmp_path / "second")
+    exempt = TransportGuard(
+        policy=TransportPolicy(enforce=True, ca_file=first_pki.ca_file),
+        production=True,
+        exempt=frozenset({"forze_http:anchored"}),
+    )
+    strict_guard, _ = _strict_guard(second_pki.ca_file)
+    client = HttpClient()
+    await client.initialize(transport_guard=exempt, transport_target="forze_http:anchored")
+
+    try:
+        await client._HttpClient__judge_destination(  # type: ignore[attr-defined]
+            httpx.Request("GET", "https://kept.example/a")
+        )
+
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                transport_guard=strict_guard,
+                transport_target="forze_http:enforcing",
+            )
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details == {
+            "target": "forze_http:enforcing",
+            "rules": [KEX_UNMET],
+        }
+
+    finally:
+        await client.close()
+
+
+async def test_a_redirect_onto_a_service_base_is_judged_on_the_sending_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_kex_hold(monkeypatch)
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+
+        if request.url.host == "start.example":
+            return httpx.Response(
+                302,
+                headers={"location": "https://svc.example/final"},
+                request=request,
+            )
+
+        return httpx.Response(200, request=request)
+
+    guard_open = MagicMock()
+    guard_open.policy = TransportPolicy()
+    service_policy = TransportPolicy(_kex_groups=("x25519mlkem768",))
+    guard_open.policy_for.side_effect = lambda target: (
+        service_policy if target == "http_service:svc" else guard_open.policy
+    )
+    guard_open.evidence = None
+    guard_open.changing.side_effect = lambda replacement: nullcontext()
+    spy = _spy_guard("/etc/one-ca.pem")
+    client = HttpClient()
+    client.admit_service(
+        "https://start.example", target="forze_http:start", transport_guard=guard_open
+    )
+    client.admit_service(
+        "https://svc.example", target="http_service:svc", transport_guard=guard_open
+    )
+    await client.initialize(transport_guard=guard_open, transport_target="forze_http:start")
+    client._require_client()._transport = httpx.MockTransport(handler)
+
+    try:
+        await client.initialize(
+            transport_guard=spy,
+            transport_target="forze_http:start",
+        )
+        response = await client.request(
+            "GET",
+            "https://start.example/",
+            follow_redirects=True,
+        )
+
+        assert response.status_code == 200
+        assert sent == ["https://start.example/", "https://svc.example/final"]
+        assert any(
+            call.args[0].host == "svc.example" and call.args[0].accepts_context is False
+            for call in spy.admit.call_args_list
+        )
 
     finally:
         await client.close()
