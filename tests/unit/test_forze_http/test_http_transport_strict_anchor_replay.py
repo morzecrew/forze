@@ -210,3 +210,62 @@ async def test_an_adopting_strict_guard_skips_an_established_destination_origin(
 
     finally:
         await client.close()
+
+
+async def test_a_skipped_base_leg_keeps_its_refusal(tmp_path: Path) -> None:
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first_pki = make_pki(tmp_path / "first")
+    second_pki = make_pki(tmp_path / "second")
+    initial = TransportGuard(
+        policy=TransportPolicy(ca_file=first_pki.ca_file),
+        production=True,
+    )
+    enforcing = TransportGuard(
+        policy=TransportPolicy(enforce=True, ca_file=first_pki.ca_file),
+        production=True,
+    )
+    replacement = TransportGuard(
+        policy=TransportPolicy(ca_file=second_pki.ca_file),
+        production=True,
+    )
+    client = HttpClient()
+    client.admit_service(
+        "http://a.example",
+        target="forze_http:base",
+        transport_guard=initial,
+    )
+    await client.initialize(
+        "http://a.example",
+        transport_guard=initial,
+        transport_target="forze_http:base",
+    )
+
+    try:
+        with pytest.raises(CoreException) as caught:
+            await client.initialize(
+                transport_guard=enforcing,
+                transport_target="forze_http:base",
+            )
+
+        assert caught.value.code == TRANSPORT_REFUSED
+        assert caught.value.details == {
+            "target": "forze_http:base",
+            "rules": [PLAINTEXT],
+        }
+        refused = client._HttpClient__refused  # type: ignore[attr-defined]
+        assert [(each[:2], each[3]) for each in refused] == [
+            (("http://a.example", "forze_http:base"), True)
+        ]
+
+        await client.initialize(
+            transport_guard=replacement,
+            transport_target="forze_http:base",
+        )
+
+        assert [(each[:2], each[3]) for each in client._HttpClient__refused] == [  # type: ignore[attr-defined]
+            (("http://a.example", "forze_http:base"), True)
+        ]
+
+    finally:
+        await client.close()

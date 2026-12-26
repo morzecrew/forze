@@ -986,17 +986,39 @@ class HttpClient(HttpClientPort):
             for url, leg_target, _, _, skipped in prepared[:refusal_legs]
             if not skipped
         }
+        own_base_admitted = base_own and refusal_legs > 0 and not prepared[0][4]
         self.__refused = [
             each
             for each in self.__refused
-            if each[:2] not in admitted_legs and not (each[3] and each[0] == self.__base_url)
+            if each[:2] not in admitted_legs
+            and not (each[3] and own_base_admitted and each[0] == self.__base_url)
         ]
         self.__guard = guard
         if target != previous_target:
-            self.__destinations = [
-                (url, target if leg_target == previous_target else leg_target, context)
+            kept = [
+                (url, leg_target, context)
                 for url, leg_target, context in self.__destinations
+                if leg_target != previous_target
             ]
+            seen = list(kept)
+            used = sum(1 for _, seen_target, _ in kept if seen_target == target)
+            remapped: list[tuple[str, str, ssl.SSLContext | None]] = []
+
+            for url, leg_target, context in self.__destinations:
+                if leg_target != previous_target:
+                    remapped.append((url, leg_target, context))
+                    continue
+
+                key = (url, target, context)
+
+                if key in seen or used >= MAX_ORIGINS:
+                    continue
+
+                seen.append(key)
+                used += 1
+                remapped.append(key)
+
+            self.__destinations = remapped
         self.__target = target
         self.__observe_connections()
         self.__generation += 1

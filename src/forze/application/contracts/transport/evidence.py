@@ -229,6 +229,8 @@ class _TxnTarget:
     """One target's state before the first change a transaction made to it."""
 
     existed: bool = False
+    target: _Target | None = None
+    """The target object when first noted, if it existed."""
     scope: CryptoScope = CryptoScope.DEPLOYMENT
     implementation: str = ""
     routed: bool = False
@@ -812,6 +814,7 @@ class TransportEvidence:
         snapshot = (
             _TxnTarget(
                 existed=True,
+                target=target,
                 scope=target.scope,
                 implementation=target.implementation,
                 routed=target.routed,
@@ -880,7 +883,8 @@ class TransportEvidence:
                 self._targets[name] = restored_target
 
                 for enclosing in self._txn_stack():
-                    enclosing.created_targets[name] = restored_target
+                    if enclosing.created_targets.get(name) is before.target:
+                        enclosing.created_targets[name] = restored_target
 
         for (name, key), (old, written) in txn.sources.items():
             target = self._targets.get(name)
