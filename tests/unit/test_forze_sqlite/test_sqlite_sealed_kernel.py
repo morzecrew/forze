@@ -200,6 +200,38 @@ async def test_a_file_sealed_under_a_recreated_key_file_is_refused_untouched(tmp
     assert sorted(p.name for p in tmp_path.iterdir()) == ["state.db"]
 
 
+async def test_a_file_sealed_under_a_key_the_directory_does_not_name_is_unopenable(
+    tmp_path: Path,
+) -> None:
+    kms, cipher = _keys()
+    client = SqliteClient(directory=tmp_path)
+    file = _file(client)
+    await file.ready(cipher, kms)
+    async with file.transaction():
+        await file.run(_put("a"))
+    await client.close()
+    path = tmp_path / "state.db"
+    before = path.read_bytes()
+
+    other_kms = LockableKeyManagement()
+    other_kms.unlock({"k1": bytes(range(32)), "k2": bytes(range(2, 34))})
+    ctx = context_from_modules(
+        MockDepsModule(),
+        CryptoDepsModule(kms=other_kms, directory=StaticKeyDirectory(KeyRef(key_id="k2"))),
+    )
+    other = ctx.deps.provide(KeyringDepKey)
+    second = SqliteClient(directory=tmp_path)
+
+    with pytest.raises(CoreException) as refused:
+        await _file(second).ready(other, other_kms)
+
+    assert refused.value.code == "sqlite_store_unopenable"
+    assert refused.value.kind is ExceptionKind.UNAVAILABLE
+    assert str(path) in str(refused.value)
+    await second.close()
+    assert path.read_bytes() == before
+
+
 async def test_a_file_of_a_newer_format_is_refused_untouched(tmp_path: Path) -> None:
     path = tmp_path / "state.db"
     tmp_path.chmod(0o700)

@@ -8,3 +8,8 @@ entries:
 - n: 1
   at: "2026-12-13T19:22:47Z"
   audit: "6 LOCKED rows: 6 hold, 0 not built, 0 superseded, 0 contradict"
+- n: 2
+  at: "2026-12-26T15:08:07Z"
+  note: |-
+    P2 implemented via issue #1248: forze_sqlite documents/counters files gain reseal(cipher, lockable=None) (one transaction per file, token key + every row re-encrypted, unreadable rows reported and left in place, missing files not created), shared SealedFile.reseal_token_key helper, reseal_sqlite_store(ctx, store='state') exported with counters_file helper, and SealedFile._probe maps core.crypto.key_id_unauthorized to sqlite_store_unopenable. Spec 0092 P2 shipped with manual-step docs in crypto-migration.md; kit SQLite surface remains follow-up (D3).
+  by: lead

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Sealed SQLite documents and counters can be re-sealed under a new master key.** `forze_sqlite.reseal_sqlite_store(ctx, store="state")`, plus `reseal(cipher, lockable=None)` on `SqliteDocumentsFile` and `SqliteCountersFile`, re-encrypt the token key and every row under the current key in one transaction per file; rows that do not open are reported and left in place, and a missing file is not created (#1248).
+
 - **Envelope v2 adds an authenticated header and dispatch by suite.** The `fzev2` and `fzec2` reader/writer authenticate every header byte and dispatch by suite descriptor; v1 golden bytes are unchanged and v1 remains the default issue suite, with v2 issue gated on RFC 0105's minimum reader generation.
 
 - **A crypto migration kit plans, starts, tracks and verifies moving encrypted data to a new suite and key.** `build_crypto_migration_registry` serves those operations with a durable, resumable driver; AWS, GCP, Yandex Cloud and Vault tenant key deletion now requires a passing retirement proof.
@@ -26,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`forze[inngest]`, `forze[firestore]`, `forze[bigquery]` (breaking)** — the `forze_inngest`, `forze_firestore` and `forze_bigquery` integration packages and their docs are retired outright, with no shim; git history is the restore path.
 
 ### Fixed
+
+- **A sealed SQLite store sealed under a key the key directory does not name is refused as `sqlite_store_unopenable`.** The store probe maps the keyring's key-id refusal to the store's own unopenable error and leaves the file untouched (#1248).
 
 - **YC retirement down-migration refuses unmapped folder-scoped rows.** Reverse-shaped `rekey_retirement_rows` calls refuse with `unmapped_scoped_row` and write nothing unless every folder-scoped row (any state) has a mapping or override; cutover docs cover writer quiescence and duplicate rows (#1283).
 

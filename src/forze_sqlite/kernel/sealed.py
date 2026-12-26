@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Final
+from typing import TYPE_CHECKING, ClassVar, Final, final
 from uuid import UUID
 
 import attrs
@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESSIV
 from forze.application.contracts.crypto import BytesCipherPort, LockableKeyManagementPort
 from forze.application.integrations.series import unopenable
 from forze.base.exceptions import CoreException, exc
+from forze.base.logging import Logger
 from forze.base.primitives import secure_random_bytes
 
 from .files import STORE_BUSY_CODE, close_private_database, open_private_database
@@ -44,6 +45,9 @@ STORE_NEWER_CODE: Final = "sqlite_store_newer"
 ROW_UNREADABLE_CODE: Final = "sqlite_row_unreadable"
 """A row that does not open or decode."""
 
+_KEY_ID_UNAUTHORIZED_CODE: Final = "core.crypto.key_id_unauthorized"
+"""The keyring refused an envelope key id the directory does not name."""
+
 TRANSACTION_ENDED_CODE: Final = "sqlite_transaction_ended"
 """A statement or nested scope of a transaction that has ended."""
 
@@ -63,11 +67,57 @@ _NONE: Final = b"\xff\xff\xff\xff"
 _DAMAGE: Final = frozenset({sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB})
 _CONTENTION: Final = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
 
+_logger = Logger("sqlite.reseal")
+
 # ....................... #
 
 
 def _primary(error: sqlite3.Error) -> int:
     return getattr(error, "sqlite_errorcode", 0) & 0xFF
+
+
+# ....................... #
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ResealUnreadable:
+    """One stored row a re-seal could not open, left untouched in its place."""
+
+    file: str
+    """The file's stem."""
+
+    spec: str
+    """The spec the row belongs to."""
+
+    ref_hex: str
+    """The row's ref as hex (never a decrypted document id)."""
+
+    code: str
+    """Why the row did not open."""
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class ResealReport:
+    """What one re-seal did to a file, or to a store's live files."""
+
+    resealed: int
+    """Stored rows re-sealed under the current key (the token key is not counted)."""
+
+    unreadable: tuple[ResealUnreadable, ...]
+    """Rows that did not open, reported and left in place."""
+
+
+# ....................... #
+
+
+def _spec_text(spec: object) -> str:
+    return spec if isinstance(spec, str) else repr(spec)
+
+
+def _ref_text(ref: object) -> str:
+    return ref.hex() if isinstance(ref, bytes) else repr(ref)
 
 
 # ....................... #
@@ -381,7 +431,7 @@ class SealedFile:
             key = await cipher.decrypt(sealed, aad=aad, tenant=None)
 
         except CoreException as error:
-            if unopenable(error):
+            if unopenable(error) or error.code == _KEY_ID_UNAUTHORIZED_CODE:
                 raise self._unopenable(f"its token key does not open: {error.code}") from None
 
             raise
@@ -390,6 +440,40 @@ class SealedFile:
             raise self._unopenable("its token key is malformed")
 
         return key
+
+    # ....................... #
+
+    async def reseal_token_key(self, cipher: BytesCipherPort, key: bytes) -> None:
+        """Re-encrypt *key* under *cipher* and replace the token-key envelope in place.
+
+        Runs inside the caller's transaction, so its write rolls back with the rest.
+        """
+
+        blob = await cipher.encrypt(key, tenant=None, aad=self.aad("token_key"))
+        await self.run(
+            lambda conn: conn.execute(
+                "UPDATE forze_store SET value = ? WHERE key = 'token_key'", (blob,)
+            )
+        )
+
+    # ....................... #
+
+    def _reseal_unreadable(self, spec: object, ref: object, code: str) -> ResealUnreadable:
+        entry = ResealUnreadable(
+            file=self.stem,
+            spec=_spec_text(spec),
+            ref_hex=_ref_text(ref),
+            code=code,
+        )
+        _logger.warning(
+            "SQLite row does not open on re-seal; leaving it in place",
+            file=entry.file,
+            spec=entry.spec,
+            ref=entry.ref_hex,
+            code=entry.code,
+        )
+
+        return entry
 
     # ....................... #
 

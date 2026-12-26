@@ -46,6 +46,7 @@ from ...adapters.documents import (
 from ...adapters.series import SqliteSeriesFile
 from ...adapters.txmanager import SqliteTxManager
 from ...kernel.client import SqliteClient, safe_file_stem
+from ...kernel.sealed import ResealReport
 
 # ----------------------- #
 
@@ -112,6 +113,52 @@ def documents_file(client: SqliteClient, store: str) -> SqliteDocumentsFile:
 
     return client.store(
         store, SqliteDocumentsFile, lambda path: SqliteDocumentsFile(client=client, path=path)
+    )
+
+
+# ....................... #
+
+
+def counters_file(client: SqliteClient, store: str) -> SqliteCountersFile:
+    """The store's counters file, ``<store>.counters.db``, kept by the client."""
+
+    return client.store(
+        f"{store}.counters",
+        SqliteCountersFile,
+        lambda path: SqliteCountersFile(client=client, path=path),
+    )
+
+
+# ....................... #
+
+
+async def reseal_sqlite_store(context: ExecutionContext, *, store: str = "state") -> ResealReport:
+    """Re-seal a store's live documents and counters files under the keyring's current key.
+
+    Resolves the cipher and lockable key manager like the store's ports do, takes the
+    documents file ``<store>.db`` and counters file ``<store>.counters.db`` through the
+    client's kept stores (sharing its connections and locks), and returns their combined
+    report. A missing file is left missing.
+
+    :param context: The execution context holding the SQLite client and keyring.
+    :param store: The store's file stem.
+    :returns: The combined :class:`ResealReport` of both files.
+    :raises CoreException: ``configuration`` (``core.crypto.payload_cipher_missing``) when no
+        keyring is wired; the keyring's ``core.crypto.locked`` while keys are locked; a
+        key-id or infrastructure error; ``unavailable``
+        (``sqlite_store_unopenable``) for a file that does not open.
+    """
+
+    cipher, lockable = _keys(context, f"SQLite store {store!r}")
+    client = context.deps.provide(SqliteClientDepKey)
+    documents = documents_file(client, store)
+    counters = counters_file(client, store)
+    documents_report = await documents.reseal(cipher, lockable)
+    counters_report = await counters.reseal(cipher, lockable)
+
+    return ResealReport(
+        resealed=documents_report.resealed + counters_report.resealed,
+        unreadable=documents_report.unreadable + counters_report.unreadable,
     )
 
 
@@ -250,12 +297,7 @@ class ConfigurableSqliteCounter:
 
     def __call__(self, context: ExecutionContext, spec: CounterSpec) -> SqliteCounter:
         cipher, lockable = _keys(context, f"Counter {str(spec.name)!r}")
-        client = self.client
-        file = client.store(
-            f"{self.store}.counters",
-            SqliteCountersFile,
-            lambda path: SqliteCountersFile(client=client, path=path),
-        )
+        file = counters_file(self.client, self.store)
 
         return SqliteCounter(file=file, spec_name=str(spec.name), cipher=cipher, lockable=lockable)
 

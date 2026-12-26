@@ -35,8 +35,8 @@ calls counts and listings only.
 | Document specs with encrypted fields | rewrite | `reencrypt_documents`; the application supplies `to_update` |
 | Storage specs with encryption | rewrite | `reencrypt_objects` per prefix |
 | Sealed series | rewrite | `SeriesAdminPort.reencrypt`; quarantined rows count as unreadable |
-| Sealed SQLite documents | no path | no `reencrypt` until RFC 0092 P2; keep the old key and report a finding |
-| Sealed SQLite token key and counters | no path | keep the old key; reported as a finding |
+| Sealed SQLite documents | no path | manual step: `forze_sqlite.reseal_sqlite_store` re-seals every row and the token key |
+| Sealed SQLite token key and counters | no path | manual step: the same helper re-seals the counters file |
 | Outbox, broker messages, idempotency results, caches, snapshots, durable payloads | expiry | aged out under configured retention |
 | Temporal histories | expiry or no path | no path unless the deployment declares the retention |
 | Portability archives and backups | no path | operator-held copies |
@@ -44,6 +44,26 @@ calls counts and listings only.
 A `no path` surface is a failing finding with a named owner, never a silent gap. Unbounded
 retention is reclassified `no path`. An exception needs an owner and a `legacy allowed until`
 date.
+
+### Manual step: re-seal sealed SQLite stores
+
+The crypto migration kit does not drive sealed SQLite files yet, so `plan` reports them as
+`no path`. Re-seal them by hand with `forze_sqlite.reseal_sqlite_store` on an execution
+context holding the store's `SqliteClient` and keyring, while the key directory names the
+old key as its previous key and the new key as current:
+
+```python
+from forze_sqlite import reseal_sqlite_store
+
+report = await reseal_sqlite_store(ctx, store="state")
+```
+
+Each existing file's token key and every document and counter row are re-encrypted under
+the current key in one transaction per file; refs, document ids and revisions, counter
+suffixes, values and expiries, and the token-key plaintext stay unchanged. A row that does
+not open is reported in `report.unreadable` (file, spec, ref hex and code) and left in
+place; a missing file is not created. Re-running is safe; drop the old key only after the
+report has no unreadable rows and the store opens under the new key alone.
 
 ## Plan, execute, verify
 
