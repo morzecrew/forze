@@ -7622,6 +7622,19 @@ gone. During the overlap the provision fence/visibility gap is accepted and boun
 that no-old-workers check: an old build's <code>assert_provisionable(name)</code> misses new-format
 rows, and the new build misses old-format rows. Deletion safety still rests on the
 instance UUID binding.</p>
+<p><strong>Pause retirement writers of every build.</strong> For the migration window, pause every
+retirement/deprovision writer — old and new builds alike — so no worker creates or
+consumes retirement rows between the inventory, the dry run and the apply. A new-build
+writer still active during the window can create a folder-scoped pending row for a name
+outside the assignment map (conflicting with <code>unmapped_scoped_row</code> on down-migration) or
+alongside an existing bare-name row with the same <code>key_instance</code> (duplicate rows).</p>
+<p><strong>Duplicate-row reconciliation.</strong> If rows share a <code>key_instance</code> — for example a
+folder-scoped pending row plus a bare-name row for the same provider key — the rekey
+refuses with <code>target_row_exists</code>. Find rows sharing <code>key_instance</code>, keep the approved
+bare-name row canonical (it carries the proof fields), then consume <strong>and physically
+delete</strong> the spurious folder-scoped pending row: consuming alone leaves the unique-index
+<code>(kind, key_id, key_instance)</code> blocker, and the app/owner owns the record table. Re-run
+the dry run, then apply.</p>
 <p><strong>Migration steps</strong></p>
 <ol>
 <li><strong>Inventory.</strong> List the old name-keyed YC rows in the migration selection (<code>kind="retirement"</code>,
@@ -7664,8 +7677,9 @@ instance UUID binding.</p>
    <code>scanned</code> / <code>matched</code> / <code>rekeyed</code> / <code>skipped</code> (<code>skipped</code> is the converged count),
    conflicts with per-row reasons (existing target row, duplicate mapping, chained
    mapping, count mismatch, ambiguous provider instance, other folder scope, unbound not
-   allowed, unmapped YC row, unknown row, identity assignment, invalid or empty
-   assignment), per-source/per-target key counts of the plan, and before/after checksums
+   allowed, unmapped YC row, unmapped scoped row, unknown row, identity assignment,
+   invalid or empty assignment), per-source/per-target key counts of the plan, and
+   before/after checksums
    over every model field except <code>rev</code> and <code>last_update_at</code> (including <code>key_id</code>), plus
    the preserved checksum over every model field except <code>rev</code>, <code>last_update_at</code> and
    <code>key_id</code>. Pass <code>expected={assignment_source: count}</code> to assert the inventory counts:
@@ -7686,12 +7700,16 @@ instance UUID binding.</p>
    the dry-run report and the preserved checksum is unchanged.</p>
 <p><strong>Down-migration.</strong> Stop every new-build writer first (the old build does not read
 folder-scoped rows), snapshot/backup the record store, then call the same helper with the
-reverse mapping <code>{yc:{folder_id}:{name}: name}</code> (only for rows whose keys exist) using
-<code>dry_run=True</code> then <code>dry_run=False</code>. Rows at a bare-name target are converged skips, so a
-partial or full down-migration can be retried safely. The helper refuses when two folders
-map to the same name (<code>duplicate_mapping</code>) or any other folder-scoped row remains
-(<code>other_folder_scope</code>), and restores the pre-upgrade fields. Keep this separate from the
-manual <code>(kind, key_id)</code> index downgrade below (#1255 procedure).</p>
+reverse mapping <code>{yc:{folder_id}:{name}: name}</code> covering <strong>every</strong> folder-scoped row in
+the store — every state, including consumed/terminal rows and rows whose provider keys
+are already absent — using <code>dry_run=True</code> then <code>dry_run=False</code>. A reverse-shaped call
+requires every folder-scoped row in the operator's folder to be covered by a mapping
+source or a <code>row_assignments</code> override; any leftover scoped row conflicts with
+<code>unmapped_scoped_row</code> and nothing is written. Rows at a bare-name target are converged
+skips, so a partial or full down-migration can be retried safely. The helper refuses when
+two folders map to the same name (<code>duplicate_mapping</code>) or any other folder-scoped row
+remains (<code>other_folder_scope</code>), and restores the pre-upgrade fields. Keep this separate
+from the manual <code>(kind, key_id)</code> index downgrade below (#1255 procedure).</p>
 <h3 id="accepted-residual-fence-check-and-record-write-are-not-atomic">Accepted residual: fence check and record write are not atomic<a class="headerlink" href="#accepted-residual-fence-check-and-record-write-are-not-atomic" title="Permanent link">&para;</a></h3>
 <p>Every kit-owned record write checks the durable run's current attempt / fence and then
 issues the write as a separate command. The check and the write are not atomic: a reclaim

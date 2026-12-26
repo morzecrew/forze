@@ -12290,6 +12290,12 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>YC retirement down-migration refuses unmapped folder-scoped rows.</strong> Reverse-shaped <code>rekey_retirement_rows</code> calls refuse with <code>unmapped_scoped_row</code> and write nothing unless every folder-scoped row (any state) has a mapping or override; cutover docs cover writer quiescence and duplicate rows (#1283).</p>
+</li>
+<li>
+<p><strong>Socket.IO backplane teardown forgets its admitted transport evidence.</strong> A stopped runtime gateway drops its manager's owner-keyed evidence, so stale evidence no longer outlives the backplane, and a refused startup leaves none behind.</p>
+</li>
+<li>
 <p><strong>Crypto migration resume and record writes are fenced to the full target and durable attempt.</strong> Migration records persist a canonical fingerprint of the full target configuration (suites, key reference and version, surface configuration); resume refuses any target delta with <code>crypto_migration.resume_target_mismatch</code>, with legacy rows falling back to the recorded suite and key under a warning. Verify verdicts carry their explicit <code>selected</code> scope, and kit-owned record writes check the durable run's current attempt so a stale worker cannot land a checkpoint, counter or status after reclaim (#1242, #1243).</p>
 </li>
 <li>
@@ -12315,6 +12321,24 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>Existing-key crypto tenant provision retries are no-ops for GCP <abbr title="Key Management Service">KMS</abbr> and Vault Transit while a non-terminal retirement row is pending; GCP keys with zero versions remain fenced.</strong></p>
+</li>
+<li>
+<p><strong>A failed transport-evidence transaction restores a recreated target's original scope, implementation and routing.</strong> A target the rolled-back transaction dropped and re-admitted with other facts no longer keeps the new facts; a concurrently recreated target keeps that actor's facts (#1262).</p>
+</li>
+<li>
+<p><strong>Socket.IO backplane managers own their Redis transport leg, adopting a guard drops the previous owner's evidence, and a refused admission leaves the guard, Redis options and evidence unchanged.</strong> Two managers on one origin no longer share an ownerless source (#1262).</p>
+</li>
+<li>
+<p><strong>The HTTP client keeps at most 256 destination origins per target and stores them without userinfo, preserving IPv6/IPvFuture brackets and explicit ports including 0.</strong> Destinations past the cap are still judged on each request; credentials never reach the recorded origin (#1262).</p>
+</li>
+<li>
+<p><strong>The inference client keeps at most 256 destination origins.</strong> Destinations past the cap are still judged on each request and an existing destination refreshes its stored URL (#1262).</p>
+</li>
+<li>
+<p><strong>HTTP and inference clients anchor every new leg and destination to the open client's CA file and skip established ones on another anchor.</strong> A new admission, including per-request destinations and services, clears <code>accepts_context</code> where the open client's context was built with a different CA and a strict guard refuses it; an already-established leg or destination stays on its lane and is neither re-admitted nor refused on CA mismatch (#1262).</p>
+</li>
+<li>
+<p><strong>Skipped HTTP admissions keep retained refusals, remapped or cross-lane destinations are re-judged, and transport-evidence rollbacks are commit-aware.</strong> A retained refusal clears only after an actual admission or close; a destination on a changed target or a service on another lane is judged on its actual lane; rollback journals every target, field and source write in a per-component chain owned by active transactions, commits top-level writes, marks only the rolling-back transaction's writes aborted, derives live state from the newest non-aborted record across masked pre-images, keeps committed writes' generation facts pinned and never relabels another transaction's committed generation or facts, recovers committed pre-images masked by failed writes, never crosses an incompatible dead generation, never leaves an empty target, and collapses settled committed journal chains to the live record so history and retained sources stay bounded by active transactions (#1262).</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
