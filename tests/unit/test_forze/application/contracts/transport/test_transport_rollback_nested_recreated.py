@@ -1,4 +1,4 @@
-"""Generation-scoped rollback identity and ownership probes (P1-P9)."""
+"""Generation-scoped rollback identity and ownership probes (P1-P12)."""
 
 from __future__ import annotations
 
@@ -551,3 +551,100 @@ def test_p9_a_concurrent_field_write_survives_target_restoration() -> None:
         raise RuntimeError("rollback")
 
     assert evidence._targets[TARGET].overflow is True
+
+
+def test_p10_rollback_does_not_resurrect_a_dead_generation_source() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    foreign_leg = attrs.evolve(_leg(), stack="foreign-ssl")
+    replaced = threading.Event()
+
+    def replace() -> None:
+        evidence.forget("tenant-1")
+        evidence.admitted(foreign_leg, TransportPolicy(), tenant="foreign")
+        replaced.set()
+
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+        evidence.forget("base")
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+        worker = threading.Thread(target=replace)
+        worker.start()
+        assert replaced.wait(2), "the foreign replacement did not finish during the transaction"
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+        evidence.forget("foreign")
+        raise RuntimeError("rollback")
+
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.TENANT_STORAGE,
+        "foreign-ssl",
+        True,
+    )
+    assert [key[:2] for key in _sources(evidence)] == [("foreign", "leg")]
+
+
+def test_p11_rollback_removes_an_aborted_overwrite_from_a_restored_generation() -> None:
+    evidence = _evidence()
+    t1 = datetime(2026, 1, 1, tzinfo=UTC)
+    t2 = t1 + timedelta(minutes=1)
+    tls = _hybrid_tls()
+    origin = ("db.internal.example", 5432)
+    replacement_leg = attrs.evolve(_leg(), stack="rustls")
+    overwritten = threading.Event()
+    proceed = threading.Event()
+    errors: list[BaseException] = []
+
+    def overwrite() -> None:
+        try:
+            with evidence.transaction():
+                with bind_time_source(FrozenTimeSource(t2)):
+                    evidence.observe(TARGET, "client", origin, tls, at=t2)
+                overwritten.set()
+                assert proceed.wait(5)
+                raise RuntimeError("overwriter")
+
+        except BaseException as error:
+            errors.append(error)
+
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    with pytest.raises(RuntimeError, match="outer"), evidence.transaction():
+        evidence.forget("base")
+        evidence.admitted(replacement_leg, TransportPolicy(), tenant="replacement")
+        with bind_time_source(FrozenTimeSource(t1)):
+            evidence.observe(TARGET, "client", origin, tls, at=t1)
+        worker = threading.Thread(target=overwrite)
+        worker.start()
+        assert overwritten.wait(2), "the concurrent overwrite did not finish"
+        raise RuntimeError("outer")
+
+    proceed.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["overwriter"]
+    assert [key[:2] for key in _sources(evidence)] == [("base", "leg")]
+
+
+def test_p12_own_recreated_source_key_keeps_original_preimage() -> None:
+    evidence = _evidence()
+    origin = ("db.internal.example", 5432)
+    replacement_leg = attrs.evolve(_leg(), stack="rustls")
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+    key = ("base", "leg", origin)
+    original = evidence._targets[TARGET].sources[key]
+
+    with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+        evidence.forget("base")
+        evidence.admitted(replacement_leg, TransportPolicy(), owner="base")
+        raise RuntimeError("rollback")
+
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert restored.sources[key] is original

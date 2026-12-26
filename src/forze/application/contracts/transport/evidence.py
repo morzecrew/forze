@@ -261,6 +261,7 @@ class _SourceWrite:
     """A source entry's value and target generation recorded at write time."""
 
     old: object
+    old_generation: object
     written: object
     generation: object
 
@@ -934,6 +935,7 @@ class TransportEvidence:
                 if entry is None:
                     txn.sources[jkey] = _SourceWrite(
                         old=old_live,
+                        old_generation=target.generation,
                         written=source,
                         generation=target.generation,
                     )
@@ -944,6 +946,7 @@ class TransportEvidence:
                         and target.generation not in txn.owned_generations
                     ):
                         entry.old = old_live
+                        entry.old_generation = target.generation
                     entry.written = source
                     entry.generation = target.generation
 
@@ -962,6 +965,7 @@ class TransportEvidence:
                 if entry is None:
                     txn.sources[jkey] = _SourceWrite(
                         old=old_live,
+                        old_generation=target.generation,
                         written=_MISSING,
                         generation=target.generation,
                     )
@@ -972,6 +976,7 @@ class TransportEvidence:
                         and target.generation not in txn.owned_generations
                     ):
                         entry.old = old_live
+                        entry.old_generation = target.generation
                     entry.written = _MISSING
                     entry.generation = target.generation
 
@@ -1051,7 +1056,6 @@ class TransportEvidence:
                 enclosing.dirty[name] = True
 
     def _rollback(self, txn: _Transaction) -> None:
-        owned_targets: set[str] = set()
         pending_drops: list[str] = []
 
         for name, entry in txn.targets.items():
@@ -1064,7 +1068,6 @@ class TransportEvidence:
                 live = cast(_Target, live)
 
                 if not entry.old.existed:
-                    owned_targets.add(name)
                     pending_drops.append(name)
                     continue
 
@@ -1079,7 +1082,6 @@ class TransportEvidence:
                 if live.lapses_at == entry.written.lapses_at:
                     live.lapses_at = entry.old.lapses_at
 
-                owned_targets.add(name)
                 self._propagate_target(name, self._image(live), live)
 
             elif live is None and entry.old.existed:
@@ -1092,7 +1094,6 @@ class TransportEvidence:
                     lapses_at=entry.old.lapses_at,
                 )
                 self._targets[name] = live
-                owned_targets.add(name)
                 self._propagate_target(name, self._image(live), live)
 
         for (name, field), field_entry in txn.fields.items():
@@ -1114,15 +1115,6 @@ class TransportEvidence:
                 continue
 
             current = target.sources.get(key, _MISSING)
-            allowed = (
-                name in owned_targets
-                or target.generation is source_entry.generation
-                or (source_entry.old is _MISSING and current is source_entry.written)
-            )
-
-            if not allowed:
-                continue
-
             unchanged = (current is _MISSING and source_entry.written is _MISSING) or (
                 current is not _MISSING and current is source_entry.written
             )
@@ -1130,11 +1122,18 @@ class TransportEvidence:
             if not unchanged:
                 continue
 
-            if source_entry.old is _MISSING:
+            if target.generation is source_entry.old_generation:
+                if source_entry.old is _MISSING:
+                    target.sources.pop(key, None)
+
+                else:
+                    target.sources[key] = cast(_Source, source_entry.old)
+
+            elif source_entry.written is not _MISSING:
                 target.sources.pop(key, None)
 
             else:
-                target.sources[key] = cast(_Source, source_entry.old)
+                continue
 
             restored = target.sources.get(key, _MISSING)
             self._propagate_source(name, key, restored, target)
