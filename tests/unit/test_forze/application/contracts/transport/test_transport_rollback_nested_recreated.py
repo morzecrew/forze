@@ -1,4 +1,4 @@
-"""Generation-scoped rollback identity and ownership probes (P1-P18)."""
+"""Generation-scoped rollback identity and ownership probes (P1-P19)."""
 
 from __future__ import annotations
 
@@ -63,6 +63,26 @@ def _leg(target: str = TARGET) -> TransportLeg:
 def _sources(evidence: TransportEvidence, target: str = TARGET) -> dict[tuple[object, ...], object]:
     state = evidence._targets.get(target)
     return {} if state is None else dict(state.sources)
+
+
+def _chain_length(record: evidence_module._JournalRecord | None) -> int:
+    length = 0
+
+    while record is not None:
+        length += 1
+        record = record.prev
+
+    return length
+
+
+def _chain_values(record: evidence_module._JournalRecord | None) -> list[object]:
+    values: list[object] = []
+
+    while record is not None:
+        values.append(record.value)
+        record = record.prev
+
+    return values
 
 
 def _hybrid_tls() -> MagicMock:
@@ -892,3 +912,34 @@ def test_p18_a_masked_committed_source_is_restored_after_generation_keeps_same_g
     assert not worker.is_alive()
     assert [str(error) for error in errors] == ["t1"]
     assert _sources(evidence)[key] is original
+
+
+def test_p19_settled_committed_journal_chains_collapse_to_the_live_record() -> None:
+    evidence = _evidence()
+    tls = _hybrid_tls()
+    origin = ("db.internal.example", 5432)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    writes = 128
+
+    for index in range(writes):
+        evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+        with bind_time_source(FrozenTimeSource(start + timedelta(seconds=index))):
+            evidence.observe(TARGET, "base", origin, tls, at=start + timedelta(seconds=index))
+
+        if index < writes - 1:
+            evidence.forget("base")
+
+    journal = evidence._journals[TARGET]
+    target = evidence._targets[TARGET]
+
+    assert _chain_length(journal.facts) == 1
+    assert "lapses_at" in journal.fields
+    assert all(_chain_length(tail) == 1 for tail in journal.fields.values())
+    assert all(_chain_length(tail) == 1 for tail in journal.sources.values())
+    assert {
+        id(value)
+        for tail in journal.sources.values()
+        for value in _chain_values(tail)
+        if isinstance(value, evidence_module._Source)
+    } == {id(source) for source in target.sources.values()}

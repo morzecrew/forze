@@ -867,7 +867,11 @@ class TransportEvidence:
         generation: object | None,
     ) -> None:
         journal = self._journal(name)
-        journal.facts = self._append(name, journal.facts, value, generation, "target")
+        record = self._append(name, journal.facts, value, generation, "target")
+        journal.facts = record
+
+        if record.state == "committed":
+            self._collapse_facts(name)
 
     def _append_field(self, name: str, field: str, value: object, generation: object) -> None:
         journal = self._journal(name)
@@ -876,6 +880,8 @@ class TransportEvidence:
 
         if record.state == "committed":
             self._promote_generation(name, generation)
+            self._collapse_facts(name)
+            self._collapse_field(name, field)
 
     def _append_source(
         self,
@@ -890,6 +896,8 @@ class TransportEvidence:
 
         if record.state == "committed":
             self._promote_generation(name, generation)
+            self._collapse_facts(name)
+            self._collapse_source(name, key)
 
     def _promote_generation(self, name: str, generation: object) -> None:
         journal = self._journals.get(name)
@@ -1030,6 +1038,121 @@ class TransportEvidence:
             self._resolve_field(journal, "lapses_at", facts.generation, None),
         )
 
+    @staticmethod
+    def _records(tail: _JournalRecord | None) -> list[_JournalRecord]:
+        records: list[_JournalRecord] = []
+
+        while tail is not None:
+            records.append(tail)
+            tail = tail.prev
+
+        return records
+
+    @staticmethod
+    def _collapse_chain(
+        records: list[_JournalRecord],
+        needed: frozenset[object] = frozenset(),
+    ) -> _JournalRecord | None:
+        """Keep the live record and what active txns or retained facts still need."""
+
+        if not records:
+            return None
+
+        anchor = next(
+            (
+                index
+                for index, record in enumerate(records)
+                if record.state == "committed" and not record.owners
+            ),
+            None,
+        )
+
+        if anchor is None:
+            kept = records
+            extras: list[_JournalRecord] = []
+
+        else:
+            kept = records[: anchor + 1]
+            present = {
+                record.generation
+                for record in kept
+                if record.state == "committed"
+                and not record.owners
+                and record.value is not _MISSING
+                and record.generation in needed
+            }
+            hidden = {
+                record.generation: record
+                for record in records[anchor + 1 :]
+                if record.state == "committed"
+                and not record.owners
+                and record.value is not _MISSING
+                and record.generation in needed
+                and record.generation not in present
+            }
+            hidden_ids = {id(record) for record in hidden.values()}
+            extras = [
+                record
+                for record in records[anchor + 1 :]
+                if record.state == "active" or bool(record.owners) or id(record) in hidden_ids
+            ]
+
+        previous: _JournalRecord | None = None
+
+        for record in reversed(kept):
+            record.prev = previous
+            previous = record
+
+        if extras:
+            previous = None
+
+            for record in reversed(extras):
+                record.prev = previous
+                previous = record
+
+            kept[-1].prev = previous
+
+        return kept[0]
+
+    @staticmethod
+    def _needed_generations(journal: _Journal) -> frozenset[object]:
+        needed: set[object] = set()
+        record = journal.facts
+
+        while record is not None:
+            if (
+                record.state == "aborted"
+                and record.value is not _MISSING
+                and record.generation is not None
+            ):
+                needed.add(record.generation)
+
+            record = record.prev
+
+        return frozenset(needed)
+
+    def _collapse_facts(self, name: str) -> None:
+        journal = self._journals[name]
+        journal.facts = self._collapse_chain(self._records(journal.facts))
+
+    def _collapse_field(self, name: str, field: str) -> None:
+        journal = self._journals[name]
+        journal.fields[field] = cast(
+            _JournalRecord,
+            self._collapse_chain(
+                self._records(journal.fields[field]), needed=self._needed_generations(journal)
+            ),
+        )
+
+    def _collapse_source(self, name: str, key: _SourceKey) -> None:
+        journal = self._journals[name]
+        journal.sources[key] = cast(
+            _JournalRecord,
+            self._collapse_chain(
+                self._records(journal.sources[key]), needed=self._needed_generations(journal)
+            ),
+        )
+
     def _prune(self, names: set[str]) -> None:
         for name in names:
             journal = self._journals.get(name)
@@ -1038,66 +1161,35 @@ class TransportEvidence:
                 continue
 
             facts: list[_JournalRecord] = []
-            record = journal.facts
 
-            while record is not None:
+            for record in self._records(journal.facts):
                 if record.state != "aborted" or (
                     record.value is not _MISSING
                     and record.generation is not None
                     and self._has_live_dependent(journal, record.generation)
                 ):
                     facts.append(record)
-                record = record.prev
 
-            previous: _JournalRecord | None = None
-
-            for record in reversed(facts):
-                record.prev = previous
-                previous = record
-
-            journal.facts = facts[0] if facts else None
+            journal.facts = self._collapse_chain(facts)
+            needed = self._needed_generations(journal)
 
             for field, tail in list(journal.fields.items()):
-                kept: list[_JournalRecord] = []
-                record = tail
+                kept = [record for record in self._records(tail) if record.state != "aborted"]
+                collapsed = self._collapse_chain(kept, needed=needed)
 
-                while record is not None:
-                    if record.state != "aborted":
-                        kept.append(record)
-                    record = record.prev
-
-                if not kept:
+                if collapsed is None:
                     del journal.fields[field]
-                    continue
-
-                previous = None
-
-                for record in reversed(kept):
-                    record.prev = previous
-                    previous = record
-
-                journal.fields[field] = kept[0]
+                else:
+                    journal.fields[field] = collapsed
 
             for key, tail in list(journal.sources.items()):
-                kept = []
-                record = tail
+                kept = [record for record in self._records(tail) if record.state != "aborted"]
+                collapsed = self._collapse_chain(kept, needed=needed)
 
-                while record is not None:
-                    if record.state != "aborted":
-                        kept.append(record)
-                    record = record.prev
-
-                if not kept:
+                if collapsed is None:
                     del journal.sources[key]
-                    continue
-
-                previous = None
-
-                for record in reversed(kept):
-                    record.prev = previous
-                    previous = record
-
-                journal.sources[key] = kept[0]
+                else:
+                    journal.sources[key] = collapsed
 
             if journal.facts is None and not journal.fields and not journal.sources:
                 del self._journals[name]
