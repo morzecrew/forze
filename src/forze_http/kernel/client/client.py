@@ -631,6 +631,11 @@ class HttpClient(HttpClientPort):
         factory=list, init=False
     )
     """Additional destination origins admitted by the request hook, for guard replacement."""
+    # Cumulative drop events; a warning's count is the drops of the single event it reports.
+    __destinations_omitted: int = attrs.field(default=0, init=False)
+    """Destinations dropped by the per-target origin cap or an adoption remap, one per event."""
+    __destinations_overflow_drops: dict[str, int] = attrs.field(factory=dict, init=False)
+    """Each currently latched target's drop count in its active overflow episode."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
     __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
@@ -1023,6 +1028,7 @@ class HttpClient(HttpClientPort):
             seen = list(kept)
             used = sum(1 for _, seen_target, _ in kept if seen_target == target)
             remapped: list[tuple[str, str, ssl.SSLContext | None]] = []
+            omitted = 0
 
             for url, leg_target, context in self.__destinations:
                 if leg_target != previous_target:
@@ -1032,6 +1038,7 @@ class HttpClient(HttpClientPort):
                 key = (url, target, context)
 
                 if key in seen or used >= MAX_ORIGINS:
+                    omitted += 1
                     continue
 
                 seen.append(key)
@@ -1039,6 +1046,18 @@ class HttpClient(HttpClientPort):
                 remapped.append(key)
 
             self.__destinations = remapped
+            self.__destinations_overflow_drops.pop(previous_target, None)
+            self.__destinations_overflow_drops.pop(target, None)
+
+            if omitted:
+                self.__destinations_omitted += omitted
+                logger.warning(
+                    "http.destinations_omitted",
+                    target=target,
+                    count=omitted,
+                    detail="adoption remap dropped destinations past the per-target cap or "
+                    "already present",
+                )
         self.__target = target
         self.__observe_connections()
         self.__generation += 1
@@ -1263,6 +1282,11 @@ class HttpClient(HttpClientPort):
         origin = _origin_url(url)
 
         for target in dict.fromkeys(held or [self.__target]):
+            if target in self.__destinations_overflow_drops and not (
+                self.__destination_cap_reached(target)
+            ):
+                del self.__destinations_overflow_drops[target]
+
             key = (origin, target, context)
             established = self.__destination_established(origin, url, target, context, admitted)
 
@@ -1275,8 +1299,21 @@ class HttpClient(HttpClientPort):
                 context=context,
             )
 
-            if key not in self.__destinations and not self.__destination_cap_reached(target):
-                self.__destinations.append(key)
+            if key not in self.__destinations:
+                if self.__destination_cap_reached(target):
+                    self.__destinations_omitted += 1
+                    episode = self.__destinations_overflow_drops.get(target, 0) + 1
+                    self.__destinations_overflow_drops[target] = episode
+
+                    if episode == 1:
+                        logger.warning(
+                            "http.destinations_omitted",
+                            target=target,
+                            count=episode,
+                            detail="destination dropped: per-target origin cap reached",
+                        )
+                else:
+                    self.__destinations.append(key)
 
     def __destination_cap_reached(self, target: str) -> bool:
         """Whether *target* already holds MAX_ORIGINS destinations, so none past it is added."""
@@ -1427,6 +1464,9 @@ class HttpClient(HttpClientPort):
                 self.__admitted = []
                 self.__refused = []
                 self.__destinations = []
+                logger.trace("HTTP client closed", destinations_omitted=self.__destinations_omitted)
+                self.__destinations_omitted = 0
+                self.__destinations_overflow_drops = {}
                 # Its admitted legs go; what its connections showed ages out on its own.
                 self.__guard.forget_admitted(id(self))
                 self.__observing = False
@@ -1435,7 +1475,6 @@ class HttpClient(HttpClientPort):
                 self.__guard = DEFAULT_TRANSPORT_GUARD
                 # An adoption that began during the close captured the opening bump.
                 self.__generation += 1
-                logger.trace("HTTP client closed")
 
             for outcome in closed:
                 if isinstance(outcome, BaseException):
