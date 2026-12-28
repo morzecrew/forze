@@ -796,6 +796,22 @@ def test_transport_evidence_rollback_state_machine() -> None:
             "b:forget:y",
         )
     )  # recurrence: forget must clear dormant holdings, not let rematerialization resurrect
+    @example(
+        (
+            "b:admit:x",
+            "b:fill:y",
+            "b:forget:y",
+            "a:begin",
+            "a:fill:x",
+            "a:begin",
+            "a:forget:x",
+            "b:tenant:y",
+            "b:fill:y",
+            "a:fail",
+            "a:commit",
+            "b:forget:y",
+        )
+    )  # field collapse: commit of a nested txn must keep the newest field per generation
     def run(sequence: tuple[str, ...]) -> None:
         check(sequence)
 

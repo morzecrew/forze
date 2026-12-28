@@ -1124,36 +1124,39 @@ class TransportEvidence:
 
         else:
             kept = records[: anchor + 1]
+            kind = records[0].kind
+
+            def represents(record: _JournalRecord) -> bool:
+                if kind == "target":
+                    return record.value is not _MISSING
+
+                return record.state == "committed" and not record.owners
+
             present = {
                 record.generation
                 for record in kept
-                if record.state == "committed"
-                and not record.owners
-                and record.value is not _MISSING
-                and record.generation in needed
+                if record.generation in needed and represents(record)
             }
-            hidden = {
-                record.generation: record
-                for record in records[anchor + 1 :]
-                if record.state == "committed"
-                and not record.owners
-                and record.value is not _MISSING
-                and record.generation in needed
-                and record.generation not in present
-            }
+            hidden: dict[object, _JournalRecord] = {}
+
+            # A source chain stops at its newest settled record, so older source records
+            # never resolve.  A field or target chain resolves the newest record for the
+            # generation, so keep the first (newest) eligible record per needed generation.
+            if kind != "source":
+                for record in records[anchor + 1 :]:
+                    if (
+                        record.generation in needed
+                        and record.generation not in present
+                        and record.generation not in hidden
+                        and represents(record)
+                    ):
+                        hidden[record.generation] = record
+
             hidden_ids = {id(record) for record in hidden.values()}
             extras = [
                 record
                 for record in records[anchor + 1 :]
-                if record.state == "active"
-                or bool(record.owners)
-                or id(record) in hidden_ids
-                or (
-                    record.state == "aborted"
-                    and record.value is not _MISSING
-                    and record.generation in needed
-                    and record.generation not in present
-                )
+                if record.state == "active" or bool(record.owners) or id(record) in hidden_ids
             ]
 
         previous: _JournalRecord | None = None
