@@ -1114,3 +1114,103 @@ def test_extra_live_class_committed_recreation_and_drop_keep_the_active_restore(
     )
     assert [(key[0], key[1]) for key in _sources(evidence)] == [("x", "leg")]
     assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+def test_p22_rollback_restores_the_committed_overflow_latch_of_the_resolved_generation() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    tls = _hybrid_tls()
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    for port in range(evidence_module.MAX_ORIGINS):
+        evidence.observe(TARGET, "base", ("base", port), tls)
+
+    assert evidence._targets[TARGET].overflow is True
+
+    a_begin = threading.Event()
+    go_forget = threading.Event()
+    a_forgot = threading.Event()
+    go_fail = threading.Event()
+    a_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                a_begin.set()
+                assert go_forget.wait(5)
+                evidence.forget("base")
+                a_forgot.set()
+                assert go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+
+    try:
+        assert a_begin.wait(5)
+        go_forget.set()
+        assert a_forgot.wait(5)
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+
+        for port in range(evidence_module.MAX_ORIGINS):
+            evidence.observe(TARGET, "tenant-1", ("tenant", port), tls)
+
+        assert evidence._targets[TARGET].overflow is True
+        evidence.forget("tenant-1")
+        assert TARGET not in evidence._targets
+        go_fail.set()
+        assert a_done.wait(5)
+
+    finally:
+        go_fail.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert len(restored.sources) == evidence_module.MAX_ORIGINS
+    assert restored.overflow is True
+
+
+def test_p23_dropping_the_current_generation_restores_the_journal_s_older_generation() -> None:
+    evidence = _evidence()
+    evidence.admitted(_leg(), TransportPolicy(), owner="x")
+
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, lambda: evidence.forget("x"), message="a"
+    )
+    assert entered.wait(5)
+
+    try:
+        evidence.admitted(_leg(), TransportPolicy(), owner="y")
+        release.set()
+        assert done.wait(5)
+
+    finally:
+        release.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    evidence.forget("y")
+
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("x", "leg")]
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None

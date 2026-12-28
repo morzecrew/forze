@@ -745,8 +745,7 @@ class TransportEvidence:
                     self._refold(name, target)
 
                 else:
-                    self._drop_target(name, target)
-                    self._invalidate_record(name)
+                    self._drop_or_rematerialize(name, target)
 
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
@@ -783,8 +782,7 @@ class TransportEvidence:
                     self._refold(name, target)
 
                 else:
-                    self._drop_target(name, target)
-                    self._invalidate_record(name)
+                    self._drop_or_rematerialize(name, target)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -980,10 +978,10 @@ class TransportEvidence:
                 record = record.prev
                 continue
 
-            if record.generation is not generation:
-                break
+            if record.generation is generation:
+                return default if record.value is _MISSING else record.value
 
-            return default if record.value is _MISSING else record.value
+            record = record.prev
 
         return default
 
@@ -1222,6 +1220,17 @@ class TransportEvidence:
 
     def _drop_target(self, name: str, target: _Target) -> None:
         del self._targets[name]
+
+    def _drop_or_rematerialize(self, name: str, target: _Target) -> None:
+        self._drop_target(name, target)
+        self._materialize(name)
+        restored = self._targets.get(name)
+
+        if restored is None:
+            self._invalidate_record(name)
+            return
+
+        self._refold(name, restored)
 
     def _rollback(self, txn: _Transaction) -> None:
         touched = {name for name, _ in txn.records}
@@ -1535,8 +1544,7 @@ class TransportEvidence:
             views.append(observation)
 
         if not target.sources:
-            self._drop_target(name, target)
-            self._invalidate_record(name)
+            self._drop_or_rematerialize(name, target)
             return
 
         self._settle_overflow(name, target)

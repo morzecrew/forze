@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import hypothesis.strategies as st
@@ -32,10 +32,13 @@ from forze.application.contracts.transport import (
 )
 from forze.application.contracts.transport import evidence as evidence_module
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from forze.base.primitives import FrozenTimeSource, bind_time_source
 
 # ----------------------- #
 
 TTL = timedelta(minutes=15)
+FROZEN_NOW = datetime(2026, 1, 1, tzinfo=UTC)
+LAPSES_AT = FROZEN_NOW + TTL
 TARGET = "forze_meilisearch:demo"
 ORIGIN = ("db.internal.example", 5432)
 OBSERVE_ORIGIN = ("db.internal.example", 1)
@@ -89,13 +92,25 @@ OPS = (
     "tenant:y",
     "observe:x",
     "observe:y",
+    "fill:x",
+    "fill:y",
     "forget:x",
     "forget:y",
     "forget_admitted:x",
     "forget_admitted:y",
 )
 STEPS = tuple(f"{actor}:{op}" for actor in ("a", "b") for op in OPS)
-SEQUENCE = st.lists(st.sampled_from(STEPS), min_size=1, max_size=12)
+_NON_FILL_STEPS = tuple(step for step in STEPS if ":fill:" not in step)
+_FILL_STEPS = tuple(step for step in STEPS if ":fill:" in step)
+_BASE_SEQUENCE = st.lists(st.sampled_from(_NON_FILL_STEPS), min_size=1, max_size=12)
+_INJECTED_FILL = st.lists(st.sampled_from(_NON_FILL_STEPS), min_size=0, max_size=11).flatmap(
+    lambda prefix: st.sampled_from(_FILL_STEPS).flatmap(
+        lambda fill: st.integers(0, len(prefix)).map(
+            lambda index: (*prefix[:index], fill, *prefix[index:])
+        )
+    )
+)
+SEQUENCE = st.integers(0, 39).flatmap(lambda roll: _INJECTED_FILL if roll < 2 else _BASE_SEQUENCE)
 
 _MISSING = object()
 
@@ -128,13 +143,20 @@ class _Model:
     sources: dict[tuple[object, ...], list[_Record]] = field(
         default_factory=dict[tuple[object, ...], list[_Record]]
     )
+    fields: dict[str, list[_Record]] = field(default_factory=dict[str, list[_Record]])
     stacks: dict[str, list[int]] = field(default_factory=lambda: {"a": [], "b": []})
     next_generation: int = 0
     next_txn: int = 0
+    epoch: int = 0
+    txn_start: dict[int, int] = field(default_factory=dict[int, int])
+    txn_dirty: dict[int, bool | None] = field(default_factory=dict[int, bool | None])
+    txn_touched: dict[int, bool] = field(default_factory=dict[int, bool])
 
     def _records(self) -> list[_Record]:
         records = list(self.facts)
         for chain in self.sources.values():
+            records.extend(chain)
+        for chain in self.fields.values():
             records.extend(chain)
         return records
 
@@ -149,6 +171,14 @@ class _Model:
                 live[key] = bool(record.value)
                 break
         return live
+
+    def _resolve_field(self, field_name: str, generation: int, default: object) -> object:
+        for record in reversed(self.fields.get(field_name, [])):
+            if record.state == "aborted":
+                continue
+            if record.generation == generation:
+                return default if record.value is _MISSING else record.value
+        return default
 
     def live(self) -> tuple[_Facts | None, dict[tuple[object, ...], bool]]:
         # D20 source-derived existence: the newest facts generation with any live source.
@@ -192,13 +222,97 @@ class _Model:
             derived=derived,
         )
         chain.append(record)
+        for txn in stack:
+            self.txn_touched[txn] = True
         if kind == "source" and not derived and record.state == "committed":
             self._promote(generation)
         return record
 
+    def _append_field(self, field_name: str, value: object, generation: int, actor: str) -> None:
+        self._append(
+            "field",
+            self.fields.setdefault(field_name, []),
+            value,
+            generation,
+            actor,
+            derived=True,
+        )
+
+    def _record_evidence(self, actor: str) -> None:
+        stack = self.stacks[actor]
+        if stack:
+            for txn in stack:
+                self.txn_dirty[txn] = True
+        else:
+            self.epoch += 1
+
+    def _invalidate_record(self, actor: str) -> None:
+        stack = self.stacks[actor]
+        if stack:
+            for txn in stack:
+                self.txn_dirty[txn] = False
+        else:
+            self.epoch += 1
+
+    def _settle_overflow(
+        self,
+        facts: _Facts,
+        keys: dict[tuple[object, ...], bool],
+        actor: str,
+        *,
+        deriving: bool = False,
+    ) -> None:
+        if (
+            not deriving
+            and self._resolve_field("overflow", facts.generation, False)
+            and len({key[2] for key in keys}) < evidence_module.MAX_ORIGINS
+        ):
+            self._append_field("overflow", False, facts.generation, actor)
+
+    def _room(
+        self,
+        facts: _Facts,
+        keys: dict[tuple[object, ...], bool],
+        origin: object,
+        actor: str,
+    ) -> bool:
+        self._settle_overflow(facts, keys, actor)
+        if self._resolve_field("overflow", facts.generation, False):
+            return any(key[2] == origin for key in keys)
+        if len({key[2] for key in keys} | {origin}) > evidence_module.MAX_ORIGINS:
+            self._append_field("overflow", True, facts.generation, actor)
+            return False
+        return True
+
+    def _refold(self, actor: str, *, deriving: bool = False) -> None:
+        facts, keys = self.live()
+        if facts is None:
+            self._invalidate_record(actor)
+            return
+        self._settle_overflow(facts, keys, actor, deriving=deriving)
+        self._append_field("lapses_at", LAPSES_AT, facts.generation, actor)
+        self._record_evidence(actor)
+
+    def _refold_or_invalidate(self, actor: str) -> None:
+        facts, _ = self.live()
+        if facts is None:
+            self._invalidate_record(actor)
+            return
+        self._refold(actor)
+
     def begin(self, actor: str) -> None:
-        self.stacks[actor].append(self.next_txn)
+        txn = self.next_txn
         self.next_txn += 1
+        self.stacks[actor].append(txn)
+        self.txn_start[txn] = self.epoch
+        self.txn_dirty[txn] = None
+        self.txn_touched[txn] = False
+
+    def _forget_txn(self, txn: int) -> tuple[bool | None, int, bool]:
+        dirty = self.txn_dirty.pop(txn, None)
+        start = self.txn_start.pop(txn, 0)
+        touched = self.txn_touched.pop(txn, False)
+        return dirty, start, touched
 
     def commit(self, actor: str) -> None:
         stack = self.stacks[actor]
@@ -221,6 +335,23 @@ class _Model:
         for generation in promoted:
             self._promote(generation)
 
+        dirty, start, _ = self._forget_txn(txn)
+        if stack or dirty is None:
+            return
+
+        facts, _ = self.live()
+        if dirty:
+            if facts is None:
+                self.epoch += 1
+            else:
+                self._refold(actor)
+            return
+
+        if facts is not None and self.epoch != start:
+            self._refold(actor)
+        else:
+            self.epoch += 1
+
     def fail(self, actor: str) -> None:
         stack = self.stacks[actor]
         if not stack:
@@ -230,6 +361,24 @@ class _Model:
             if record.state == "active" and txn in record.owners:
                 record.state = "aborted"
                 record.owners = []
+
+        dirty, start, touched = self._forget_txn(txn)
+        if stack:
+            if touched:
+                facts, _ = self.live()
+                if facts is not None:
+                    for enclosing in stack:
+                        self.txn_dirty[enclosing] = True
+            return
+
+        if not touched and dirty is None:
+            return
+        if self.epoch != start:
+            facts, _ = self.live()
+            if facts is None:
+                self.epoch += 1
+            else:
+                self._refold(actor, deriving=True)
 
     def admitted(self, actor: str, label: str, *, tenant: bool) -> None:
         facts, keys = self.live()
@@ -250,14 +399,23 @@ class _Model:
         key = (label, "leg", ORIGIN)
         if key in keys:
             return
+        if not self._room(facts, keys, ORIGIN, actor):
+            self._refold(actor)
+            return
         self._append("source", self.sources.setdefault(key, []), False, facts.generation, actor)
+        self._refold(actor)
 
-    def observe(self, actor: str, owner: str) -> None:
-        facts, _ = self.live()
+    def observe(self, actor: str, owner: str, origin: object = OBSERVE_ORIGIN) -> None:
+        facts, keys = self.live()
         if facts is None:
             return
-        key = (owner, "connection", OBSERVE_ORIGIN, OBSERVED_OUTCOME)
-        self._append("source", self.sources.setdefault(key, []), False, facts.generation, actor)
+        if not self._room(facts, keys, origin, actor):
+            self._refold(actor)
+            return
+        key = (owner, "connection", origin, OBSERVED_OUTCOME)
+        if key not in keys:
+            self._append("source", self.sources.setdefault(key, []), False, facts.generation, actor)
+        self._refold(actor)
 
     def forget(self, actor: str, owner: str) -> None:
         facts, keys = self.live()
@@ -270,6 +428,11 @@ class _Model:
             self._append(
                 "source", self.sources.setdefault(key, []), _MISSING, facts.generation, actor
             )
+        remaining = {key: value for key, value in keys.items() if key not in set(dropped)}
+        if remaining:
+            self._refold(actor)
+        else:
+            self._refold_or_invalidate(actor)
 
     def forget_admitted(self, actor: str, owner: str) -> None:
         facts, keys = self.live()
@@ -283,6 +446,11 @@ class _Model:
                 self._append(
                     "source", self.sources.setdefault(key, []), _MISSING, facts.generation, actor
                 )
+            remaining = {key: value for key, value in keys.items() if key not in set(dropped)}
+            if remaining:
+                self._refold(actor)
+            else:
+                self._refold_or_invalidate(actor)
             return
         dropped = sorted((key for key in keys if key[0] == owner and key[1] == "leg"), key=repr)
         retained = sorted(
@@ -301,6 +469,13 @@ class _Model:
             )
         for key in retained:
             self._append("source", self.sources.setdefault(key, []), True, facts.generation, actor)
+        remaining = {key: value for key, value in keys.items() if key not in set(dropped)}
+        for key in retained:
+            remaining[key] = True
+        if remaining:
+            self._refold(actor)
+        else:
+            self._refold_or_invalidate(actor)
 
 
 # ----------------------- #
@@ -312,7 +487,18 @@ class _Actor:
         self.txns: list[object] = []
 
     def run(self, call: object, *args: object, **kwargs: object) -> object:
-        return self.pool.submit(call, *args, **kwargs).result()  # type: ignore[arg-type]
+        def invoke() -> object:
+            with bind_time_source(FrozenTimeSource(FROZEN_NOW)):
+                return call(*args, **kwargs)  # type: ignore[operator]
+
+        return self.pool.submit(invoke).result()
+
+    def fill(self, evidence: TransportEvidence, owner: str) -> None:
+        def op() -> None:
+            for port in range(evidence_module.MAX_ORIGINS):
+                evidence.observe(TARGET, owner, ("fill", port), TLS)
+
+        self.run(op)
 
     def begin(self, evidence: TransportEvidence) -> None:
         txn = evidence.transaction()
@@ -348,28 +534,47 @@ def _new_evidence() -> TransportEvidence:
 
 def _actual(
     evidence: TransportEvidence,
-) -> tuple[tuple[CryptoScope, str, bool] | None, dict[tuple[object, ...], bool]]:
+) -> tuple[
+    tuple[CryptoScope, str, bool] | None,
+    dict[tuple[object, ...], bool],
+    bool,
+    datetime | None,
+]:
     target = evidence._targets.get(TARGET)
     if target is None:
-        return None, {}
-    return (target.scope, target.implementation, target.routed), {
-        key: source.retained for key, source in target.sources.items()
-    }
+        return None, {}, False, None
+    return (
+        (target.scope, target.implementation, target.routed),
+        {key: source.retained for key, source in target.sources.items()},
+        target.overflow,
+        target.lapses_at,
+    )
 
 
 def _actual_ledger(evidence: TransportEvidence) -> bool:
-    return bool(evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT))
+    with bind_time_source(FrozenTimeSource(FROZEN_NOW)):
+        return bool(evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT))
 
 
 def _record_violations(
-    expected: tuple[_Facts | None, dict[tuple[object, ...], bool]],
-    actual: tuple[tuple[CryptoScope, str, bool] | None, dict[tuple[object, ...], bool]],
+    expected: tuple[
+        _Facts | None,
+        dict[tuple[object, ...], bool],
+        bool,
+        datetime | None,
+    ],
+    actual: tuple[
+        tuple[CryptoScope, str, bool] | None,
+        dict[tuple[object, ...], bool],
+        bool,
+        datetime | None,
+    ],
     ledger_mismatch: str | None,
     sequence: tuple[str, ...],
     found: dict[str, tuple[int, tuple[str, ...], str]],
 ) -> None:
-    exp_facts, exp_keys = expected
-    act_facts, act_keys = actual
+    exp_facts, exp_keys, exp_overflow, exp_lapses = expected
+    act_facts, act_keys, act_overflow, act_lapses = actual
     violations: dict[str, str] = {}
 
     if exp_facts is None and (act_facts is not None or act_keys):
@@ -402,6 +607,10 @@ def _record_violations(
         }
         if retained:
             violations["retained_mismatch"] = f"changed={sorted(retained.items(), key=repr)}"
+        if act_overflow != exp_overflow:
+            violations["overflow_mismatch"] = f"expected={exp_overflow} actual={act_overflow}"
+        if act_lapses != exp_lapses:
+            violations["lapses_at_mismatch"] = f"expected={exp_lapses!r} actual={act_lapses!r}"
 
     if ledger_mismatch is not None:
         violations["ledger_mismatch"] = ledger_mismatch
@@ -448,6 +657,11 @@ def _execute(
             owner = op.split(":", 1)[1]
             actor.run(evidence.observe, TARGET, owner, OBSERVE_ORIGIN, TLS)
             model.observe(actor_name, owner)
+        elif op.startswith("fill:"):
+            owner = op.split(":", 1)[1]
+            actor.fill(evidence, owner)
+            for port in range(evidence_module.MAX_ORIGINS):
+                model.observe(actor_name, owner, ("fill", port))
         elif op.startswith("forget_admitted:"):
             owner = op.split(":", 1)[1]
             actor.run(evidence.forget_admitted, owner)
@@ -460,7 +674,15 @@ def _execute(
             raise AssertionError(f"unknown step {step!r}")
 
     exp_facts, exp_keys = model.live()
-    actual_facts, actual_keys = _actual(evidence)
+    exp_overflow = (
+        False
+        if exp_facts is None
+        else bool(model._resolve_field("overflow", exp_facts.generation, False))
+    )
+    exp_lapses = (
+        None if exp_facts is None else model._resolve_field("lapses_at", exp_facts.generation, None)
+    )
+    actual_facts, actual_keys, actual_overflow, actual_lapses = _actual(evidence)
     all_closed = not any(actor.txns for actor in actors.values())
     ledger_mismatch: str | None = None
 
@@ -471,8 +693,8 @@ def _execute(
             ledger_mismatch = f"expected_present={expected_present} ledger_present={ledger_present}"
 
     _record_violations(
-        (exp_facts, exp_keys),
-        (actual_facts, actual_keys),
+        (exp_facts, exp_keys, exp_overflow, exp_lapses),
+        (actual_facts, actual_keys, actual_overflow, actual_lapses),
         ledger_mismatch,
         sequence,
         found,
@@ -528,6 +750,28 @@ def test_transport_evidence_rollback_state_machine() -> None:
             "a:fail",
         )
     )  # #1290 order 2: failed transaction while another client closes
+    @example(
+        (
+            "b:admit:x",
+            "b:fill:x",
+            "a:begin",
+            "a:forget:x",
+            "b:tenant:y",
+            "b:fill:y",
+            "b:forget:y",
+            "a:fail",
+        )
+    )  # D21 R4: restored generation keeps its committed overflow latch
+    @example(
+        (
+            "b:admit:x",
+            "a:begin",
+            "a:forget:x",
+            "b:admit:y",
+            "a:fail",
+            "b:forget:y",
+        )
+    )  # D21 R1 fallback: dropping the current generation restores the resolved one
     def run(sequence: tuple[str, ...]) -> None:
         check(sequence)
 
