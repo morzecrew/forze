@@ -173,6 +173,11 @@ def observe_channel[S](
         with _METER_LOCK:
             meter = _forze_meter()
 
+    # Reject an unknown kind before _enlist, so a rejected registration leaves no state.
+    for instrument in instruments:
+        if instrument.kind not in ("counter", "up_down_counter", "gauge"):
+            raise ValueError(f"Unknown observable instrument kind: {instrument.kind!r}")
+
     attributes = {"forze.realtime.channel": channel} if channel is not None else {}
     by_name, fresh = _enlist(meter, instruments, source, attributes)
 
