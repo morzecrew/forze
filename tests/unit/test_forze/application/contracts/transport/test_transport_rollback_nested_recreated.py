@@ -943,3 +943,395 @@ def test_p19_settled_committed_journal_chains_collapse_to_the_live_record() -> N
         for value in _chain_values(tail)
         if isinstance(value, evidence_module._Source)
     } == {id(source) for source in target.sources.values()}
+
+
+def test_p20_overlapping_failed_transactions_keep_the_outside_tenant_leg() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    other_leg = attrs.evolve(_leg(), stack="openssl")
+
+    a_begin = threading.Event()
+    go_forget = threading.Event()
+    a_forgot = threading.Event()
+    go_fail = threading.Event()
+    a_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                a_begin.set()
+                assert go_forget.wait(5)
+                evidence.forget("x")
+                a_forgot.set()
+                assert go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+
+    try:
+        assert a_begin.wait(5)
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="x")
+        with pytest.raises(RuntimeError, match="b"), evidence.transaction():
+            go_forget.set()
+            assert a_forgot.wait(5)
+            evidence.admitted(other_leg, TransportPolicy(), tenant="y")
+            go_fail.set()
+            assert a_done.wait(5)
+            raise RuntimeError("b")
+
+    finally:
+        go_fail.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.TENANT_STORAGE,
+        "rustls",
+        True,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("x", "leg")]
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+def test_p21_failed_transaction_while_another_client_closes_keeps_the_observation() -> None:
+    evidence = _evidence()
+    tls = _hybrid_tls()
+    origin = ("db.internal.example", 5432)
+    evidence.admitted(_leg(), TransportPolicy(), owner="x")
+    evidence.observe(TARGET, "y", origin, tls)
+
+    a_begin = threading.Event()
+    go_forget = threading.Event()
+    a_forgot = threading.Event()
+    go_fail = threading.Event()
+    a_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                a_begin.set()
+                assert go_forget.wait(5)
+                evidence.forget("y")
+                a_forgot.set()
+                assert go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+
+    try:
+        assert a_begin.wait(5)
+        go_forget.set()
+        assert a_forgot.wait(5)
+        evidence.forget("x")
+        go_fail.set()
+        assert a_done.wait(5)
+
+    finally:
+        go_fail.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("y", "connection")]
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+def test_extra_live_class_committed_recreation_and_drop_keep_the_active_restore() -> None:
+    evidence = _evidence()
+    other_leg = attrs.evolve(_leg(), stack="rustls")
+    evidence.admitted(_leg(), TransportPolicy(), owner="x")
+
+    a_begin = threading.Event()
+    go_forget = threading.Event()
+    a_forgot = threading.Event()
+    go_fail = threading.Event()
+    a_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                a_begin.set()
+                assert go_forget.wait(5)
+                evidence.forget("x")
+                a_forgot.set()
+                assert go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+
+    try:
+        assert a_begin.wait(5)
+        go_forget.set()
+        assert a_forgot.wait(5)
+        evidence.admitted(other_leg, TransportPolicy(), owner="y")
+        evidence.forget("y")
+        go_fail.set()
+        assert a_done.wait(5)
+
+    finally:
+        go_fail.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("x", "leg")]
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+def test_p22_rollback_restores_the_committed_overflow_latch_of_the_resolved_generation() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    tls = _hybrid_tls()
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    for port in range(evidence_module.MAX_ORIGINS):
+        evidence.observe(TARGET, "base", ("base", port), tls)
+
+    assert evidence._targets[TARGET].overflow is True
+
+    a_begin = threading.Event()
+    go_forget = threading.Event()
+    a_forgot = threading.Event()
+    go_fail = threading.Event()
+    a_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                a_begin.set()
+                assert go_forget.wait(5)
+                evidence.forget("base")
+                a_forgot.set()
+                assert go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+
+    try:
+        assert a_begin.wait(5)
+        go_forget.set()
+        assert a_forgot.wait(5)
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+
+        for port in range(evidence_module.MAX_ORIGINS):
+            evidence.observe(TARGET, "tenant-1", ("tenant", port), tls)
+
+        assert evidence._targets[TARGET].overflow is True
+        evidence.forget("tenant-1")
+        assert TARGET not in evidence._targets
+        go_fail.set()
+        assert a_done.wait(5)
+
+    finally:
+        go_fail.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert len(restored.sources) == evidence_module.MAX_ORIGINS
+    assert restored.overflow is True
+
+
+def test_p23_dropping_the_current_generation_restores_the_journal_s_older_generation() -> None:
+    evidence = _evidence()
+    evidence.admitted(_leg(), TransportPolicy(), owner="x")
+
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, lambda: evidence.forget("x"), message="a"
+    )
+    assert entered.wait(5)
+
+    try:
+        evidence.admitted(_leg(), TransportPolicy(), owner="y")
+        release.set()
+        assert done.wait(5)
+
+    finally:
+        release.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    evidence.forget("y")
+
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("x", "leg")]
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+def test_p24_forget_clears_a_dormant_generation_holding() -> None:
+    evidence = _evidence()
+    evidence.admitted(_leg(), TransportPolicy(), owner="x")
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, lambda: evidence.forget("x"), message="a"
+    )
+    assert entered.wait(5)
+    try:
+        evidence.admitted(_leg(), TransportPolicy(), owner="y")
+        release.set()
+        assert done.wait(5)
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    evidence.forget("x")
+    evidence.forget("y")
+    assert TARGET not in evidence._targets
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+
+def test_p25_collapse_keeps_the_newest_committed_field_of_a_retained_generation() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    tls = _hybrid_tls()
+    evidence.admitted(_leg(), TransportPolicy(), owner="base")
+
+    for port in range(evidence_module.MAX_ORIGINS):
+        evidence.observe(TARGET, "fill", ("fill", port), tls)
+
+    assert evidence._targets[TARGET].overflow is True
+    evidence.forget("fill")
+    assert evidence._targets[TARGET].overflow is False
+
+    t_filled = threading.Event()
+    t_go_commit = threading.Event()
+    t_done = threading.Event()
+    t_errors: list[BaseException] = []
+    a_go_forget = threading.Event()
+    a_hidden = threading.Event()
+    a_go_fail = threading.Event()
+    a_done = threading.Event()
+    a_errors: list[BaseException] = []
+
+    def run_t() -> None:
+        try:
+            with evidence.transaction():
+                for port in range(evidence_module.MAX_ORIGINS):
+                    evidence.observe(TARGET, "txn", ("txn", port), tls)
+
+                t_filled.set()
+                assert t_go_commit.wait(5)
+
+        except BaseException as error:
+            t_errors.append(error)
+
+        finally:
+            t_done.set()
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                assert a_go_forget.wait(5)
+                evidence.forget("base")
+                evidence.forget("txn")
+                a_hidden.set()
+                assert a_go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            a_errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker_t = threading.Thread(target=run_t)
+    worker_a = threading.Thread(target=run_a)
+    worker_t.start()
+    worker_a.start()
+
+    try:
+        assert t_filled.wait(5)
+        a_go_forget.set()
+        assert a_hidden.wait(5)
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="tenant-1")
+
+        for port in range(evidence_module.MAX_ORIGINS):
+            evidence.observe(TARGET, "tenant-1", ("tenant", port), tls)
+
+        assert evidence._targets[TARGET].overflow is True
+        evidence.forget("tenant-1")
+        t_go_commit.set()
+        assert t_done.wait(5)
+        a_go_fail.set()
+        assert a_done.wait(5)
+
+    finally:
+        t_go_commit.set()
+        a_go_forget.set()
+        a_go_fail.set()
+        worker_t.join(timeout=5)
+        worker_a.join(timeout=5)
+
+    assert not worker_t.is_alive()
+    assert not worker_a.is_alive()
+    assert t_errors == []
+    assert [str(error) for error in a_errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert len(restored.sources) == evidence_module.MAX_ORIGINS
+    assert restored.overflow is True
+    record = evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+    assert record is not None
+    assert "not_verified" in record.limitations

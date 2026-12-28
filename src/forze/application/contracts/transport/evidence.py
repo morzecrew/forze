@@ -245,6 +245,7 @@ class _JournalRecord:
     owners: tuple["_Transaction", ...]
     state: str
     kind: str
+    derived: bool = False
 
 
 @attrs.define(slots=True)
@@ -731,21 +732,22 @@ class TransportEvidence:
         on is dropped from the ledger."""
 
         with self._lock:
-            for name, target in list(self._targets.items()):
-                keys = [key for key in target.sources if key[0] == owner]
+            for name, journal in list(self._journals.items()):
+                before_facts, before_retained = self._live_view(name)
+                writes = [
+                    (key, facts.generation)
+                    for facts, sources in self._resolved_generations(journal)
+                    for key in sources
+                    if key[0] == owner
+                ]
 
-                if not keys:
+                if not writes:
                     continue
 
-                for key in keys:
-                    self._pop_source(name, target, key)
+                for key, generation in writes:
+                    self._append_source(name, key, _MISSING, generation)
 
-                if target.sources:
-                    self._refold(name, target)
-
-                else:
-                    self._drop_target(name, target)
-                    self._invalidate_record(name)
+                self._resync_live(name, before_facts, before_retained)
 
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
@@ -754,36 +756,30 @@ class TransportEvidence:
         it: nothing the tenant's client showed outlives the pool releasing it."""
 
         with self._lock:
-            for name, target in list(self._targets.items()):
-                if target.routed:
-                    keys = [key for key in target.sources if key[0] == owner]
-                    retained: list[_SourceKey] = []
+            for name, journal in list(self._journals.items()):
+                before_facts, before_retained = self._live_view(name)
+                writes: list[tuple[_SourceKey, object, object]] = []
 
-                else:
-                    keys = [key for key in target.sources if key[0] == owner and key[1] == "leg"]
-                    retained = [
-                        key
-                        for key, source in target.sources.items()
-                        if key[0] == owner and key[1] == "connection" and not source.retained
-                    ]
+                for facts, sources in self._resolved_generations(journal):
+                    for key, source in sources.items():
+                        if key[0] != owner:
+                            continue
 
-                if not keys and not retained:
+                        if facts.routed or key[1] == "leg":
+                            writes.append((key, facts.generation, _MISSING))
+
+                        elif key[1] == "connection" and not source.retained:
+                            writes.append(
+                                (key, facts.generation, attrs.evolve(source, retained=True))
+                            )
+
+                if not writes:
                     continue
 
-                for key in keys:
-                    self._pop_source(name, target, key)
+                for key, generation, value in writes:
+                    self._append_source(name, key, value, generation)
 
-                for key in retained:
-                    self._put_source(
-                        name, target, key, attrs.evolve(target.sources[key], retained=True)
-                    )
-
-                if target.sources:
-                    self._refold(name, target)
-
-                else:
-                    self._drop_target(name, target)
-                    self._invalidate_record(name)
+                self._resync_live(name, before_facts, before_retained)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -844,6 +840,8 @@ class TransportEvidence:
         value: object,
         generation: object | None,
         kind: str,
+        *,
+        derived: bool = False,
     ) -> _JournalRecord:
         stack = self._txn_stack()
         record = _JournalRecord(
@@ -853,6 +851,7 @@ class TransportEvidence:
             owners=tuple(stack),
             state="active" if stack else "committed",
             kind=kind,
+            derived=derived,
         )
 
         for txn in stack:
@@ -875,11 +874,12 @@ class TransportEvidence:
 
     def _append_field(self, name: str, field: str, value: object, generation: object) -> None:
         journal = self._journal(name)
-        record = self._append(name, journal.fields.get(field), value, generation, "field")
+        record = self._append(
+            name, journal.fields.get(field), value, generation, "field", derived=True
+        )
         journal.fields[field] = record
 
         if record.state == "committed":
-            self._promote_generation(name, generation)
             self._collapse_facts(name)
             self._collapse_field(name, field)
 
@@ -889,13 +889,19 @@ class TransportEvidence:
         key: _SourceKey,
         value: object,
         generation: object,
+        *,
+        derived: bool = False,
     ) -> None:
         journal = self._journal(name)
-        record = self._append(name, journal.sources.get(key), value, generation, "source")
+        record = self._append(
+            name, journal.sources.get(key), value, generation, "source", derived=derived
+        )
         journal.sources[key] = record
 
         if record.state == "committed":
-            self._promote_generation(name, generation)
+            if not derived:
+                self._promote_generation(name, generation)
+
             self._collapse_facts(name)
             self._collapse_source(name, key)
 
@@ -912,21 +918,29 @@ class TransportEvidence:
 
             record = record.prev
 
-    def _has_live_dependent(self, journal: _Journal, generation: object) -> bool:
-        for chain in (journal.fields.values(), journal.sources.values()):
-            for record in chain:
-                current: _JournalRecord | None = record
+    @staticmethod
+    def _potential_live_generations(journal: _Journal) -> frozenset[object]:
+        needed: set[object] = set()
 
-                while current is not None:
-                    if (
-                        current.state != "aborted"
-                        and current.generation is generation
-                        and current.value is not _MISSING
-                    ):
-                        return True
-                    current = current.prev
+        for chain in journal.sources.values():
+            record: _JournalRecord | None = chain
 
-        return False
+            while record is not None:
+                if record.state == "aborted":
+                    record = record.prev
+                    continue
+
+                if record.state == "active":
+                    if record.value is not _MISSING and record.generation is not None:
+                        needed.add(record.generation)
+                    record = record.prev
+                    continue
+
+                if record.value is not _MISSING and record.generation is not None:
+                    needed.add(record.generation)
+                break
+
+        return frozenset(needed)
 
     def _resolve_target(self, name: str) -> _TargetFacts | None:
         journal = self._journals.get(name)
@@ -937,19 +951,11 @@ class TransportEvidence:
         record = journal.facts
 
         while record is not None:
-            if record.state == "aborted":
-                if (
-                    record.value is not _MISSING
-                    and record.generation is not None
-                    and self._has_live_dependent(journal, record.generation)
-                ):
-                    return cast(_TargetFacts, record.value)
+            if record.value is not _MISSING:
+                facts = cast(_TargetFacts, record.value)
 
-            elif record.value is _MISSING:
-                return None
-
-            else:
-                return cast(_TargetFacts, record.value)
+                if self._resolve_sources(journal, facts.generation):
+                    return facts
 
             record = record.prev
 
@@ -969,10 +975,10 @@ class TransportEvidence:
                 record = record.prev
                 continue
 
-            if record.generation is not generation:
-                break
+            if record.generation is generation:
+                return default if record.value is _MISSING else record.value
 
-            return default if record.value is _MISSING else record.value
+            record = record.prev
 
         return default
 
@@ -995,6 +1001,51 @@ class TransportEvidence:
                 break
 
         return sources
+
+    def _resolved_generations(
+        self, journal: _Journal
+    ) -> list[tuple[_TargetFacts, dict[_SourceKey, _Source]]]:
+        generations: list[tuple[_TargetFacts, dict[_SourceKey, _Source]]] = []
+        record = journal.facts
+
+        while record is not None:
+            facts = cast(_TargetFacts, record.value)
+            generations.append((facts, self._resolve_sources(journal, facts.generation)))
+            record = record.prev
+
+        return generations
+
+    def _live_view(self, name: str) -> tuple[_TargetFacts | None, dict[_SourceKey, bool]]:
+        facts = self._resolve_target(name)
+        journal = self._journals.get(name)
+
+        if facts is None or journal is None:
+            return facts, {}
+
+        return facts, {
+            key: source.retained
+            for key, source in self._resolve_sources(journal, facts.generation).items()
+        }
+
+    def _resync_live(
+        self,
+        name: str,
+        before_facts: _TargetFacts | None,
+        before_retained: dict[_SourceKey, bool],
+    ) -> None:
+        facts, retained = self._live_view(name)
+
+        if facts is before_facts and retained == before_retained:
+            return
+
+        self._materialize(name)
+        target = self._targets.get(name)
+
+        if target is None:
+            self._invalidate_record(name)
+
+        else:
+            self._refold(name, target)
 
     def _materialize(self, name: str) -> None:
         facts = self._resolve_target(name)
@@ -1073,23 +1124,34 @@ class TransportEvidence:
 
         else:
             kept = records[: anchor + 1]
+            kind = records[0].kind
+
+            def represents(record: _JournalRecord) -> bool:
+                if kind == "target":
+                    return record.value is not _MISSING
+
+                return record.state == "committed" and not record.owners
+
             present = {
                 record.generation
                 for record in kept
-                if record.state == "committed"
-                and not record.owners
-                and record.value is not _MISSING
-                and record.generation in needed
+                if record.generation in needed and represents(record)
             }
-            hidden = {
-                record.generation: record
-                for record in records[anchor + 1 :]
-                if record.state == "committed"
-                and not record.owners
-                and record.value is not _MISSING
-                and record.generation in needed
-                and record.generation not in present
-            }
+            hidden: dict[object, _JournalRecord] = {}
+
+            # A source chain stops at its newest settled record, so older source records
+            # never resolve.  A field or target chain resolves the newest record for the
+            # generation, so keep the first (newest) eligible record per needed generation.
+            if kind != "source":
+                for record in records[anchor + 1 :]:
+                    if (
+                        record.generation in needed
+                        and record.generation not in present
+                        and record.generation not in hidden
+                        and represents(record)
+                    ):
+                        hidden[record.generation] = record
+
             hidden_ids = {id(record) for record in hidden.values()}
             extras = [
                 record
@@ -1116,24 +1178,13 @@ class TransportEvidence:
 
     @staticmethod
     def _needed_generations(journal: _Journal) -> frozenset[object]:
-        needed: set[object] = set()
-        record = journal.facts
-
-        while record is not None:
-            if (
-                record.state == "aborted"
-                and record.value is not _MISSING
-                and record.generation is not None
-            ):
-                needed.add(record.generation)
-
-            record = record.prev
-
-        return frozenset(needed)
+        return TransportEvidence._potential_live_generations(journal)
 
     def _collapse_facts(self, name: str) -> None:
         journal = self._journals[name]
-        journal.facts = self._collapse_chain(self._records(journal.facts))
+        journal.facts = self._collapse_chain(
+            self._records(journal.facts), needed=self._needed_generations(journal)
+        )
 
     def _collapse_field(self, name: str, field: str) -> None:
         journal = self._journals[name]
@@ -1160,18 +1211,18 @@ class TransportEvidence:
             if journal is None:
                 continue
 
+            needed = self._needed_generations(journal)
             facts: list[_JournalRecord] = []
 
             for record in self._records(journal.facts):
                 if record.state != "aborted" or (
                     record.value is not _MISSING
                     and record.generation is not None
-                    and self._has_live_dependent(journal, record.generation)
+                    and record.generation in needed
                 ):
                     facts.append(record)
 
-            journal.facts = self._collapse_chain(facts)
-            needed = self._needed_generations(journal)
+            journal.facts = self._collapse_chain(facts, needed=needed)
 
             for field, tail in list(journal.fields.items()):
                 kept = [record for record in self._records(tail) if record.state != "aborted"]
@@ -1206,13 +1257,25 @@ class TransportEvidence:
         target.sources[key] = source
         self._append_source(name, key, source, target.generation)
 
-    def _pop_source(self, name: str, target: _Target, key: _SourceKey) -> None:
+    def _pop_source(
+        self, name: str, target: _Target, key: _SourceKey, *, derived: bool = False
+    ) -> None:
         del target.sources[key]
-        self._append_source(name, key, _MISSING, target.generation)
+        self._append_source(name, key, _MISSING, target.generation, derived=derived)
 
     def _drop_target(self, name: str, target: _Target) -> None:
         del self._targets[name]
-        self._append_target(name, _MISSING, None)
+
+    def _drop_or_rematerialize(self, name: str, target: _Target) -> None:
+        self._drop_target(name, target)
+        self._materialize(name)
+        restored = self._targets.get(name)
+
+        if restored is None:
+            self._invalidate_record(name)
+            return
+
+        self._refold(name, restored)
 
     def _rollback(self, txn: _Transaction) -> None:
         touched = {name for name, _ in txn.records}
@@ -1269,7 +1332,7 @@ class TransportEvidence:
                 record.state = "committed"
                 record.owners = ()
 
-                if record.kind != "target" and record.generation is not None:
+                if record.kind == "source" and not record.derived and record.generation is not None:
                     promoted.append((name, record.generation))
 
         for name, generation in promoted:
@@ -1511,7 +1574,7 @@ class TransportEvidence:
                 expiries.append(observation.observed_at + ttl)
 
             elif source.retained:
-                self._pop_source(name, target, key)
+                self._pop_source(name, target, key, derived=True)
                 continue
 
             else:
@@ -1526,8 +1589,7 @@ class TransportEvidence:
             views.append(observation)
 
         if not target.sources:
-            self._drop_target(name, target)
-            self._invalidate_record(name)
+            self._drop_or_rematerialize(name, target)
             return
 
         self._settle_overflow(name, target)
