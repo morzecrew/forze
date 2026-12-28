@@ -235,6 +235,15 @@ _SharedIdentities = dict[tuple[int, str, tuple[int, int] | None], "asyncio.Task[
 and the security floor with its revision, so a floor change verifies the credential again."""
 
 
+def _connection_live(sio: AsyncServer, sid: str, namespace: str) -> bool:
+    """Whether the namespace connection is live, including python-socketio's pre-connect."""
+
+    manager = sio.manager
+    pre_connected = getattr(manager, "is_pre_connected", manager.is_connected)
+
+    return manager.is_connected(sid, namespace) or pre_connected(sid, namespace)
+
+
 def _credential_key(auth: Any) -> str | None:
     """A fingerprint of the ``auth`` payload a namespace connect presents, or ``None`` when one
     cannot be taken (then the connect is authenticated on its own).
@@ -791,7 +800,7 @@ class _ConnectionLifecycle:
         its connection closing, since such a connect never reaches :meth:`on_disconnect`.
         """
 
-        if not self.sio.manager.is_connected(sid, self.namespace):
+        if not _connection_live(self.sio, sid, self.namespace):
             if connection is not None:
                 await self._undo_connect(sid, connection, gone=True)
 
@@ -818,7 +827,7 @@ class _ConnectionLifecycle:
         # not security randomness.
         await asyncio.sleep(current_entropy_source().as_random().uniform(*_TURN_AWAY_HOLD_SECONDS))
 
-        if not self.sio.manager.is_connected(sid, self.namespace):
+        if not _connection_live(self.sio, sid, self.namespace):
             # Closed while it was held — by the drain, or by the client.
             if self.stats is not None:
                 self.stats.refused(self.namespace, "draining")

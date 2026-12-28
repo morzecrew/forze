@@ -475,6 +475,23 @@ class TestDrainStep:
 
     # ....................... #
 
+    async def test_a_pre_connected_transport_is_drained(self) -> None:
+        server = _server()
+        await _connect(server, "eio-1")
+
+        pre_connect = getattr(server.manager, "pre_connect", None)
+        if pre_connect is None:
+            pytest.skip("python-socketio has no pre_connect before 5.20")
+
+        _engine_socket(server, "eio-2")
+        await pre_connect("eio-2", "/")
+
+        await self._drained(server)
+
+        assert _open(server) == set()
+
+    # ....................... #
+
     async def test_a_transport_carrying_a_namespace_the_drain_skips_stays_open(self) -> None:
         server = _server()
         await _connect(server, "eio-1", "/")

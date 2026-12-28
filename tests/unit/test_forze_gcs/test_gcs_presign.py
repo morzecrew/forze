@@ -49,6 +49,10 @@ class _FakeStorage:
         self.token = _FakeToken(service_data)
         self.session = MagicMock()
 
+    @property
+    def signed_url_api_root(self) -> str:
+        return "https://storage.googleapis.com"
+
     def get_bucket(self, name: str) -> Any:
         from gcloud.aio.storage import Bucket
 

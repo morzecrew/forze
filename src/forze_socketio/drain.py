@@ -315,6 +315,11 @@ def _transports(sio: AsyncServer) -> dict[str, list[tuple[str, str]]]:
         for sid, eio_sid in sio.manager.get_participants(namespace, None):
             transports.setdefault(eio_sid, []).append((namespace, sid))
 
+        pending = getattr(sio.manager, "pending_connect", {}).get(namespace, ())
+        for sid in pending:
+            for _sid, eio_sid in sio.manager.get_participants(namespace, sid):
+                transports.setdefault(eio_sid, []).append((namespace, _sid))
+
     return transports
 
 
