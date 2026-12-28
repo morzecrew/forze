@@ -408,7 +408,7 @@ class TransportEvidence:
                 probe, driver_context = settled
 
             elif key in target.sources:
-                self._probe_missing(leg.target, key, target.sources[key])
+                self._probe_missing(leg.target, key, target.sources[key], target)
                 return True
 
             elif not self._room(leg.target, target, origin):
@@ -1094,7 +1094,7 @@ class TransportEvidence:
         )
 
         for key, source in list(target.sources.items()):
-            self._probe_missing(name, key, source)
+            self._probe_missing(name, key, source, target)
 
     @staticmethod
     def _records(tail: _JournalRecord | None) -> list[_JournalRecord]:
@@ -1374,7 +1374,8 @@ class TransportEvidence:
     def reprobe_due(self) -> timedelta | None:
         """Renew each deployment leg observed more than half the evidence TTL ago: a probed one
         by probing it again, any other by recording it again. A tenant's leg is not renewed.
-        A restored probe-capable source that lacks an observation has its probe started.
+        A restored probe-capable source that lacks an observation has its probe started, unless
+        it is on a tenant-routed target or is a strict-alternative placeholder.
 
         A record that lapsed while its target still holds sources is folded again, so a source
         that expired reads as not verified instead of its target vanishing.
@@ -1399,7 +1400,7 @@ class TransportEvidence:
                     observation = source.observation
 
                     if observation is None:
-                        self._probe_missing(name, key, source)
+                        self._probe_missing(name, key, source, target)
                         continue
 
                     if now - observation.observed_at < half:
@@ -1509,12 +1510,14 @@ class TransportEvidence:
             source.probing = False
             self._unsettle(target, source)
 
-    def _probe_missing(self, name: str, key: _SourceKey, source: _Source) -> None:
-        """Start the probe of a restored source whose earlier probe ended while it was hidden."""
+    def _probe_missing(self, name: str, key: _SourceKey, source: _Source, target: _Target) -> None:
+        """Start a restored source's dropped probe; a tenant-routed target settles on its own
+        client, and a strict-alternative placeholder holds no observation to renew."""
 
         if (
             source.observation is None
             and not source.placeholder
+            and not target.routed
             and source.build is not None
             and not source.probing
         ):

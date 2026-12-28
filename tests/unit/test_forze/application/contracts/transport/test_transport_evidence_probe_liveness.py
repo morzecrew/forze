@@ -31,12 +31,16 @@ from tests.support.tls_peer import wait_for_probes
 TTL = timedelta(minutes=15)
 TARGET = "forze_meilisearch:probe-liveness"
 ORIGIN = ("db.internal.example", 5432)
+ALT_ORIGIN = ("alt.example", 5443)
+TENANT = ("pool", 1)
 KEX = CryptoRequirement(
     id="transport.kex",
     purpose=CryptoPurpose.TRANSPORT,
     permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
 )
 SOURCE_KEY = ("x", "leg", ORIGIN)
+TENANT_KEY = (TENANT, "leg", ORIGIN)
+ALT_KEY = ("alt", "leg", ALT_ORIGIN)
 
 
 def _evidence() -> tuple[TransportEvidence, InMemoryCryptoEvidenceLedger]:
@@ -148,6 +152,20 @@ def _passed() -> KexObservation:
         limitations=frozenset({"not_enforced"}),
         observed_at=datetime.now(UTC),
     )
+
+
+def _tenant_routed_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[TransportEvidence, _Probe, TransportLeg]:
+    evidence, _ = _evidence()
+    probe = _Probe()
+    monkeypatch.setattr(evidence_module, "probe_handshake", probe)
+    leg = _leg()
+    evidence.admitted(leg, _transport(), tenant=TENANT)
+    wait_for_probes(evidence)
+    assert len(probe.calls) == 1
+
+    return evidence, probe, leg
 
 
 @pytest.fixture
@@ -304,6 +322,106 @@ def test_renewal_does_not_probe_a_tenant_routed_leg_missing_an_observation(
 
     assert len(probe.calls) == 1
     assert source.observation is None
+
+
+@pytest.mark.usefixtures("capable")
+def test_materialize_restore_does_not_probe_a_tenant_routed_leg_missing_an_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, probe, _ = _tenant_routed_target(monkeypatch)
+    source = evidence._targets[TARGET].sources[TENANT_KEY]
+    source.observation = None
+    source.probing = False
+
+    with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+        evidence.forget(TENANT)
+        raise RuntimeError("rollback")
+
+    wait_for_probes(evidence)
+
+    assert len(probe.calls) == 1
+    assert source.observation is None
+
+
+@pytest.mark.usefixtures("capable")
+def test_re_admission_does_not_probe_a_tenant_routed_leg_missing_an_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, probe, leg = _tenant_routed_target(monkeypatch)
+    source = evidence._targets[TARGET].sources[TENANT_KEY]
+    source.observation = None
+    source.probing = False
+
+    evidence.admitted(leg, _transport(), tenant=TENANT)
+    wait_for_probes(evidence)
+
+    assert len(probe.calls) == 1
+    assert source.observation is None
+
+
+@pytest.mark.usefixtures("capable")
+@pytest.mark.parametrize("kind", ["tenant-routed", "strict-placeholder"])
+@pytest.mark.parametrize(
+    "trigger",
+    ["renewal-missing", "renewal-stale", "materialize-restore", "report-readmission"],
+)
+def test_probe_due_paths_never_probe_a_routed_or_placeholder_source(
+    trigger: str,
+    kind: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if kind == "strict-placeholder" and trigger == "renewal-stale":
+        pytest.skip("unreachable: a strict-alternative placeholder holds no observation to age out")
+
+    if kind == "tenant-routed":
+        evidence, probe, leg = _tenant_routed_target(monkeypatch)
+        calls = probe.calls
+        key = TENANT_KEY
+    else:
+        evidence, _, calls = _strict_placeholder_target(monkeypatch)
+        key = ALT_KEY
+        leg = attrs.evolve(_leg(), host=ALT_ORIGIN[0], port=ALT_ORIGIN[1])
+
+    source = evidence._targets[TARGET].sources[key]
+    before = len(calls)
+
+    if trigger == "renewal-missing":
+        source.observation = None
+        source.probing = False
+        expected = None
+        evidence.reprobe_due()
+
+    elif trigger == "renewal-stale":
+        assert source.observation is not None
+        source.observation = attrs.evolve(source.observation, observed_at=datetime.now(UTC) - TTL)
+        expected = source.observation
+        evidence.reprobe_due()
+
+    elif trigger == "materialize-restore":
+        source.observation = None
+        source.probing = False
+        expected = None
+        owner = TENANT if kind == "tenant-routed" else "passed"
+
+        with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+            evidence.forget(owner)
+            raise RuntimeError("rollback")
+
+    else:
+        source.observation = None
+        source.probing = False
+        expected = None
+
+        if kind == "tenant-routed":
+            evidence.admitted(leg, _transport(), tenant=TENANT)
+        else:
+            evidence.admitted(leg, _transport(), owner="alt")
+
+    wait_for_probes(evidence)
+    current = evidence._targets[TARGET].sources[key]
+
+    assert len(calls) == before
+    assert current.observation is expected
 
 
 @pytest.mark.usefixtures("capable")

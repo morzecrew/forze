@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Transport-evidence journal collapse keeps the newest committed field record of every generation that can still be restored.** A rolled-back generation keeps its committed overflow latch and the ledger its `not_verified` limitation even when newer field records of another generation exist (#1290).
 
-- **A transport-evidence transaction that restores a probe-capable source without an observation probes it again.** A probe that finished while a transaction hid its target is restarted on restoration, re-admission, or renewal, so the source no longer stays `not_run`/`not_verified` (#1301).
+- **A transport-evidence transaction that restores a probe-capable source without an observation probes it again.** A probe dropped while a transaction hid its target restarts on restoration, re-admission, or renewal, so the source no longer stays `not_run`/`not_verified`; tenant-routed sources and strict-alternative placeholders are never re-probed (#1301).
 
 ### Security
 
