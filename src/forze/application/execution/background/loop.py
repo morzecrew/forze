@@ -38,11 +38,25 @@ STOP_CANCEL_GRACE_SECONDS: Final[float] = 1.0
 gives up, so a loop that suppresses ``CancelledError`` cannot hang lifecycle teardown."""
 
 
-def _stopped_cleanly(task: asyncio.Task[None]) -> bool:
-    if not task.done() or task.cancelled():
-        return False
+@attrs.define(slots=True)
+class _Shutdown:
+    """Shutdown record for one loop task: cancellation latch and observer state."""
 
-    return task.exception() is None
+    task: asyncio.Task[None]
+    cancel_requested: bool = False
+    observed: bool = False
+    error: BaseException | None = None
+
+
+def _clean(task: asyncio.Task[None], record: _Shutdown) -> bool:
+    return (
+        record.observed
+        and task.done()
+        and not task.cancelled()
+        and record.error is None
+        and not record.cancel_requested
+        and task.cancelling() == 0
+    )
 
 
 # ....................... #
@@ -70,6 +84,8 @@ class BackgroundLoopControl:
     """The stop signal. Created **fresh at every startup** — an event reused across scopes would
     still carry the previous shutdown's stop, and the next loop would exit before its first tick
     without ever saying so."""
+
+    _shutdown: _Shutdown | None = attrs.field(default=None, init=False, repr=False)
 
     # ....................... #
 
@@ -111,6 +127,7 @@ class BackgroundLoopControl:
         """
 
         self.event = asyncio.Event()
+        self._shutdown = None
 
         return self.event
 
@@ -168,13 +185,20 @@ class BackgroundLoopControl:
         out of a lifecycle hook — which would abort teardown of every remaining step.
 
         A retry reports the task's historical outcome, not a fresh clean: a loop cancelled or
-        failed during its stop still reports ``False``.
+        failed during its stop still reports ``False``, and a stop that requested cancellation
+        latches that outcome even if the loop later returns normally. An externally cancelled
+        loop that suppresses the cancellation also reports ``False``.
 
         Cancelling the stop call cancels the loop and propagates ``CancelledError``; the wait
-        after a cancellation is bounded by ``STOP_CANCEL_GRACE_SECONDS``.
+        after a cancellation is bounded by ``STOP_CANCEL_GRACE_SECONDS``. A second cancellation
+        during that unwind propagates immediately.
 
-        :returns: ``True`` only when the loop task is done, was not cancelled, and raised no
-            exception — it reached a unit boundary and stopped on its own.
+        A loop that fails with an exception is observed and logged once by this control; its
+        exception is never propagated out of ``stop()``.
+
+        :returns: ``True`` only when the loop task is done, was not cancelled, raised no
+            exception, and no stop requested cancellation of it — it reached a unit boundary
+            and stopped on its own.
         """
 
         task = self.task
@@ -182,30 +206,37 @@ class BackgroundLoopControl:
         if task is None:
             return True
 
+        record = self._record_for(task)
+
         if task.done():
-            return _stopped_cleanly(task)
+            self._observe(record)
+            return _clean(task, record)
 
         self.request_stop()
 
         clock = asyncio.get_running_loop()
         budget = min(self.stop_grace.total_seconds(), max(0.0, deadline - clock.time()))
 
-        # Shielded, because ``wait_for`` **cancels what it is waiting on** when it times out.
-        # Waiting on the task directly would therefore kill the loop mid-work right here — and
-        # then ``task.done()`` is true, so this reports that it stopped on its own, the warning
-        # below never fires, and the explicit cancel is dead code. The loop would be killed
-        # exactly as bluntly as before, silently, while claiming a graceful stop.
         try:
-            with suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(task), timeout=budget)
-        except asyncio.CancelledError:
-            # A caller cancelling this stop coroutine means "stop now" too: do not leave the
-            # shielded loop task running because its waiter was cancelled.
-            task.cancel()
-            raise
+            await asyncio.wait({task}, timeout=budget)
+        except asyncio.CancelledError as cancelled:
+            if task.done():
+                self._observe(record)
+                raise
+
+            await self._cancel_and_unwind(task, record)
+
+            if not task.done():
+                logger.error(
+                    "Background loop %s ignored cancellation and was abandoned",
+                    self.name,
+                )
+
+            raise cancelled
 
         if task.done():
-            return _stopped_cleanly(task)
+            self._observe(record)
+            return _clean(task, record)
 
         logger.warning(
             "Background loop %s did not reach a stopping point within %.1fs; cancelling it "
@@ -214,8 +245,61 @@ class BackgroundLoopControl:
             budget,
         )
 
-        task.cancel()
+        await self._cancel_and_unwind(task, record)
 
-        await asyncio.wait({task}, timeout=STOP_CANCEL_GRACE_SECONDS)
+        if not task.done():
+            logger.error(
+                "Background loop %s ignored cancellation and was abandoned",
+                self.name,
+            )
 
         return False
+
+    # ....................... #
+
+    def _record_for(self, task: asyncio.Task[None]) -> _Shutdown:
+        record = self._shutdown
+
+        if record is None or record.task is not task:
+            record = _Shutdown(task=task)
+            self._shutdown = record
+
+            def _on_done(_task: asyncio.Task[None], record: _Shutdown = record) -> None:
+                self._observe(record)
+
+            task.add_done_callback(_on_done)
+
+        return record
+
+    # ....................... #
+
+    def _observe(self, record: _Shutdown) -> None:
+        task = record.task
+
+        if record.observed or not task.done():
+            return
+
+        record.observed = True
+
+        if task.cancelled():
+            return
+
+        error = task.exception()
+        record.error = error
+
+        if error is not None:
+            logger.error("Background loop %s failed", self.name, exc_info=error)
+
+    # ....................... #
+
+    async def _cancel_and_unwind(
+        self,
+        task: asyncio.Task[None],
+        record: _Shutdown,
+    ) -> None:
+        if not task.done():
+            record.cancel_requested = True
+            task.cancel()
+            await asyncio.wait({task}, timeout=STOP_CANCEL_GRACE_SECONDS)
+
+        self._observe(record)

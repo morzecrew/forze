@@ -142,10 +142,11 @@ class Drainables:
         loop bounds itself against the shared deadline, and failures are isolated — one wedged
         loop must not keep the others from stopping cleanly.
 
-        Loops still stopping when *grace* elapses are cancelled; those still running after
-        ``DRAINABLE_STOP_CANCEL_GRACE_SECONDS`` are abandoned, logged, and excluded from
-        ``clean``. Their eventual failure is logged against their ``loop_name``. The total
-        wait is bounded by *grace* plus that unwind allowance.
+        Loops still stopping when *grace* elapses are cancelled; stop calls still running
+        after ``DRAINABLE_STOP_CANCEL_GRACE_SECONDS`` are abandoned, logged, and excluded
+        from ``clean``. A custom ``DrainableLoop.stop`` task that fails later is logged
+        against its ``loop_name``; ``BackgroundLoopControl`` logs its own loop-task
+        exceptions. The total wait is bounded by *grace* plus that unwind allowance.
 
         :returns: which loops stopped cleanly within *grace* (see :class:`StoppedLoops` — a
             caller acting on a stopped loop's resources must know *which*, not merely *how
