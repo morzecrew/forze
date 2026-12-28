@@ -188,8 +188,14 @@ class BackgroundLoopControl:
         # then ``task.done()`` is true, so this reports that it stopped on its own, the warning
         # below never fires, and the explicit cancel is dead code. The loop would be killed
         # exactly as bluntly as before, silently, while claiming a graceful stop.
-        with suppress(TimeoutError):
-            await asyncio.wait_for(asyncio.shield(task), timeout=budget)
+        try:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), timeout=budget)
+        except asyncio.CancelledError:
+            # A caller cancelling this stop coroutine means "stop now" too: do not leave the
+            # shielded loop task running because its waiter was cancelled.
+            task.cancel()
+            raise
 
         if task.done():
             return _stopped_cleanly(task)
