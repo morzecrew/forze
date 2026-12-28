@@ -186,3 +186,25 @@ def test_an_unknown_instrument_kind_is_rejected() -> None:
 
     with pytest.raises(ValueError, match="histogram"):
         observe_channel(1, [instrument], channel="orders", meter=meter)
+
+
+def test_a_rejected_registration_leaves_no_state() -> None:
+    from forze.application.execution.realtime import observability as obs
+
+    reader, meter = _reader()
+    bad = ChannelInstrument(
+        "test.kind.retry",
+        cast(Any, "histogram"),
+        lambda _source: 1,
+        "Unknown.",
+    )
+    good = ChannelInstrument("test.kind.retry", "counter", lambda _source: 7, "Good.")
+
+    with pytest.raises(ValueError, match="histogram"):
+        observe_channel(1, [bad], channel="orders", meter=meter)
+
+    assert obs._ENTRIES.get(meter) in (None, {})  # pyright: ignore[reportPrivateUsage]
+
+    observe_channel(7, [good], channel="orders", meter=meter)
+
+    assert _series(reader)["test.kind.retry"] == {"orders": 7}
