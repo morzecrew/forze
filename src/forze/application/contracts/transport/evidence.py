@@ -205,6 +205,8 @@ class _Source:
     host: str = ""
     port: int = 0
     probing: bool = False
+    placeholder: bool = False
+    """Whether it intentionally holds no observation, as a strict alternative with no handshake."""
     enforced: bool = False
     """Whether :attr:`context` is the one the leg's driver runs on, held to its groups."""
     passed_at: datetime | None = None
@@ -454,6 +456,7 @@ class TransportEvidence:
                 # as the admission's place, which a build and its pool read.
                 if alternative and not observation.handshake:
                     probe.observation = probe.passed_at = None
+                    probe.placeholder = True
 
                     if all(each.observation is None for each in entry.sources.values()):
                         self._set_lapses_at(leg.target, entry, None)
@@ -1090,7 +1093,7 @@ class TransportEvidence:
             self._resolve_field(journal, "lapses_at", facts.generation, None),
         )
 
-        for key, source in target.sources.items():
+        for key, source in list(target.sources.items()):
             self._probe_missing(name, key, source)
 
     @staticmethod
@@ -1387,16 +1390,19 @@ class TransportEvidence:
                 renewed = False
 
                 for key, source in list(target.sources.items()):
-                    observation = source.observation
-
                     if key[1] != "leg":
                         continue
+
+                    if target.routed:
+                        continue
+
+                    observation = source.observation
 
                     if observation is None:
                         self._probe_missing(name, key, source)
                         continue
 
-                    if target.routed or now - observation.observed_at < half:
+                    if now - observation.observed_at < half:
                         continue
 
                     if source.build is None:
@@ -1506,7 +1512,12 @@ class TransportEvidence:
     def _probe_missing(self, name: str, key: _SourceKey, source: _Source) -> None:
         """Start the probe of a restored source whose earlier probe ended while it was hidden."""
 
-        if source.observation is None and source.build is not None and not source.probing:
+        if (
+            source.observation is None
+            and not source.placeholder
+            and source.build is not None
+            and not source.probing
+        ):
             self._probe(name, key, source)
 
     def _unsettle(self, name: str, source: _Source) -> None:

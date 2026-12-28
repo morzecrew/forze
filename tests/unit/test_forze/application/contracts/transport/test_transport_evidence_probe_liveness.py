@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
+import attrs
 import pytest
 
 from forze.application.contracts.crypto import (
@@ -24,6 +25,7 @@ from forze.application.contracts.transport import (
 from forze.application.contracts.transport import evidence as evidence_module
 from forze.application.contracts.transport.kex import KexObservation
 from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from forze.base.primitives import FrozenTimeSource, bind_time_source
 from tests.support.tls_peer import wait_for_probes
 
 TTL = timedelta(minutes=15)
@@ -40,6 +42,13 @@ SOURCE_KEY = ("x", "leg", ORIGIN)
 def _evidence() -> tuple[TransportEvidence, InMemoryCryptoEvidenceLedger]:
     ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
     policy = CryptoPolicy(name="app/1", requirements=(KEX,), mode="report", evidence_ttl=TTL)
+
+    return TransportEvidence(ledger=ledger, policy=policy), ledger
+
+
+def _enforcing_evidence() -> tuple[TransportEvidence, InMemoryCryptoEvidenceLedger]:
+    ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
+    policy = CryptoPolicy(name="app/1", requirements=(KEX,), mode="enforce", evidence_ttl=TTL)
 
     return TransportEvidence(ledger=ledger, policy=policy), ledger
 
@@ -70,6 +79,66 @@ def _transport() -> MagicMock:
     transport.client_context.side_effect = context
 
     return transport
+
+
+def _strict_placeholder_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[TransportEvidence, InMemoryCryptoEvidenceLedger, list[tuple[Any, ...]]]:
+    evidence, ledger = _enforcing_evidence()
+    monkeypatch.setattr(evidence_module, "held_groups", lambda _: ())
+    calls: list[tuple[Any, ...]] = []
+
+    def within(
+        host: str,
+        port: int,
+        context: Any,
+        timeout: float,
+        *,
+        enforced: bool = False,
+    ) -> KexObservation:
+        if host == ORIGIN[0]:
+            return KexObservation(
+                verification="passed",
+                negotiated="x25519mlkem768",
+                observed_at=datetime.now(UTC),
+            )
+
+        return KexObservation(
+            verification="not_run",
+            limitations=frozenset({"not_verified"}),
+            handshake=False,
+            observed_at=datetime.now(UTC),
+        )
+
+    def probe(*args: Any, **kwargs: Any) -> KexObservation:
+        calls.append(args)
+
+        return KexObservation(
+            verification="failed",
+            limitations=frozenset({"not_verified"}),
+            handshake=False,
+            observed_at=datetime.now(UTC),
+        )
+
+    monkeypatch.setattr(evidence_module, "_probe_within", within)
+    monkeypatch.setattr(evidence_module, "probe_handshake", probe)
+    context = ssl.create_default_context()
+    passed_leg = _leg()
+    alternative_leg = attrs.evolve(passed_leg, host="alt.example", port=5443)
+    evidence.admitted(passed_leg, _transport(), context=context, refusing=True, owner="passed")
+    evidence.admitted(
+        alternative_leg,
+        _transport(),
+        context=context,
+        refusing=True,
+        alternative=True,
+        owner="alt",
+    )
+    record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+    assert record is not None
+    assert record.verification == "passed"
+
+    return evidence, ledger, calls
 
 
 def _passed() -> KexObservation:
@@ -181,3 +250,95 @@ def test_reprobe_due_starts_a_missing_probe_for_a_restored_source(
     assert source.observation is not None
     assert record is not None
     assert record.verification == "passed"
+
+
+@pytest.mark.usefixtures("capable")
+def test_a_strict_alternative_placeholder_is_never_renewed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, ledger, calls = _strict_placeholder_target(monkeypatch)
+
+    evidence.reprobe_due()
+    wait_for_probes(evidence)
+    record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+
+    assert calls == []
+    assert record is not None
+    assert record.verification == "passed"
+
+
+@pytest.mark.usefixtures("capable")
+def test_a_strict_alternative_placeholder_is_not_probed_by_materialize_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, ledger, calls = _strict_placeholder_target(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+        evidence.forget("passed")
+        raise RuntimeError("rollback")
+
+    wait_for_probes(evidence)
+    record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+
+    assert calls == []
+    assert record is not None
+    assert record.verification == "passed"
+
+
+@pytest.mark.usefixtures("capable")
+def test_renewal_does_not_probe_a_tenant_routed_leg_missing_an_observation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, _ = _evidence()
+    probe = _Probe()
+    monkeypatch.setattr(evidence_module, "probe_handshake", probe)
+    leg = _leg()
+    evidence.admitted(leg, _transport(), tenant=("pool", 1))
+    wait_for_probes(evidence)
+    source = evidence._targets[TARGET].sources[(("pool", 1), "leg", ORIGIN)]
+    source.observation = None
+    source.probing = False
+
+    evidence.reprobe_due()
+    wait_for_probes(evidence)
+
+    assert len(probe.calls) == 1
+    assert source.observation is None
+
+
+@pytest.mark.usefixtures("capable")
+def test_a_probe_start_failure_during_restore_keeps_the_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, _ = _evidence()
+    probe = _Probe()
+    monkeypatch.setattr(evidence_module, "probe_handshake", probe)
+    leg = _leg()
+    now = datetime.now(UTC)
+    later = now + TTL + timedelta(seconds=1)
+    clock = FrozenTimeSource(now)
+
+    with bind_time_source(clock):
+        evidence.admitted(leg, _transport(), owner="x")
+        wait_for_probes(evidence)
+        tls = MagicMock(
+            version=lambda: "TLSv1.3",
+            session_reused=False,
+            group=lambda: "X25519MLKEM768",
+        )
+        evidence.observe(TARGET, "closed", ORIGIN, tls)
+        evidence.forget_admitted("closed")
+        source = evidence._targets[TARGET].sources[SOURCE_KEY]
+        source.observation = None
+        source.probing = False
+
+        def refused(self: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(threading.Thread, "start", refused)
+
+            with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+                evidence.forget("x")
+                clock.instant = later
+                raise RuntimeError("rollback")
