@@ -71,6 +71,7 @@ SCENARIO = st.tuples(
     ),
 )
 TIMING_ONLY_KINDS = frozenset({"unbounded_stop", "stop_exceeded_bound"})
+_Violation = tuple[int, str, tuple[str, ...], str, str | None]
 
 
 # ----------------------- #
@@ -176,15 +177,27 @@ class _Stopper:
 class _Recorder:
     def __init__(
         self,
-        violations: dict[str, tuple[int, str, tuple[str, ...], str]],
+        violations: dict[str, _Violation],
     ) -> None:
         self.violations = violations
 
-    def add(self, kind: str, behavior: str, actions: tuple[str, ...], detail: str) -> None:
+    def add(
+        self,
+        kind: str,
+        behavior: str,
+        actions: tuple[str, ...],
+        detail: str,
+        *,
+        outcome: str | None = None,
+    ) -> None:
         key = (len(actions), behavior, tuple(actions))
         current = self.violations.get(kind)
         if current is None or key < (current[0], current[1], current[2]):
-            self.violations[kind] = (len(actions), behavior, tuple(actions), detail)
+            self.violations[kind] = (len(actions), behavior, tuple(actions), detail, outcome)
+
+
+def _is_retryable_violation(kind: str, violation: _Violation) -> bool:
+    return kind in TIMING_ONLY_KINDS or violation[4] == "safety_timeout"
 
 
 # ----------------------- #
@@ -283,7 +296,13 @@ async def _run_scenario(
         task = harness.control.task
 
         if outcome == "safety_timeout":
-            recorder.add("unbounded_stop", behavior, action_names, f"{name} exceeded {SAFETY}s")
+            recorder.add(
+                "unbounded_stop",
+                behavior,
+                action_names,
+                f"{name} exceeded {SAFETY}s",
+                outcome=outcome,
+            )
 
         if outcome == "raised":
             recorder.add(
@@ -291,6 +310,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} raised {value!r}",
+                outcome=outcome,
             )
 
         if outcome == "returned" and value is True:
@@ -300,6 +320,7 @@ async def _run_scenario(
                     behavior,
                     action_names,
                     f"{name} returned True; cancel_requested=True, state={state}",
+                    outcome=outcome,
                 )
 
             if (
@@ -316,6 +337,7 @@ async def _run_scenario(
                     f"{name} returned True; unclean_history={unclean_history}, "
                     f"loop_failed={harness.loop_failed}, state={state}, "
                     f"cancelling={task.cancelling() if task is not None else None}",
+                    outcome=outcome,
                 )
 
         if outcome == "returned" and value is False and expected_clean():
@@ -324,6 +346,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} returned False while the task was clean",
+                outcome=outcome,
             )
 
         if graceful_cancel and was_pending_when_cancelled and state == "live":
@@ -333,6 +356,7 @@ async def _run_scenario(
                     behavior,
                     action_names,
                     f"{name} left loop live after {after_cancel:.4f}s (< {CANCEL_WAIT}s)",
+                    outcome=outcome,
                 )
             elif after_cancel is not None and after_cancel > CANCEL_WAIT + 0.25:
                 recorder.add(
@@ -340,6 +364,7 @@ async def _run_scenario(
                     behavior,
                     action_names,
                     f"{name} left loop live after {after_cancel:.4f}s (> {CANCEL_WAIT}s)",
+                    outcome=outcome,
                 )
 
         if (
@@ -353,6 +378,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} did not propagate within {POST_CANCEL_TURNS} event-loop turns",
+                outcome=outcome,
             )
 
         if was_pending_when_cancelled and outcome != "cancelled":
@@ -361,6 +387,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} outcome={outcome} value={value!r}",
+                outcome=outcome,
             )
 
         if state == "live" and elapsed > TIGHT_GRACE + CANCEL_WAIT + 0.25:
@@ -369,6 +396,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} took {elapsed:.3f}s with live loop",
+                outcome=outcome,
             )
 
     def spawn(name: str, budget: float) -> _Stopper:
@@ -566,7 +594,7 @@ async def _run_scenario(
 def _execute(
     behavior: str,
     actions: tuple[str, ...],
-    violations: dict[str, tuple[int, str, tuple[str, ...], str]],
+    violations: dict[str, _Violation],
     *,
     stall: bool = False,
 ) -> None:
@@ -574,12 +602,13 @@ def _execute(
     old_logger = loop_mod.logger
 
     try:
-        result: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+        result: dict[str, _Violation] = {}
 
         # Host contention can trip wall-clock budgets on a correct mechanism, so a
-        # timing-only attempt gets bounded clean re-runs before the violation stands.
+        # timing-only attempt (or one derived from a safety_timeout) gets bounded
+        # clean re-runs before the violation stands.
         for attempt in range(MAX_TIMING_ATTEMPTS):
-            local: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+            local: dict[str, _Violation] = {}
             asyncio.run(
                 _run_scenario(
                     behavior,
@@ -589,20 +618,22 @@ def _execute(
                 )
             )
             result = local
-            if not local or not all(kind in TIMING_ONLY_KINDS for kind in local):
+            if not local or not all(
+                _is_retryable_violation(kind, violation) for kind, violation in local.items()
+            ):
                 break
 
-        for kind, (length, beh, acts, detail) in result.items():
+        for kind, (length, beh, acts, detail, outcome) in result.items():
             current = violations.get(kind)
             if current is None or (length, beh, acts) < (current[0], current[1], current[2]):
-                violations[kind] = (length, beh, acts, detail)
+                violations[kind] = (length, beh, acts, detail, outcome)
     finally:
         loop_mod.STOP_CANCEL_GRACE_SECONDS = old_grace
         loop_mod.logger = old_logger
 
 
 def test_background_loop_stop_state_machine() -> None:
-    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+    found: dict[str, _Violation] = {}
 
     @given(scenario=SCENARIO)
     @settings(
@@ -629,7 +660,7 @@ def test_background_loop_stop_state_machine() -> None:
 
     assert not found, "state-machine violations:\n" + "\n".join(
         f"{kind} (len={length}, behavior={behavior}) {actions!r}: {detail}"
-        for kind, (length, behavior, actions, detail) in sorted(found.items())
+        for kind, (length, behavior, actions, detail, _) in sorted(found.items())
     )
 
 
@@ -648,12 +679,12 @@ def test_starved_event_loop_records_no_timing_false_positive(
     behavior: str,
     actions: tuple[str, ...],
 ) -> None:
-    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+    found: dict[str, _Violation] = {}
 
     _execute(behavior, actions, found, stall=True)
 
     assert not found, "timing false positive under event-loop starvation:\n" + "\n".join(
-        f"{kind}: {detail}" for kind, (_, _, _, detail) in sorted(found.items())
+        f"{kind}: {detail}" for kind, (_, _, _, detail, _) in sorted(found.items())
     )
 
 
@@ -812,14 +843,38 @@ def test_reintroduced_defect_is_still_detected(
         original = BackgroundLoopControl.stop
         monkeypatch.setattr(BackgroundLoopControl, "stop", factory(original))
 
-    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+    found: dict[str, _Violation] = {}
 
     _execute(behavior, actions, found)
 
     assert expected_kind in found, f"expected {expected_kind}, got {sorted(found)}"
 
 
-def test_state_violation_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("factory", "behavior", "actions", "expected_kind"),
+    [
+        (
+            _false_then_true_retry,
+            "suppress_return",
+            ("stop_tight", "retry"),
+            "clean_true_after_cancellation",
+        ),
+        (
+            _swallowed_cancellation,
+            "suppress_live",
+            ("cancel_post",),
+            "cancelled_stop_not_propagated",
+        ),
+    ],
+    ids=["false-then-true", "swallowed-cancellation"],
+)
+def test_non_timeout_state_violation_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+    factory: Any,
+    behavior: str,
+    actions: tuple[str, ...],
+    expected_kind: str,
+) -> None:
     original_run = _run_scenario
     calls = 0
 
@@ -835,13 +890,14 @@ def test_state_violation_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None
         await original_run(behavior, actions, recorder, stall=stall)
 
     original = BackgroundLoopControl.stop
-    monkeypatch.setattr(BackgroundLoopControl, "stop", _false_then_true_retry(original))
+    monkeypatch.setattr(BackgroundLoopControl, "stop", factory(original))
     monkeypatch.setattr(sys.modules[__name__], "_run_scenario", counting)
 
-    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
-    _execute("suppress_return", ("stop_tight", "retry"), found)
+    found: dict[str, _Violation] = {}
+    _execute(behavior, actions, found)
 
-    assert "clean_true_after_cancellation" in found
+    assert expected_kind in found
+    assert found[expected_kind][4] not in (None, "safety_timeout")
     assert calls == 1
 
 
@@ -856,10 +912,39 @@ def test_persistent_timing_violation_survives_retries(
 
     monkeypatch.setattr(BackgroundLoopControl, "stop", always_slow)
 
-    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+    found: dict[str, _Violation] = {}
     _execute("suppress_live", ("stop_tight",), found)
 
     assert "unbounded_stop" in found
+
+
+def test_persistent_safety_timeout_mixed_set_survives_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_run = _run_scenario
+    calls = 0
+
+    async def counting(
+        behavior: str,
+        actions: tuple[str, ...],
+        recorder: _Recorder,
+        *,
+        stall: bool = False,
+    ) -> None:
+        nonlocal calls
+        calls += 1
+        await original_run(behavior, actions, recorder, stall=stall)
+
+    original = BackgroundLoopControl.stop
+    monkeypatch.setattr(BackgroundLoopControl, "stop", _missing_bounded_wait(original))
+    monkeypatch.setattr(sys.modules[__name__], "_run_scenario", counting)
+
+    found: dict[str, _Violation] = {}
+    _execute("suppress_live", ("cancel_pending",), found)
+
+    assert {"unbounded_stop", "cancelled_stop_not_propagated"} <= set(found)
+    assert all(found[kind][4] == "safety_timeout" for kind in found)
+    assert calls == MAX_TIMING_ATTEMPTS
 
 
 # ----------------------- #
