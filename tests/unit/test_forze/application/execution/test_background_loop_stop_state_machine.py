@@ -636,10 +636,21 @@ def test_background_loop_stop_state_machine() -> None:
 # ----------------------- #
 
 
-def test_starved_event_loop_records_no_timing_false_positive() -> None:
+@pytest.mark.parametrize(
+    ("behavior", "actions"),
+    [
+        ("suppress_live", ("stop_tight",)),
+        ("suppress_live_raise", ("cancel_pending",)),
+    ],
+    ids=["stop_tight", "cancel_pending-mixed"],
+)
+def test_starved_event_loop_records_no_timing_false_positive(
+    behavior: str,
+    actions: tuple[str, ...],
+) -> None:
     found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
 
-    _execute("suppress_live", ("stop_tight",), found, stall=True)
+    _execute(behavior, actions, found, stall=True)
 
     assert not found, "timing false positive under event-loop starvation:\n" + "\n".join(
         f"{kind}: {detail}" for kind, (_, _, _, detail) in sorted(found.items())
