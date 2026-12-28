@@ -475,6 +475,23 @@ class TestDrainStep:
 
     # ....................... #
 
+    async def test_a_pre_connected_transport_is_drained(self) -> None:
+        server = _server()
+        await _connect(server, "eio-1")
+
+        pre_connect = getattr(server.manager, "pre_connect", None)
+        if pre_connect is None:
+            pytest.skip("python-socketio has no pre_connect before 5.20")
+
+        _engine_socket(server, "eio-2")
+        await pre_connect("eio-2", "/")
+
+        await self._drained(server)
+
+        assert _open(server) == set()
+
+    # ....................... #
+
     async def test_a_transport_carrying_a_namespace_the_drain_skips_stays_open(self) -> None:
         server = _server()
         await _connect(server, "eio-1", "/")
@@ -1279,6 +1296,49 @@ class TestConnectUnderWay:
         await asyncio.wait_for(connecting, timeout=1.0)  # no KeyError from a gone session
 
         assert resolved == ([] if where == "admission" else [connecting.result()])
+        assert await presence.count(_ROOM) == 0
+        assert stats.connections == {}
+        assert stats.connect_refused == {}
+
+    # ....................... #
+
+    async def test_one_pre_disconnected_mid_auth_stops_quietly_without_a_key_error(self) -> None:
+        if not hasattr(_server().manager, "pre_connect"):
+            pytest.skip("python-socketio has no pre_connect before 5.20")
+
+        server = _server()
+        presence = InMemoryRealtimePresence()
+        stats = RealtimeConnectionStats()
+        resolving, release = asyncio.Event(), asyncio.Event()
+        resolved: list[str] = []
+
+        async def resolve(connect: SocketIOConnect) -> RealtimeConnection | None:
+            resolved.append(connect.sid)
+            resolving.set()
+            await release.wait()
+            return await _resolve(connect)
+
+        attach_realtime_connection(server, resolve=resolve, presence=presence, stats=stats)
+        _engine_socket(server, "eio-1")
+        sid = await server.manager.pre_connect("eio-1", "/")
+        connecting = asyncio.ensure_future(
+            server.handlers["/"]["connect"](sid, {}, {"token": "ok"})
+        )
+        await asyncio.wait_for(resolving.wait(), timeout=1.0)
+
+        # The client closes mid-auth: python-socketio moves the pre-connected sid to
+        # pending_disconnect while it stays in pending_connect, and its transport goes.
+        server.manager.pre_disconnect(sid, "/")
+        server.eio.sockets.pop("eio-1", None)
+
+        assert not connection_module._connection_live(  # pyright: ignore[reportPrivateUsage]
+            server, sid, "/"
+        )
+
+        release.set()
+        await asyncio.wait_for(connecting, timeout=1.0)  # quiet stop, no KeyError
+
+        assert resolved == [sid]
         assert await presence.count(_ROOM) == 0
         assert stats.connections == {}
         assert stats.connect_refused == {}

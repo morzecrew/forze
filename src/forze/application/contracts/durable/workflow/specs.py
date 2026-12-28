@@ -117,6 +117,7 @@ class DurableWorkflowRunStatus(StrEnum):
     TERMINATED = "terminated"
     CONTINUED_AS_NEW = "continued_as_new"
     TIMED_OUT = "timed_out"
+    PAUSED = "paused"
 
 
 # ....................... #

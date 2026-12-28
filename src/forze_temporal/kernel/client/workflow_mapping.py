@@ -34,21 +34,17 @@ def status_from_temporal(
     if status is None:
         raise exc.internal("Temporal workflow execution has no status")
 
-    match status:
-        case WorkflowExecutionStatus.RUNNING:
-            return DurableWorkflowRunStatus.RUNNING
-        case WorkflowExecutionStatus.COMPLETED:
-            return DurableWorkflowRunStatus.COMPLETED
-        case WorkflowExecutionStatus.FAILED:
-            return DurableWorkflowRunStatus.FAILED
-        case WorkflowExecutionStatus.CANCELED:
-            return DurableWorkflowRunStatus.CANCELLED
-        case WorkflowExecutionStatus.TERMINATED:
-            return DurableWorkflowRunStatus.TERMINATED
-        case WorkflowExecutionStatus.CONTINUED_AS_NEW:
-            return DurableWorkflowRunStatus.CONTINUED_AS_NEW
-        case WorkflowExecutionStatus.TIMED_OUT:
-            return DurableWorkflowRunStatus.TIMED_OUT
+    statuses = {
+        "RUNNING": DurableWorkflowRunStatus.RUNNING,
+        "COMPLETED": DurableWorkflowRunStatus.COMPLETED,
+        "FAILED": DurableWorkflowRunStatus.FAILED,
+        "CANCELED": DurableWorkflowRunStatus.CANCELLED,
+        "TERMINATED": DurableWorkflowRunStatus.TERMINATED,
+        "CONTINUED_AS_NEW": DurableWorkflowRunStatus.CONTINUED_AS_NEW,
+        "TIMED_OUT": DurableWorkflowRunStatus.TIMED_OUT,
+        "PAUSED": DurableWorkflowRunStatus.PAUSED,
+    }
+    return statuses[status.name]
 
 
 # ....................... #
