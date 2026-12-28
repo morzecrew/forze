@@ -631,6 +631,10 @@ class HttpClient(HttpClientPort):
         factory=list, init=False
     )
     """Additional destination origins admitted by the request hook, for guard replacement."""
+    __destinations_omitted: int = attrs.field(default=0, init=False)
+    """Destinations dropped by the per-target origin cap or an adoption remap."""
+    __destinations_overflow_warned: set[str] = attrs.field(factory=set, init=False)
+    """Targets whose destination overflow was already logged."""
     __observing: bool = attrs.field(default=False, init=False)
     """Whether the open client reports each new connection's key exchange to its guard."""
     __seen: "WeakKeyDictionary[object, tuple[datetime, set[str]]]" = attrs.field(
@@ -1023,6 +1027,7 @@ class HttpClient(HttpClientPort):
             seen = list(kept)
             used = sum(1 for _, seen_target, _ in kept if seen_target == target)
             remapped: list[tuple[str, str, ssl.SSLContext | None]] = []
+            omitted = 0
 
             for url, leg_target, context in self.__destinations:
                 if leg_target != previous_target:
@@ -1032,6 +1037,7 @@ class HttpClient(HttpClientPort):
                 key = (url, target, context)
 
                 if key in seen or used >= MAX_ORIGINS:
+                    omitted += 1
                     continue
 
                 seen.append(key)
@@ -1039,6 +1045,16 @@ class HttpClient(HttpClientPort):
                 remapped.append(key)
 
             self.__destinations = remapped
+
+            if omitted:
+                self.__destinations_omitted += omitted
+                logger.warning(
+                    "http.destinations_omitted",
+                    target=target,
+                    count=omitted,
+                    detail="adoption remap dropped destinations past the per-target cap or "
+                    "already present",
+                )
         self.__target = target
         self.__observe_connections()
         self.__generation += 1
@@ -1275,8 +1291,20 @@ class HttpClient(HttpClientPort):
                 context=context,
             )
 
-            if key not in self.__destinations and not self.__destination_cap_reached(target):
-                self.__destinations.append(key)
+            if key not in self.__destinations:
+                if self.__destination_cap_reached(target):
+                    self.__destinations_omitted += 1
+
+                    if target not in self.__destinations_overflow_warned:
+                        self.__destinations_overflow_warned.add(target)
+                        logger.warning(
+                            "http.destinations_omitted",
+                            target=target,
+                            count=self.__destinations_omitted,
+                            detail="destination dropped: per-target origin cap reached",
+                        )
+                else:
+                    self.__destinations.append(key)
 
     def __destination_cap_reached(self, target: str) -> bool:
         """Whether *target* already holds MAX_ORIGINS destinations, so none past it is added."""
@@ -1427,6 +1455,8 @@ class HttpClient(HttpClientPort):
                 self.__admitted = []
                 self.__refused = []
                 self.__destinations = []
+                self.__destinations_omitted = 0
+                self.__destinations_overflow_warned = set()
                 # Its admitted legs go; what its connections showed ages out on its own.
                 self.__guard.forget_admitted(id(self))
                 self.__observing = False
