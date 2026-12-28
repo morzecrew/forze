@@ -195,3 +195,73 @@ async def test_adoption_without_drops_does_not_warn(spy: MagicMock) -> None:
 
     finally:
         await client.close()
+
+
+async def test_adoption_counts_duplicate_remap_drops_without_overflow(spy: MagicMock) -> None:
+    client = await _open("forze_http:t1")
+
+    try:
+        destinations = client._HttpClient__destinations  # type: ignore[attr-defined]
+        context = client._HttpClient__verify  # type: ignore[attr-defined]
+        destinations.extend(
+            [
+                ("https://kept-one.example", "http_service:t2", context),
+                ("https://kept-two.example", "http_service:t2", context),
+                ("https://kept-one.example", "forze_http:t1", context),
+                ("https://kept-two.example", "forze_http:t1", context),
+                ("https://new.example", "forze_http:t1", context),
+            ]
+        )
+
+        await client.initialize(
+            transport_guard=TransportGuard(policy=TransportPolicy()),
+            transport_target="http_service:t2",
+        )
+
+        assert client._HttpClient__destinations_omitted == 2  # type: ignore[attr-defined]
+        assert client._HttpClient__destinations == [  # type: ignore[attr-defined]
+            ("https://kept-one.example", "http_service:t2", context),
+            ("https://kept-two.example", "http_service:t2", context),
+            ("https://new.example", "http_service:t2", context),
+        ]
+        spy.warning.assert_called_once()
+        kwargs = spy.warning.call_args.kwargs
+        assert kwargs["target"] == "http_service:t2"
+        assert kwargs["count"] == 2
+
+    finally:
+        await client.close()
+
+
+async def test_adoption_warning_count_sums_truncations_and_duplicates(spy: MagicMock) -> None:
+    client = await _open("forze_http:t1")
+
+    try:
+        destinations = client._HttpClient__destinations  # type: ignore[attr-defined]
+        context = client._HttpClient__verify  # type: ignore[attr-defined]
+        kept = [f"https://s{index}.example" for index in range(MAX_ORIGINS - 2)]
+        destinations.extend((origin, "http_service:t2", context) for origin in kept)
+        destinations.extend(
+            [
+                (kept[0], "forze_http:t1", context),  # duplicate
+                (kept[1], "forze_http:t1", context),  # duplicate
+                ("https://new-one.example", "forze_http:t1", context),
+                ("https://new-two.example", "forze_http:t1", context),
+                ("https://overflow-one.example", "forze_http:t1", context),  # truncation
+                ("https://overflow-two.example", "forze_http:t1", context),  # truncation
+            ]
+        )
+
+        await client.initialize(
+            transport_guard=TransportGuard(policy=TransportPolicy()),
+            transport_target="http_service:t2",
+        )
+
+        assert client._HttpClient__destinations_omitted == 4  # type: ignore[attr-defined]
+        spy.warning.assert_called_once()
+        kwargs = spy.warning.call_args.kwargs
+        assert kwargs["target"] == "http_service:t2"
+        assert kwargs["count"] == 4
+
+    finally:
+        await client.close()
