@@ -176,20 +176,32 @@ def observe_channel[S](
     attributes = {"forze.realtime.channel": channel} if channel is not None else {}
     by_name, fresh = _enlist(meter, instruments, source, attributes)
 
-    create = {
-        "counter": meter.create_observable_counter,
-        "up_down_counter": meter.create_observable_up_down_counter,
-        "gauge": meter.create_observable_gauge,
-    }
-
     # Outside the lock: the SDK calls these callbacks, which take it, while holding its own.
     for instrument in fresh:
-        create[instrument.kind](
-            instrument.name,
-            callbacks=[_channel_callback(by_name, instrument)],
-            unit=instrument.unit,
-            description=instrument.description,
-        )
+        callbacks = [_channel_callback(by_name, instrument)]
+        if instrument.kind == "counter":
+            meter.create_observable_counter(
+                instrument.name,
+                callbacks=callbacks,
+                unit=instrument.unit,
+                description=instrument.description,
+            )
+        elif instrument.kind == "up_down_counter":
+            meter.create_observable_up_down_counter(
+                instrument.name,
+                callbacks=callbacks,
+                unit=instrument.unit,
+                description=instrument.description,
+            )
+        elif instrument.kind == "gauge":
+            meter.create_observable_gauge(
+                instrument.name,
+                callbacks=callbacks,
+                unit=instrument.unit,
+                description=instrument.description,
+            )
+        else:
+            raise ValueError(f"Unknown observable instrument kind: {instrument.kind!r}")
 
     return meter
 

@@ -10,7 +10,7 @@ against a stub meter.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from opentelemetry import metrics
@@ -153,3 +153,36 @@ def test_a_reading_cannot_relabel_its_channel() -> None:
     observe_channel(5, [instrument], channel="orders", meter=meter)
 
     assert _series(reader)["test.relabel"] == {"orders": 5}
+
+
+def test_every_instrument_kind_is_registered() -> None:
+    reader, meter = _reader()
+
+    def read(source: int) -> int:
+        return source
+
+    instruments = (
+        ChannelInstrument("test.kind.counter", "counter", read, "Counter."),
+        ChannelInstrument("test.kind.up_down", "up_down_counter", read, "Up-down."),
+        ChannelInstrument("test.kind.gauge", "gauge", read, "Gauge."),
+    )
+    observe_channel(3, instruments, channel="orders", meter=meter)
+
+    series = _series(reader)
+    assert series["test.kind.counter"] == {"orders": 3}
+    assert series["test.kind.up_down"] == {"orders": 3}
+    assert series["test.kind.gauge"] == {"orders": 3}
+
+
+def test_an_unknown_instrument_kind_is_rejected() -> None:
+    _, meter = _reader()
+
+    instrument = ChannelInstrument(
+        "test.kind.unknown",
+        cast(Any, "histogram"),
+        lambda _source: 1,
+        "Unknown.",
+    )
+
+    with pytest.raises(ValueError, match="histogram"):
+        observe_channel(1, [instrument], channel="orders", meter=meter)
