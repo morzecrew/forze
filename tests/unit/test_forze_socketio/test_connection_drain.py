@@ -1302,6 +1302,49 @@ class TestConnectUnderWay:
 
     # ....................... #
 
+    async def test_one_pre_disconnected_mid_auth_stops_quietly_without_a_key_error(self) -> None:
+        if not hasattr(_server().manager, "pre_connect"):
+            pytest.skip("python-socketio has no pre_connect before 5.20")
+
+        server = _server()
+        presence = InMemoryRealtimePresence()
+        stats = RealtimeConnectionStats()
+        resolving, release = asyncio.Event(), asyncio.Event()
+        resolved: list[str] = []
+
+        async def resolve(connect: SocketIOConnect) -> RealtimeConnection | None:
+            resolved.append(connect.sid)
+            resolving.set()
+            await release.wait()
+            return await _resolve(connect)
+
+        attach_realtime_connection(server, resolve=resolve, presence=presence, stats=stats)
+        _engine_socket(server, "eio-1")
+        sid = await server.manager.pre_connect("eio-1", "/")
+        connecting = asyncio.ensure_future(
+            server.handlers["/"]["connect"](sid, {}, {"token": "ok"})
+        )
+        await asyncio.wait_for(resolving.wait(), timeout=1.0)
+
+        # The client closes mid-auth: python-socketio moves the pre-connected sid to
+        # pending_disconnect while it stays in pending_connect, and its transport goes.
+        server.manager.pre_disconnect(sid, "/")
+        server.eio.sockets.pop("eio-1", None)
+
+        assert not connection_module._connection_live(  # pyright: ignore[reportPrivateUsage]
+            server, sid, "/"
+        )
+
+        release.set()
+        await asyncio.wait_for(connecting, timeout=1.0)  # quiet stop, no KeyError
+
+        assert resolved == [sid]
+        assert await presence.count(_ROOM) == 0
+        assert stats.connections == {}
+        assert stats.connect_refused == {}
+
+    # ....................... #
+
     @pytest.mark.parametrize("where", ["admission", "auth"])
     async def test_one_the_drain_overtook_is_turned_away_before_it_is_stored(
         self, where: str

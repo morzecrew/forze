@@ -239,6 +239,11 @@ def _connection_live(sio: AsyncServer, sid: str, namespace: str) -> bool:
     """Whether the namespace connection is live, including python-socketio's pre-connect."""
 
     manager = sio.manager
+    pre_disconnected = getattr(manager, "is_pre_disconnected", None)
+
+    if pre_disconnected is not None and pre_disconnected(sid, namespace):
+        return False
+
     pre_connected = getattr(manager, "is_pre_connected", manager.is_connected)
 
     return manager.is_connected(sid, namespace) or pre_connected(sid, namespace)
