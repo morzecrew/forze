@@ -27,6 +27,7 @@ CANCEL_WAIT = 0.02
 TIGHT_GRACE = 0.005
 GRACEFUL_GRACE = 0.02
 SAFETY = 0.5
+POST_CANCEL_TURNS = 10
 
 BEHAVIORS = (
     "normal_return",
@@ -258,6 +259,7 @@ async def _run_scenario(
         graceful_cancel: bool = False,
         was_pending_when_cancelled: bool = False,
         post_cancel: bool = False,
+        propagated_within_turns: bool | None = None,
     ) -> None:
         nonlocal unclean_history
 
@@ -333,14 +335,13 @@ async def _run_scenario(
             post_cancel
             and was_pending_when_cancelled
             and outcome == "cancelled"
-            and after_cancel is not None
-            and after_cancel > CANCEL_WAIT * 0.5
+            and propagated_within_turns is False
         ):
             recorder.add(
                 "cancel_post_not_immediate",
                 behavior,
                 action_names,
-                f"{name} took {after_cancel:.4f}s to propagate post-cancel",
+                f"{name} did not propagate within {POST_CANCEL_TURNS} event-loop turns",
             )
 
         if was_pending_when_cancelled and outcome != "cancelled":
@@ -435,10 +436,16 @@ async def _run_scenario(
             sync_model()
             was_pending = not stopper.task.done()
             cancel_at = loop.time()
+            propagated_within_turns: bool | None = None
             if was_pending:
                 stopper.task.cancel()
-                await asyncio.sleep(0)
-                sync_model()
+                propagated_within_turns = False
+                for _ in range(POST_CANCEL_TURNS):
+                    await asyncio.sleep(0)
+                    sync_model()
+                    if stopper.task.done():
+                        propagated_within_turns = True
+                        break
             await record_stop(
                 "cancel_post",
                 stopper,
@@ -446,6 +453,7 @@ async def _run_scenario(
                 graceful_cancel=False,
                 was_pending_when_cancelled=was_pending,
                 post_cancel=True,
+                propagated_within_turns=propagated_within_turns,
             )
 
         elif action == "cancel_loop":
