@@ -9,6 +9,7 @@ return-value truthfulness, bounded duration, and no dangling tasks.
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import suppress
 from datetime import timedelta
 from typing import Any
@@ -27,6 +28,7 @@ CANCEL_WAIT = 0.02
 TIGHT_GRACE = 0.005
 GRACEFUL_GRACE = 0.02
 SAFETY = 0.5
+STARVE_SECONDS = 0.8
 POST_CANCEL_TURNS = 10
 
 BEHAVIORS = (
@@ -209,8 +211,11 @@ async def _run_scenario(
     behavior: str,
     actions: tuple[str, ...],
     recorder: _Recorder,
+    *,
+    stall: bool = False,
 ) -> None:
     loop = asyncio.get_running_loop()
+    stall_pending = stall
     loop_errors: list[dict[str, Any]] = []
     loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
 
@@ -261,9 +266,12 @@ async def _run_scenario(
         post_cancel: bool = False,
         propagated_within_turns: bool | None = None,
     ) -> None:
-        nonlocal unclean_history
+        nonlocal unclean_history, stall_pending
 
         sync_model()
+        if stall_pending:
+            stall_pending = False
+            loop.call_later(0.02, time.sleep, STARVE_SECONDS)
         outcome, value, elapsed = await _settle(stopper)
         sync_model()
         state = harness.task_state()
@@ -556,13 +564,15 @@ def _execute(
     behavior: str,
     actions: tuple[str, ...],
     violations: dict[str, tuple[int, str, tuple[str, ...], str]],
+    *,
+    stall: bool = False,
 ) -> None:
     old_grace = loop_mod.STOP_CANCEL_GRACE_SECONDS
     old_logger = loop_mod.logger
     recorder = _Recorder(violations)
 
     try:
-        asyncio.run(_run_scenario(behavior, actions, recorder))
+        asyncio.run(_run_scenario(behavior, actions, recorder, stall=stall))
     finally:
         loop_mod.STOP_CANCEL_GRACE_SECONDS = old_grace
         loop_mod.logger = old_logger
@@ -597,6 +607,19 @@ def test_background_loop_stop_state_machine() -> None:
     assert not found, "state-machine violations:\n" + "\n".join(
         f"{kind} (len={length}, behavior={behavior}) {actions!r}: {detail}"
         for kind, (length, behavior, actions, detail) in sorted(found.items())
+    )
+
+
+# ----------------------- #
+
+
+def test_starved_event_loop_records_no_timing_false_positive() -> None:
+    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+
+    _execute("suppress_live", ("stop_tight",), found, stall=True)
+
+    assert not found, "timing false positive under event-loop starvation:\n" + "\n".join(
+        f"{kind}: {detail}" for kind, (_, _, _, detail) in sorted(found.items())
     )
 
 
