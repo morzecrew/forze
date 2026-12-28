@@ -1,4 +1,4 @@
-"""Dropped destinations are counted and overflow logged once per target or adoption."""
+"""Dropped destinations are counted per event and overflow logged once per episode/adoption."""
 
 from __future__ import annotations
 
@@ -15,7 +15,14 @@ from forze_http.kernel.client import client as client_module
 
 @pytest.fixture(autouse=True)
 def _no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -27,14 +34,24 @@ def spy(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return logger
 
 
-async def test_record_cap_counts_every_drop_and_warns_once(spy: MagicMock) -> None:
+async def _open(target: str = "forze_http:t1") -> HttpClient:
     client = HttpClient()
     await client.initialize(
-        "https://base.example",
         transport=httpx.MockTransport(lambda request: httpx.Response(200)),
         transport_guard=TransportGuard(policy=TransportPolicy()),
-        transport_target="forze_http:h",
+        transport_target=target,
     )
+
+    return client
+
+
+async def _fill_cap(client: HttpClient) -> None:
+    for index in range(MAX_ORIGINS):
+        await client.request("GET", f"https://h{index}.example/x")
+
+
+async def test_record_cap_counts_every_drop_and_warns_once(spy: MagicMock) -> None:
+    client = await _open()
 
     try:
         for index in range(MAX_ORIGINS + 2):
@@ -48,55 +65,120 @@ async def test_record_cap_counts_every_drop_and_warns_once(spy: MagicMock) -> No
 
         spy.warning.assert_called_once()
         kwargs = spy.warning.call_args.kwargs
-        assert kwargs["target"] == "forze_http:h"
+        assert kwargs["target"] == "forze_http:t1"
         assert kwargs["count"] == 1
 
     finally:
         await client.close()
 
 
-async def test_adoption_remap_counts_drops_and_warns_once(spy: MagicMock) -> None:
-    client = HttpClient()
-    await client.initialize(
-        transport_guard=TransportGuard(),
-        transport_target="forze_http:t1",
-    )
+async def test_repeated_drops_of_one_origin_count_each_event_without_spam(
+    spy: MagicMock,
+) -> None:
+    client = await _open()
 
     try:
+        await _fill_cap(client)
+        for _ in range(4):
+            await client.request("GET", "https://dropped.example/x")
+
+        assert client._HttpClient__destinations_omitted == 4  # type: ignore[attr-defined]
+        spy.warning.assert_called_once()
+        kwargs = spy.warning.call_args.kwargs
+        assert kwargs["target"] == "forze_http:t1"
+        assert kwargs["count"] == 1
+
+    finally:
+        await client.close()
+
+
+async def test_later_target_overflow_warning_counts_only_its_own_drops(spy: MagicMock) -> None:
+    client = await _open("forze_http:t1")
+
+    try:
+        await _fill_cap(client)
+        await client.request("GET", "https://drop-t1.example/x")
+
+        await client.initialize(
+            transport_guard=TransportGuard(policy=TransportPolicy()),
+            transport_target="http_service:t2",
+        )
+        await client.request("GET", "https://drop-t2.example/x")
+
+        assert client._HttpClient__destinations_omitted == 2  # type: ignore[attr-defined]
+        assert [call.kwargs["target"] for call in spy.warning.call_args_list] == [
+            "forze_http:t1",
+            "http_service:t2",
+        ]
+        assert [call.kwargs["count"] for call in spy.warning.call_args_list] == [1, 1]
+
+    finally:
+        await client.close()
+
+
+async def test_adoption_with_prior_omissions_warns_only_its_own_truncations(
+    spy: MagicMock,
+) -> None:
+    client = await _open()
+
+    try:
+        await _fill_cap(client)
+        await client.request("GET", "https://drop-t1.example/x")
+
         destinations = client._HttpClient__destinations  # type: ignore[attr-defined]
         context = client._HttpClient__verify  # type: ignore[attr-defined]
-        existing = [f"https://s{index}.example" for index in range(MAX_ORIGINS - 2)]
-        destinations.extend((origin, "http_service:s", context) for origin in existing)
         destinations.extend(
-            [
-                (existing[0], "forze_http:t1", context),  # duplicate after remap
-                ("https://new-one.example", "forze_http:t1", context),
-                ("https://new-two.example", "forze_http:t1", context),
-                ("https://overflow.example", "forze_http:t1", context),  # over cap
-            ]
+            (f"https://extra-{index}.example", "forze_http:t1", context) for index in range(2)
         )
 
         await client.initialize(
             transport_guard=TransportGuard(policy=TransportPolicy()),
-            transport_target="http_service:s",
+            transport_target="http_service:t2",
         )
 
+        assert client._HttpClient__destinations_omitted == 3  # type: ignore[attr-defined]
+        assert [
+            (call.kwargs["target"], call.kwargs["count"]) for call in spy.warning.call_args_list
+        ] == [
+            ("forze_http:t1", 1),
+            ("http_service:t2", 2),
+        ]
+
+    finally:
+        await client.close()
+
+
+async def test_latch_resets_for_a_later_distinct_overflow(spy: MagicMock) -> None:
+    client = await _open("forze_http:t1")
+
+    try:
+        await _fill_cap(client)
+        await client.request("GET", "https://drop-t1.example/x")
+
+        await client.initialize(
+            transport_guard=TransportGuard(policy=TransportPolicy()),
+            transport_target="http_service:t2",
+        )
+        await client.initialize(
+            transport_guard=TransportGuard(policy=TransportPolicy()),
+            transport_target="forze_http:t1",
+        )
+        await client.request("GET", "https://drop-t1-again.example/x")
+
         assert client._HttpClient__destinations_omitted == 2  # type: ignore[attr-defined]
-        spy.warning.assert_called_once()
-        kwargs = spy.warning.call_args.kwargs
-        assert kwargs["target"] == "http_service:s"
-        assert kwargs["count"] == 2
+        assert [
+            (call.kwargs["target"], call.kwargs["count"]) for call in spy.warning.call_args_list
+        ] == [
+            ("forze_http:t1", 1),
+            ("forze_http:t1", 1),
+        ]
 
     finally:
         await client.close()
 
 
 async def test_adoption_without_drops_does_not_warn(spy: MagicMock) -> None:
-    client = HttpClient()
-    await client.initialize(
-        transport_guard=TransportGuard(),
-        transport_target="forze_http:t1",
-    )
+    client = await _open()
 
     try:
         destinations = client._HttpClient__destinations  # type: ignore[attr-defined]
