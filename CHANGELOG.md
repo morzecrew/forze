@@ -73,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Transport-evidence journal collapse keeps the newest committed field record of every generation that can still be restored.** A rolled-back generation keeps its committed overflow latch and the ledger its `not_verified` limitation even when newer field records of another generation exist (#1290).
 
+- **A transport-evidence transaction that restores a probe-capable source without an observation probes it again.** A probe that finished while a transaction hid its target is restarted on restoration, re-admission, or renewal, so the source no longer stays `not_run`/`not_verified` (#1301).
+
 ### Security
 
 - **YC KMS retirement key identity is folder-scoped.** The YC provisioner now keys retirement rows by `yc:{folder_id}:{name}` (physical `key_instance` stays `yc:{uuid}`), so a same-named key in another folder cannot consume, fence or authorize deletion against another folder's row; existing name-keyed rows migrate in place through the kit's `rekey_retirement_rows` helper with operator-supplied folder mapping, fail-closed preflight and dry-run report (#1257).

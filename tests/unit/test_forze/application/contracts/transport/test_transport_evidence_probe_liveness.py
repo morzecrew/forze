@@ -1,0 +1,183 @@
+"""Probe liveness after a transaction restores a probe-capable source without an observation."""
+
+from __future__ import annotations
+
+import ssl
+import threading
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from forze.application.contracts.crypto import (
+    CryptoPolicy,
+    CryptoPurpose,
+    CryptoRequirement,
+    SuiteId,
+)
+from forze.application.contracts.transport import (
+    TlsFloor,
+    TransportEvidence,
+    TransportLeg,
+)
+from forze.application.contracts.transport import evidence as evidence_module
+from forze.application.contracts.transport.kex import KexObservation
+from forze.application.integrations.crypto import InMemoryCryptoEvidenceLedger
+from tests.support.tls_peer import wait_for_probes
+
+TTL = timedelta(minutes=15)
+TARGET = "forze_meilisearch:probe-liveness"
+ORIGIN = ("db.internal.example", 5432)
+KEX = CryptoRequirement(
+    id="transport.kex",
+    purpose=CryptoPurpose.TRANSPORT,
+    permitted_suites=frozenset({SuiteId("x25519mlkem768")}),
+)
+SOURCE_KEY = ("x", "leg", ORIGIN)
+
+
+def _evidence() -> tuple[TransportEvidence, InMemoryCryptoEvidenceLedger]:
+    ledger = InMemoryCryptoEvidenceLedger(ttl=TTL)
+    policy = CryptoPolicy(name="app/1", requirements=(KEX,), mode="report", evidence_ttl=TTL)
+
+    return TransportEvidence(ledger=ledger, policy=policy), ledger
+
+
+def _leg() -> TransportLeg:
+    return TransportLeg(
+        target=TARGET,
+        kind="database",
+        host=ORIGIN[0],
+        port=ORIGIN[1],
+        channel="tcp",
+        encrypted=True,
+        verifies_chain=True,
+        verifies_hostname=True,
+        min_tls=TlsFloor.TLS1_2,
+        stack="python-ssl",
+        policy_context=False,
+        accepts_context=True,
+    )
+
+
+def _transport() -> MagicMock:
+    def context(**_: Any) -> ssl.SSLContext:
+        return ssl.create_default_context()
+
+    transport = MagicMock()
+    transport.local_leg.return_value = None
+    transport.client_context.side_effect = context
+
+    return transport
+
+
+def _passed() -> KexObservation:
+    return KexObservation(
+        verification="passed",
+        negotiated="x25519mlkem768",
+        limitations=frozenset({"not_enforced"}),
+        observed_at=datetime.now(UTC),
+    )
+
+
+@pytest.fixture
+def capable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(evidence_module, "kex_capable", lambda: True)
+
+
+class _Probe:
+    """A counted probe stub whose first call can be held open by the test."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.gate_first = False
+
+    def __call__(self, *args: Any, **kwargs: Any) -> KexObservation:
+        self.calls.append(args)
+
+        if self.gate_first and len(self.calls) == 1:
+            self.entered.set()
+            assert self.release.wait(5), "the test did not release the first probe"
+
+        return _passed()
+
+
+@pytest.mark.usefixtures("capable")
+def test_a_probe_dropped_while_a_transaction_hides_its_target_is_restarted_on_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, ledger = _evidence()
+    probe = _Probe()
+    probe.gate_first = True
+    monkeypatch.setattr(evidence_module, "probe_handshake", probe)
+    leg = _leg()
+    evidence.admitted(leg, _transport(), owner="x")
+    assert probe.entered.wait(5), "the first probe did not start"
+
+    with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+        evidence.forget("x")
+        assert TARGET not in evidence._targets
+        probe.release.set()
+        idle = threading.Event()
+        evidence.when_idle(idle.set)
+        assert idle.wait(5), "the hidden probe did not finish"
+        assert TARGET not in evidence._targets
+        raise RuntimeError("rollback")
+
+    wait_for_probes(evidence)
+    record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+
+    assert len(probe.calls) == 2
+    assert record is not None
+    assert record.verification == "passed"
+
+
+@pytest.mark.usefixtures("capable")
+def test_re_admission_of_a_restored_source_without_an_observation_restarts_its_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, ledger = _evidence()
+    probe = _Probe()
+    monkeypatch.setattr(evidence_module, "probe_handshake", probe)
+    leg = _leg()
+    evidence.admitted(leg, _transport(), owner="x")
+    wait_for_probes(evidence)
+    source = evidence._targets[TARGET].sources[SOURCE_KEY]
+    source.observation = None
+    source.probing = False
+
+    evidence.admitted(leg, _transport(), owner="x")
+    wait_for_probes(evidence)
+    record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+
+    assert len(probe.calls) == 2
+    assert source.observation is not None
+    assert record is not None
+    assert record.verification == "passed"
+
+
+@pytest.mark.usefixtures("capable")
+def test_reprobe_due_starts_a_missing_probe_for_a_restored_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, ledger = _evidence()
+    probe = _Probe()
+    monkeypatch.setattr(evidence_module, "probe_handshake", probe)
+    leg = _leg()
+    evidence.admitted(leg, _transport(), owner="x")
+    wait_for_probes(evidence)
+    source = evidence._targets[TARGET].sources[SOURCE_KEY]
+    source.observation = None
+    source.probing = False
+
+    evidence.reprobe_due()
+    wait_for_probes(evidence)
+    record = ledger.current(TARGET, CryptoPurpose.TRANSPORT)
+
+    assert len(probe.calls) == 2
+    assert source.observation is not None
+    assert record is not None
+    assert record.verification == "passed"

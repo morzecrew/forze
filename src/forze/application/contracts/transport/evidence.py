@@ -406,6 +406,7 @@ class TransportEvidence:
                 probe, driver_context = settled
 
             elif key in target.sources:
+                self._probe_missing(leg.target, key, target.sources[key])
                 return True
 
             elif not self._room(leg.target, target, origin):
@@ -1089,6 +1090,9 @@ class TransportEvidence:
             self._resolve_field(journal, "lapses_at", facts.generation, None),
         )
 
+        for key, source in target.sources.items():
+            self._probe_missing(name, key, source)
+
     @staticmethod
     def _records(tail: _JournalRecord | None) -> list[_JournalRecord]:
         records: list[_JournalRecord] = []
@@ -1367,6 +1371,7 @@ class TransportEvidence:
     def reprobe_due(self) -> timedelta | None:
         """Renew each deployment leg observed more than half the evidence TTL ago: a probed one
         by probing it again, any other by recording it again. A tenant's leg is not renewed.
+        A restored probe-capable source that lacks an observation has its probe started.
 
         A record that lapsed while its target still holds sources is folded again, so a source
         that expired reads as not verified instead of its target vanishing.
@@ -1384,12 +1389,14 @@ class TransportEvidence:
                 for key, source in list(target.sources.items()):
                     observation = source.observation
 
-                    if (
-                        target.routed
-                        or key[1] != "leg"
-                        or observation is None
-                        or now - observation.observed_at < half
-                    ):
+                    if key[1] != "leg":
+                        continue
+
+                    if observation is None:
+                        self._probe_missing(name, key, source)
+                        continue
+
+                    if target.routed or now - observation.observed_at < half:
                         continue
 
                     if source.build is None:
@@ -1495,6 +1502,12 @@ class TransportEvidence:
             self._threads.discard(thread)
             source.probing = False
             self._unsettle(target, source)
+
+    def _probe_missing(self, name: str, key: _SourceKey, source: _Source) -> None:
+        """Start the probe of a restored source whose earlier probe ended while it was hidden."""
+
+        if source.observation is None and source.build is not None and not source.probing:
+            self._probe(name, key, source)
 
     def _unsettle(self, name: str, source: _Source) -> None:
         source.observation = _unsettled()
