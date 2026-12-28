@@ -193,13 +193,15 @@ def observe_channel[S](
                 unit=instrument.unit,
                 description=instrument.description,
             )
-        else:
+        elif instrument.kind == "gauge":
             meter.create_observable_gauge(
                 instrument.name,
                 callbacks=callbacks,
                 unit=instrument.unit,
                 description=instrument.description,
             )
+        else:
+            raise ValueError(f"Unknown observable instrument kind: {instrument.kind!r}")
 
     return meter
 
