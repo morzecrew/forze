@@ -1,0 +1,788 @@
+"""Seeded state-machine test for BackgroundLoopControl.stop().
+
+The stop/cancel machinery is a small concurrent state machine.  This fuzzes real
+stop() calls, retries, grace timeouts, and cancellation of in-flight stops against
+a small model of what must survive: task state, exception retrieval + logging,
+return-value truthfulness, bounded duration, and no dangling tasks.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from datetime import timedelta
+from typing import Any
+from unittest.mock import MagicMock
+
+import hypothesis.strategies as st
+import pytest
+from hypothesis import example, given, settings
+
+from forze.application.execution.background import BackgroundLoopControl
+from forze.application.execution.background import loop as loop_mod
+
+# ----------------------- #
+
+CANCEL_WAIT = 0.02
+TIGHT_GRACE = 0.005
+GRACEFUL_GRACE = 0.02
+SAFETY = 0.5
+POST_CANCEL_TURNS = 10
+
+BEHAVIORS = (
+    "normal_return",
+    "suppress_return",
+    "suppress_live",
+    "raise",
+    "suppress_live_raise",
+    "spontaneous_raise",
+    "ignore_cancel",
+)
+ACTIONS = (
+    "stop_tight",
+    "stop_grace",
+    "retry",
+    "spawn",
+    "await_pending",
+    "cancel_pending",
+    "cancel_post",
+    "cancel_loop",
+    "release",
+    "yield",
+)
+STOP_ACTIONS = frozenset(
+    {
+        "stop_tight",
+        "stop_grace",
+        "retry",
+        "spawn",
+        "cancel_pending",
+        "cancel_post",
+    }
+)
+SCENARIO = st.tuples(
+    st.sampled_from(BEHAVIORS),
+    st.lists(st.sampled_from(ACTIONS), min_size=1, max_size=6).filter(
+        lambda actions: any(action in STOP_ACTIONS for action in actions)
+    ),
+)
+
+
+# ----------------------- #
+
+
+class _LoopHarness:
+    def __init__(self, behavior: str) -> None:
+        self.behavior = behavior
+        self.control = BackgroundLoopControl(
+            name=f"sm-{behavior}",
+            stop_grace=timedelta(seconds=5),
+        )
+        self.control.arm()
+        self.started = asyncio.Event()
+        self.cancelled = asyncio.Event()
+        self.release = asyncio.Event()
+        self.loop_failed = False
+
+    async def _runner(self) -> None:
+        try:
+            await self._loop()
+        except asyncio.CancelledError:
+            raise
+        except BaseException:
+            self.loop_failed = True
+            raise
+
+    async def _loop(self) -> None:
+        self.started.set()
+
+        if self.behavior == "normal_return":
+            assert self.control.event is not None
+            await self.control.event.wait()
+            return
+
+        if self.behavior == "spontaneous_raise":
+            assert self.control.event is not None
+            await self.control.event.wait()
+            raise RuntimeError("loop boom")
+
+        if self.behavior == "suppress_return":
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                return
+
+        if self.behavior == "suppress_live":
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                await self.release.wait()
+                return
+
+        if self.behavior == "suppress_live_raise":
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                await self.release.wait()
+                raise RuntimeError("loop boom") from None
+
+        if self.behavior == "raise":
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                raise RuntimeError("loop boom") from None
+
+        if self.behavior == "ignore_cancel":
+            while not self.release.is_set():
+                try:
+                    await asyncio.wait_for(self.release.wait(), timeout=30)
+                except asyncio.CancelledError:
+                    self.cancelled.set()
+
+    async def start(self) -> None:
+        self.control.task = asyncio.create_task(self._runner())
+        await asyncio.wait_for(self.started.wait(), timeout=1.0)
+
+    def task_state(self) -> str:
+        task = self.control.task
+        assert task is not None
+
+        if task.cancelled():
+            return "cancelled"
+        if task.done():
+            return "done"
+        return "live"
+
+    def task_exception_pending(self) -> bool:
+        task = self.control.task
+        return bool(task is not None and getattr(task, "_log_traceback", False))
+
+
+class _Stopper:
+    def __init__(self, name: str, task: asyncio.Task[bool]) -> None:
+        self.name = name
+        self.task = task
+
+
+class _Recorder:
+    def __init__(
+        self,
+        violations: dict[str, tuple[int, str, tuple[str, ...], str]],
+    ) -> None:
+        self.violations = violations
+
+    def add(self, kind: str, behavior: str, actions: tuple[str, ...], detail: str) -> None:
+        key = (len(actions), behavior, tuple(actions))
+        current = self.violations.get(kind)
+        if current is None or key < (current[0], current[1], current[2]):
+            self.violations[kind] = (len(actions), behavior, tuple(actions), detail)
+
+
+# ----------------------- #
+
+
+async def _settle(stopper: _Stopper) -> tuple[str, Any, float]:
+    started_at = asyncio.get_running_loop().time()
+
+    try:
+        value = await asyncio.wait_for(asyncio.shield(stopper.task), timeout=SAFETY)
+    except TimeoutError:
+        stopper.task.cancel()
+        with suppress(BaseException):
+            await asyncio.wait_for(stopper.task, timeout=0.2)
+        return "safety_timeout", None, asyncio.get_running_loop().time() - started_at
+
+    except asyncio.CancelledError:
+        return "cancelled", None, asyncio.get_running_loop().time() - started_at
+
+    except Exception as error:
+        return "raised", error, asyncio.get_running_loop().time() - started_at
+
+    return "returned", value, asyncio.get_running_loop().time() - started_at
+
+
+async def _run_scenario(
+    behavior: str,
+    actions: tuple[str, ...],
+    recorder: _Recorder,
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop_errors: list[dict[str, Any]] = []
+    loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+
+    harness = _LoopHarness(behavior)
+    await harness.start()
+
+    loop_mod.STOP_CANCEL_GRACE_SECONDS = CANCEL_WAIT
+    logger_mock = MagicMock()
+    loop_mod.logger = logger_mock
+
+    pending: list[_Stopper] = []
+    cancel_requested = False
+    unclean_history = False
+    seen_cancelling = 0
+    action_names: tuple[str, ...] = ()
+
+    def sync_model() -> None:
+        nonlocal cancel_requested, seen_cancelling
+
+        task = harness.control.task
+        if task is None:
+            return
+
+        count = task.cancelling()
+        if count > seen_cancelling:
+            cancel_requested = True
+            seen_cancelling = count
+
+    def expected_clean() -> bool:
+        task = harness.control.task
+        return bool(
+            task is not None
+            and task.done()
+            and not task.cancelled()
+            and not harness.loop_failed
+            and not cancel_requested
+            and not unclean_history
+            and task.cancelling() == 0
+        )
+
+    async def record_stop(
+        name: str,
+        stopper: _Stopper,
+        *,
+        cancel_at: float | None = None,
+        graceful_cancel: bool = False,
+        was_pending_when_cancelled: bool = False,
+        post_cancel: bool = False,
+        propagated_within_turns: bool | None = None,
+    ) -> None:
+        nonlocal unclean_history
+
+        sync_model()
+        outcome, value, elapsed = await _settle(stopper)
+        sync_model()
+        state = harness.task_state()
+        end = loop.time()
+        after_cancel = end - cancel_at if cancel_at is not None else None
+        task = harness.control.task
+
+        if outcome == "safety_timeout":
+            recorder.add("unbounded_stop", behavior, action_names, f"{name} exceeded {SAFETY}s")
+
+        if outcome == "raised":
+            recorder.add(
+                "loop_exception_propagated",
+                behavior,
+                action_names,
+                f"{name} raised {value!r}",
+            )
+
+        if outcome == "returned" and value is True:
+            if cancel_requested:
+                recorder.add(
+                    "clean_true_after_cancellation",
+                    behavior,
+                    action_names,
+                    f"{name} returned True; cancel_requested=True, state={state}",
+                )
+
+            if (
+                state != "done"
+                or harness.loop_failed
+                or unclean_history
+                or (task is not None and task.cancelling() != 0)
+                or harness.task_exception_pending()
+            ):
+                recorder.add(
+                    "clean_true_after_unclean_history",
+                    behavior,
+                    action_names,
+                    f"{name} returned True; unclean_history={unclean_history}, "
+                    f"loop_failed={harness.loop_failed}, state={state}, "
+                    f"cancelling={task.cancelling() if task is not None else None}",
+                )
+
+        if outcome == "returned" and value is False and expected_clean():
+            recorder.add(
+                "false_when_clean",
+                behavior,
+                action_names,
+                f"{name} returned False while the task was clean",
+            )
+
+        if graceful_cancel and was_pending_when_cancelled and state == "live":
+            if after_cancel is not None and after_cancel < CANCEL_WAIT * 0.5:
+                recorder.add(
+                    "cancel_graceful_skips_bounded_wait",
+                    behavior,
+                    action_names,
+                    f"{name} left loop live after {after_cancel:.4f}s (< {CANCEL_WAIT}s)",
+                )
+            elif after_cancel is not None and after_cancel > CANCEL_WAIT + 0.25:
+                recorder.add(
+                    "unbounded_stop",
+                    behavior,
+                    action_names,
+                    f"{name} left loop live after {after_cancel:.4f}s (> {CANCEL_WAIT}s)",
+                )
+
+        if (
+            post_cancel
+            and was_pending_when_cancelled
+            and outcome == "cancelled"
+            and propagated_within_turns is False
+        ):
+            recorder.add(
+                "cancel_post_not_immediate",
+                behavior,
+                action_names,
+                f"{name} did not propagate within {POST_CANCEL_TURNS} event-loop turns",
+            )
+
+        if was_pending_when_cancelled and outcome != "cancelled":
+            recorder.add(
+                "cancelled_stop_not_propagated",
+                behavior,
+                action_names,
+                f"{name} outcome={outcome} value={value!r}",
+            )
+
+        if state == "live" and elapsed > TIGHT_GRACE + CANCEL_WAIT + 0.25:
+            recorder.add(
+                "stop_exceeded_bound",
+                behavior,
+                action_names,
+                f"{name} took {elapsed:.3f}s with live loop",
+            )
+
+    def spawn(name: str, budget: float) -> _Stopper:
+        stopper = _Stopper(
+            name,
+            asyncio.create_task(harness.control.stop(deadline=loop.time() + budget)),
+        )
+        pending.append(stopper)
+        return stopper
+
+    for position, action in enumerate(actions):
+        action_names = actions[: position + 1]
+        loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+
+        if action == "stop_tight":
+            stopper = _Stopper(
+                "stop_tight",
+                asyncio.create_task(harness.control.stop(deadline=loop.time())),
+            )
+            await record_stop("stop_tight", stopper)
+
+        elif action == "stop_grace":
+            stopper = _Stopper(
+                "stop_grace",
+                asyncio.create_task(harness.control.stop(deadline=loop.time() + GRACEFUL_GRACE)),
+            )
+            await record_stop("stop_grace", stopper)
+
+        elif action == "retry":
+            stopper = _Stopper(
+                "retry",
+                asyncio.create_task(harness.control.stop(deadline=loop.time())),
+            )
+            await record_stop("retry", stopper)
+
+        elif action == "spawn":
+            spawn("spawn", GRACEFUL_GRACE)
+
+        elif action == "await_pending":
+            if pending:
+                stopper = pending.pop(0)
+                await record_stop(stopper.name, stopper)
+
+        elif action == "cancel_pending":
+            stopper = pending.pop(0) if pending else spawn("cancel_pending", 1.0)
+            await asyncio.sleep(0)
+            was_pending = not stopper.task.done()
+            graceful = not harness.cancelled.is_set()
+            cancel_at = loop.time()
+            if was_pending:
+                stopper.task.cancel()
+                await asyncio.sleep(0)
+                sync_model()
+            await record_stop(
+                "cancel_pending",
+                stopper,
+                cancel_at=cancel_at,
+                graceful_cancel=graceful,
+                was_pending_when_cancelled=was_pending,
+            )
+
+        elif action == "cancel_post":
+            current = harness.control.task
+            before_cancelling = current.cancelling() if current is not None else 0
+            stopper = _Stopper(
+                "cancel_post",
+                asyncio.create_task(harness.control.stop(deadline=loop.time())),
+            )
+            await asyncio.sleep(0)
+            wait_until = loop.time() + CANCEL_WAIT * 5
+            while not stopper.task.done() and loop.time() < wait_until:
+                current = harness.control.task
+                if current is None or current.done() or current.cancelling() > before_cancelling:
+                    break
+                await asyncio.sleep(0)
+            sync_model()
+            was_pending = not stopper.task.done()
+            cancel_at = loop.time()
+            propagated_within_turns: bool | None = None
+            if was_pending:
+                stopper.task.cancel()
+                propagated_within_turns = False
+                for _ in range(POST_CANCEL_TURNS):
+                    await asyncio.sleep(0)
+                    sync_model()
+                    if stopper.task.done():
+                        propagated_within_turns = True
+                        break
+            await record_stop(
+                "cancel_post",
+                stopper,
+                cancel_at=cancel_at,
+                graceful_cancel=False,
+                was_pending_when_cancelled=was_pending,
+                post_cancel=True,
+                propagated_within_turns=propagated_within_turns,
+            )
+
+        elif action == "cancel_loop":
+            task = harness.control.task
+            if task is not None and not task.done():
+                unclean_history = True
+                task.cancel()
+                seen_cancelling = task.cancelling()
+            await asyncio.sleep(0)
+
+        elif action == "release":
+            harness.release.set()
+            await asyncio.sleep(0)
+
+        elif action == "yield":
+            await asyncio.sleep(0)
+
+        await asyncio.sleep(0)
+        sync_model()
+
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    sync_model()
+
+    task_state = harness.task_state()
+    pending_exception = harness.task_exception_pending()
+
+    if loop_errors or pending_exception:
+        recorder.add(
+            "task_exception_unretrieved",
+            behavior,
+            action_names,
+            f"state={task_state}, loop_errors={len(loop_errors)}, task_tb={pending_exception}",
+        )
+
+    exception_log_calls = [
+        call for call in logger_mock.error.call_args_list if call.kwargs.get("exc_info") is not None
+    ]
+    expected_logs = 1 if harness.loop_failed else 0
+
+    if len(exception_log_calls) != expected_logs:
+        recorder.add(
+            "task_exception_log_count",
+            behavior,
+            action_names,
+            f"state={task_state}, loop_failed={harness.loop_failed}, "
+            f"logged={len(exception_log_calls)}, expected={expected_logs}",
+        )
+    elif exception_log_calls:
+        call = exception_log_calls[0]
+        if harness.control.name not in str(call) or not isinstance(
+            call.kwargs.get("exc_info"), BaseException
+        ):
+            recorder.add(
+                "task_exception_log_shape",
+                behavior,
+                action_names,
+                f"call={call!r}",
+            )
+
+    # Cleanup, bounded: let suppressing loops go and drain every task.
+    harness.release.set()
+    for stopper in pending:
+        if not stopper.task.done():
+            stopper.task.cancel()
+        with suppress(BaseException):
+            await asyncio.wait_for(stopper.task, timeout=0.2)
+
+    task = harness.control.task
+    assert task is not None
+    if not task.done():
+        task.cancel()
+
+    with suppress(BaseException):
+        await asyncio.wait_for(task, timeout=0.2)
+
+    if task.done() and not task.cancelled():
+        task.exception()
+
+    await asyncio.sleep(0)
+    leftover = [
+        one for one in asyncio.all_tasks() if one is not asyncio.current_task() and not one.done()
+    ]
+    if leftover:
+        recorder.add(
+            "pending_task_after_cleanup",
+            behavior,
+            action_names,
+            f"{len(leftover)} task(s) still pending",
+        )
+        for one in leftover:
+            one.cancel()
+        await asyncio.gather(*leftover, return_exceptions=True)
+
+    loop.set_exception_handler(None)
+
+
+def _execute(
+    behavior: str,
+    actions: tuple[str, ...],
+    violations: dict[str, tuple[int, str, tuple[str, ...], str]],
+) -> None:
+    old_grace = loop_mod.STOP_CANCEL_GRACE_SECONDS
+    old_logger = loop_mod.logger
+    recorder = _Recorder(violations)
+
+    try:
+        asyncio.run(_run_scenario(behavior, actions, recorder))
+    finally:
+        loop_mod.STOP_CANCEL_GRACE_SECONDS = old_grace
+        loop_mod.logger = old_logger
+
+
+def test_background_loop_stop_state_machine() -> None:
+    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+
+    @given(scenario=SCENARIO)
+    @settings(
+        max_examples=2000,
+        deadline=None,
+        database=None,
+        derandomize=True,
+        print_blob=False,
+    )
+    @example(("suppress_live", ("stop_tight",)))  # round-1: unbounded final wait
+    @example(("suppress_live", ("cancel_post",)))  # round-1: cancellation swallowed
+    @example(("suppress_return", ("stop_tight", "retry")))  # round-2a: False then True
+    @example(("suppress_live", ("cancel_pending",)))  # round-2b: no bounded wait
+    @example(("raise", ("stop_tight",)))  # round-2c: exception unretrieved
+    @example(("spontaneous_raise", ("stop_grace",)))  # graceful-wait exception, False + log
+    @example(("suppress_live_raise", ("spawn", "release", "await_pending")))
+    @example(("suppress_live_raise", ("stop_tight", "release", "yield")))
+    @example(("suppress_return", ("cancel_loop", "yield", "retry")))
+    def check(scenario: tuple[str, tuple[str, ...]]) -> None:
+        behavior, actions = scenario
+        _execute(behavior, actions, found)
+
+    check()
+
+    assert not found, "state-machine violations:\n" + "\n".join(
+        f"{kind} (len={length}, behavior={behavior}) {actions!r}: {detail}"
+        for kind, (length, behavior, actions, detail) in sorted(found.items())
+    )
+
+
+# ----------------------- #
+
+
+@pytest.mark.asyncio
+async def test_spontaneous_raise_during_graceful_wait_is_logged_not_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger_mock = MagicMock()
+    monkeypatch.setattr(loop_mod, "logger", logger_mock)
+    control = BackgroundLoopControl(name="sm-spontaneous", stop_grace=timedelta(seconds=5))
+    control.arm()
+    error = RuntimeError("loop boom")
+
+    async def loop() -> None:
+        assert control.event is not None
+        await control.event.wait()
+        raise error
+
+    control.task = asyncio.create_task(loop())
+    await asyncio.sleep(0)
+
+    result = await control.stop(deadline=asyncio.get_running_loop().time() + 0.1)
+
+    assert result is False
+    assert control.task.done() and not control.task.cancelled()
+    assert control.task.exception() is error
+
+    first_calls = [
+        call for call in logger_mock.error.call_args_list if call.kwargs.get("exc_info") is not None
+    ]
+    assert len(first_calls) == 1
+    assert "sm-spontaneous" in str(first_calls[0])
+    assert first_calls[0].kwargs["exc_info"] is error
+
+    retry = await control.stop(deadline=asyncio.get_running_loop().time() + 0.1)
+
+    assert retry is False
+    assert (
+        len(
+            [
+                call
+                for call in logger_mock.error.call_args_list
+                if call.kwargs.get("exc_info") is not None
+            ]
+        )
+        == 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_external_cancel_suppressed_before_first_stop_reports_false_on_retry() -> None:
+    control = BackgroundLoopControl(name="sm-external", stop_grace=timedelta(seconds=5))
+    control.arm()
+    started = asyncio.Event()
+
+    async def loop() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            return
+
+    control.task = asyncio.create_task(loop())
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    control.task.cancel()
+    await asyncio.wait_for(control.task, timeout=1.0)
+
+    assert not control.task.cancelled()
+    assert control.task.cancelling() > 0
+
+    first = await control.stop(deadline=asyncio.get_running_loop().time() + 0.05)
+    second = await control.stop(deadline=asyncio.get_running_loop().time() + 0.05)
+
+    assert first is False
+    assert second is False
+
+
+@pytest.mark.asyncio
+async def test_second_cancel_during_graceful_unwind_propagates_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(loop_mod, "STOP_CANCEL_GRACE_SECONDS", 0.5)
+    logger_mock = MagicMock()
+    monkeypatch.setattr(loop_mod, "logger", logger_mock)
+    control = BackgroundLoopControl(name="sm-second-cancel", stop_grace=timedelta(seconds=5))
+    control.arm()
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+
+    async def loop() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()
+
+    task = asyncio.create_task(loop())
+    control.task = task
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    stopper = asyncio.create_task(control.stop(deadline=asyncio.get_running_loop().time() + 5.0))
+
+    try:
+        await asyncio.sleep(0)
+        stopper.cancel()
+        await asyncio.wait_for(cancelled.wait(), timeout=0.2)
+        assert not stopper.done()
+
+        second_cancel_at = asyncio.get_running_loop().time()
+        stopper.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(stopper, timeout=0.2)
+
+        assert asyncio.get_running_loop().time() - second_cancel_at < 0.2
+
+    finally:
+        release.set()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_late_raise_after_abandonment_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(loop_mod, "STOP_CANCEL_GRACE_SECONDS", CANCEL_WAIT)
+    logger_mock = MagicMock()
+    monkeypatch.setattr(loop_mod, "logger", logger_mock)
+    control = BackgroundLoopControl(name="sm-late-raise", stop_grace=timedelta(seconds=5))
+    control.arm()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    error = RuntimeError("late boom")
+
+    async def loop() -> None:
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await release.wait()
+            raise error from None
+
+    task = asyncio.create_task(loop())
+    control.task = task
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    result = await control.stop(deadline=asyncio.get_running_loop().time())
+    assert result is False
+    assert not task.done()
+
+    release.set()
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if task.done():
+            break
+    await asyncio.sleep(0)
+
+    assert task.done() and not task.cancelled()
+    assert not getattr(task, "_log_traceback", False)
+
+    error_calls = [
+        call for call in logger_mock.error.call_args_list if call.kwargs.get("exc_info") is not None
+    ]
+    assert len(error_calls) == 1
+    assert "sm-late-raise" in str(error_calls[0])
+    assert error_calls[0].kwargs["exc_info"] is error
+
+
+@pytest.mark.asyncio
+async def test_unwind_observes_an_already_done_task_without_latching_cancellation() -> None:
+    control = BackgroundLoopControl(name="sm-done", stop_grace=timedelta(seconds=5))
+    control.arm()
+    task = asyncio.create_task(asyncio.sleep(0))
+    control.task = task
+    await task
+
+    record = control._record_for(task)
+    await control._cancel_and_unwind(task, record)
+
+    assert record.cancel_requested is False
+    assert record.observed is True
+    assert task.cancelling() == 0

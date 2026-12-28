@@ -143,23 +143,6 @@ async def test_a_retried_stop_after_cancellation_does_not_report_the_loop_clean(
 
 
 @pytest.mark.asyncio
-async def test_cancelling_a_stop_also_cancels_the_loop() -> None:
-    control = BackgroundLoopControl(name="stuck", stop_grace=timedelta(seconds=5))
-    control.arm()
-    control.task = asyncio.create_task(asyncio.sleep(30))
-
-    clock = asyncio.get_running_loop()
-    stopper = asyncio.create_task(control.stop(deadline=clock.time() + 5))
-    await asyncio.sleep(0)
-    stopper.cancel()
-
-    with suppress(asyncio.CancelledError):
-        await stopper
-
-    assert control.task.cancelled()
-
-
-@pytest.mark.asyncio
 async def test_a_failing_loop_is_isolated_and_never_silent() -> None:
     broken = _FakeLoop(name="broken", raises=True)
     healthy = _FakeLoop(name="healthy")

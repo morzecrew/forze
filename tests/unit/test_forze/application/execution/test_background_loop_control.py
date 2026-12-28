@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from forze.application.execution.background import BackgroundLoopControl
+from forze.application.execution.background import loop as loop_mod
 from forze.base.exceptions import CoreException
 
 # ----------------------- #
@@ -194,3 +195,75 @@ async def test_a_fresh_event_is_armed_per_startup() -> None:
     control.arm()  # the next startup
 
     assert control.stopping is False
+
+
+# ....................... #
+
+
+@pytest.mark.asyncio
+async def test_cancelling_stop_propagates_and_cancels_the_loop() -> None:
+    """A caller cancelling the stop waiter must not leave the shielded loop running."""
+
+    control = _control()
+    control.arm()
+    started = asyncio.Event()
+
+    async def loop() -> None:
+        started.set()
+        await asyncio.sleep(30)
+
+    control.task = asyncio.create_task(loop())
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    stopper = asyncio.create_task(control.stop(deadline=_now() + 5.0))
+    await asyncio.sleep(0)
+    stopper.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stopper
+
+    assert control.task.cancelled()
+
+
+# ....................... #
+
+
+@pytest.mark.asyncio
+async def test_stop_is_bounded_when_the_loop_ignores_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loop that suppresses CancelledError cannot hang a direct stop caller forever."""
+
+    monkeypatch.setattr(loop_mod, "STOP_CANCEL_GRACE_SECONDS", 0.05)
+    control = _control()
+    control.arm()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def loop() -> None:
+        started.set()
+
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            await release.wait()
+
+    control.task = asyncio.create_task(loop())
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    clock = asyncio.get_running_loop()
+    started_at = clock.time()
+
+    try:
+        graceful = await asyncio.wait_for(
+            control.stop(deadline=clock.time() + 0.01),
+            timeout=0.5,
+        )
+    finally:
+        release.set()
+
+        with suppress(asyncio.CancelledError):
+            await control.task
+
+    assert graceful is False
+    assert clock.time() - started_at < 0.5
