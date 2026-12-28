@@ -47,10 +47,10 @@ def status_from_temporal(
             return DurableWorkflowRunStatus.TERMINATED
         case WorkflowExecutionStatus.CONTINUED_AS_NEW:
             return DurableWorkflowRunStatus.CONTINUED_AS_NEW
-        case WorkflowExecutionStatus.TIMED_OUT:
-            return DurableWorkflowRunStatus.TIMED_OUT
         case WorkflowExecutionStatus.PAUSED:
             return DurableWorkflowRunStatus.PAUSED
+        case WorkflowExecutionStatus.TIMED_OUT:
+            return DurableWorkflowRunStatus.TIMED_OUT
 
 
 # ....................... #

@@ -179,28 +179,27 @@ def observe_channel[S](
     # Outside the lock: the SDK calls these callbacks, which take it, while holding its own.
     for instrument in fresh:
         callbacks = [_channel_callback(by_name, instrument)]
-        match instrument.kind:
-            case "counter":
-                meter.create_observable_counter(
-                    instrument.name,
-                    callbacks=callbacks,
-                    unit=instrument.unit,
-                    description=instrument.description,
-                )
-            case "up_down_counter":
-                meter.create_observable_up_down_counter(
-                    instrument.name,
-                    callbacks=callbacks,
-                    unit=instrument.unit,
-                    description=instrument.description,
-                )
-            case "gauge":
-                meter.create_observable_gauge(
-                    instrument.name,
-                    callbacks=callbacks,
-                    unit=instrument.unit,
-                    description=instrument.description,
-                )
+        if instrument.kind == "counter":
+            meter.create_observable_counter(
+                instrument.name,
+                callbacks=callbacks,
+                unit=instrument.unit,
+                description=instrument.description,
+            )
+        elif instrument.kind == "up_down_counter":
+            meter.create_observable_up_down_counter(
+                instrument.name,
+                callbacks=callbacks,
+                unit=instrument.unit,
+                description=instrument.description,
+            )
+        else:
+            meter.create_observable_gauge(
+                instrument.name,
+                callbacks=callbacks,
+                unit=instrument.unit,
+                description=instrument.description,
+            )
 
     return meter
 

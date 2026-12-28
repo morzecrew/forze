@@ -62,6 +62,7 @@ class TestStatusFromTemporal:
                 DurableWorkflowRunStatus.CONTINUED_AS_NEW,
             ),
             (WorkflowExecutionStatus.TIMED_OUT, DurableWorkflowRunStatus.TIMED_OUT),
+            (WorkflowExecutionStatus.PAUSED, DurableWorkflowRunStatus.PAUSED),
         ],
     )
     def test_maps_all_statuses(
