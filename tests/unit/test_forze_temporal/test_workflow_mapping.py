@@ -18,6 +18,25 @@ from forze_temporal.kernel.client.workflow_mapping import (
 )
 
 
+def _status_cases() -> list[tuple[WorkflowExecutionStatus, DurableWorkflowRunStatus]]:
+    cases = [
+        (WorkflowExecutionStatus.RUNNING, DurableWorkflowRunStatus.RUNNING),
+        (WorkflowExecutionStatus.COMPLETED, DurableWorkflowRunStatus.COMPLETED),
+        (WorkflowExecutionStatus.FAILED, DurableWorkflowRunStatus.FAILED),
+        (WorkflowExecutionStatus.CANCELED, DurableWorkflowRunStatus.CANCELLED),
+        (WorkflowExecutionStatus.TERMINATED, DurableWorkflowRunStatus.TERMINATED),
+        (
+            WorkflowExecutionStatus.CONTINUED_AS_NEW,
+            DurableWorkflowRunStatus.CONTINUED_AS_NEW,
+        ),
+        (WorkflowExecutionStatus.TIMED_OUT, DurableWorkflowRunStatus.TIMED_OUT),
+    ]
+    paused = getattr(WorkflowExecutionStatus, "PAUSED", None)
+    if paused is not None:
+        cases.append((paused, DurableWorkflowRunStatus.PAUSED))
+    return cases
+
+
 def _execution_description(
     *,
     status: WorkflowExecutionStatus,
@@ -49,22 +68,7 @@ def _execution_description(
 
 
 class TestStatusFromTemporal:
-    @pytest.mark.parametrize(
-        ("temporal_status", "expected"),
-        [
-            (WorkflowExecutionStatus.RUNNING, DurableWorkflowRunStatus.RUNNING),
-            (WorkflowExecutionStatus.COMPLETED, DurableWorkflowRunStatus.COMPLETED),
-            (WorkflowExecutionStatus.FAILED, DurableWorkflowRunStatus.FAILED),
-            (WorkflowExecutionStatus.CANCELED, DurableWorkflowRunStatus.CANCELLED),
-            (WorkflowExecutionStatus.TERMINATED, DurableWorkflowRunStatus.TERMINATED),
-            (
-                WorkflowExecutionStatus.CONTINUED_AS_NEW,
-                DurableWorkflowRunStatus.CONTINUED_AS_NEW,
-            ),
-            (WorkflowExecutionStatus.TIMED_OUT, DurableWorkflowRunStatus.TIMED_OUT),
-            (WorkflowExecutionStatus.PAUSED, DurableWorkflowRunStatus.PAUSED),
-        ],
-    )
+    @pytest.mark.parametrize(("temporal_status", "expected"), _status_cases())
     def test_maps_all_statuses(
         self,
         temporal_status: WorkflowExecutionStatus,
