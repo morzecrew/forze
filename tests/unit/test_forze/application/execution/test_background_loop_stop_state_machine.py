@@ -9,6 +9,8 @@ return-value truthfulness, bounded duration, and no dangling tasks.
 from __future__ import annotations
 
 import asyncio
+import sys
+import time
 from contextlib import suppress
 from datetime import timedelta
 from typing import Any
@@ -27,6 +29,8 @@ CANCEL_WAIT = 0.02
 TIGHT_GRACE = 0.005
 GRACEFUL_GRACE = 0.02
 SAFETY = 0.5
+STARVE_SECONDS = 0.8
+MAX_TIMING_ATTEMPTS = 3
 POST_CANCEL_TURNS = 10
 
 BEHAVIORS = (
@@ -66,6 +70,8 @@ SCENARIO = st.tuples(
         lambda actions: any(action in STOP_ACTIONS for action in actions)
     ),
 )
+TIMING_ONLY_KINDS = frozenset({"unbounded_stop", "stop_exceeded_bound"})
+_Violation = tuple[int, str, tuple[str, ...], str, str | None]
 
 
 # ----------------------- #
@@ -171,15 +177,27 @@ class _Stopper:
 class _Recorder:
     def __init__(
         self,
-        violations: dict[str, tuple[int, str, tuple[str, ...], str]],
+        violations: dict[str, _Violation],
     ) -> None:
         self.violations = violations
 
-    def add(self, kind: str, behavior: str, actions: tuple[str, ...], detail: str) -> None:
+    def add(
+        self,
+        kind: str,
+        behavior: str,
+        actions: tuple[str, ...],
+        detail: str,
+        *,
+        outcome: str | None = None,
+    ) -> None:
         key = (len(actions), behavior, tuple(actions))
         current = self.violations.get(kind)
         if current is None or key < (current[0], current[1], current[2]):
-            self.violations[kind] = (len(actions), behavior, tuple(actions), detail)
+            self.violations[kind] = (len(actions), behavior, tuple(actions), detail, outcome)
+
+
+def _is_retryable_violation(kind: str, violation: _Violation) -> bool:
+    return kind in TIMING_ONLY_KINDS or violation[4] == "safety_timeout"
 
 
 # ----------------------- #
@@ -209,8 +227,11 @@ async def _run_scenario(
     behavior: str,
     actions: tuple[str, ...],
     recorder: _Recorder,
+    *,
+    stall: bool = False,
 ) -> None:
     loop = asyncio.get_running_loop()
+    stall_pending = stall
     loop_errors: list[dict[str, Any]] = []
     loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
 
@@ -261,9 +282,12 @@ async def _run_scenario(
         post_cancel: bool = False,
         propagated_within_turns: bool | None = None,
     ) -> None:
-        nonlocal unclean_history
+        nonlocal unclean_history, stall_pending
 
         sync_model()
+        if stall_pending:
+            stall_pending = False
+            loop.call_later(0.02, time.sleep, STARVE_SECONDS)
         outcome, value, elapsed = await _settle(stopper)
         sync_model()
         state = harness.task_state()
@@ -272,7 +296,13 @@ async def _run_scenario(
         task = harness.control.task
 
         if outcome == "safety_timeout":
-            recorder.add("unbounded_stop", behavior, action_names, f"{name} exceeded {SAFETY}s")
+            recorder.add(
+                "unbounded_stop",
+                behavior,
+                action_names,
+                f"{name} exceeded {SAFETY}s",
+                outcome=outcome,
+            )
 
         if outcome == "raised":
             recorder.add(
@@ -280,6 +310,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} raised {value!r}",
+                outcome=outcome,
             )
 
         if outcome == "returned" and value is True:
@@ -289,6 +320,7 @@ async def _run_scenario(
                     behavior,
                     action_names,
                     f"{name} returned True; cancel_requested=True, state={state}",
+                    outcome=outcome,
                 )
 
             if (
@@ -305,6 +337,7 @@ async def _run_scenario(
                     f"{name} returned True; unclean_history={unclean_history}, "
                     f"loop_failed={harness.loop_failed}, state={state}, "
                     f"cancelling={task.cancelling() if task is not None else None}",
+                    outcome=outcome,
                 )
 
         if outcome == "returned" and value is False and expected_clean():
@@ -313,6 +346,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} returned False while the task was clean",
+                outcome=outcome,
             )
 
         if graceful_cancel and was_pending_when_cancelled and state == "live":
@@ -322,6 +356,7 @@ async def _run_scenario(
                     behavior,
                     action_names,
                     f"{name} left loop live after {after_cancel:.4f}s (< {CANCEL_WAIT}s)",
+                    outcome=outcome,
                 )
             elif after_cancel is not None and after_cancel > CANCEL_WAIT + 0.25:
                 recorder.add(
@@ -329,6 +364,7 @@ async def _run_scenario(
                     behavior,
                     action_names,
                     f"{name} left loop live after {after_cancel:.4f}s (> {CANCEL_WAIT}s)",
+                    outcome=outcome,
                 )
 
         if (
@@ -342,6 +378,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} did not propagate within {POST_CANCEL_TURNS} event-loop turns",
+                outcome=outcome,
             )
 
         if was_pending_when_cancelled and outcome != "cancelled":
@@ -350,6 +387,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} outcome={outcome} value={value!r}",
+                outcome=outcome,
             )
 
         if state == "live" and elapsed > TIGHT_GRACE + CANCEL_WAIT + 0.25:
@@ -358,6 +396,7 @@ async def _run_scenario(
                 behavior,
                 action_names,
                 f"{name} took {elapsed:.3f}s with live loop",
+                outcome=outcome,
             )
 
     def spawn(name: str, budget: float) -> _Stopper:
@@ -555,21 +594,46 @@ async def _run_scenario(
 def _execute(
     behavior: str,
     actions: tuple[str, ...],
-    violations: dict[str, tuple[int, str, tuple[str, ...], str]],
+    violations: dict[str, _Violation],
+    *,
+    stall: bool = False,
 ) -> None:
     old_grace = loop_mod.STOP_CANCEL_GRACE_SECONDS
     old_logger = loop_mod.logger
-    recorder = _Recorder(violations)
 
     try:
-        asyncio.run(_run_scenario(behavior, actions, recorder))
+        result: dict[str, _Violation] = {}
+
+        # Host contention can trip wall-clock budgets on a correct mechanism, so a
+        # timing-only attempt (or one derived from a safety_timeout) gets bounded
+        # clean re-runs before the violation stands.
+        for attempt in range(MAX_TIMING_ATTEMPTS):
+            local: dict[str, _Violation] = {}
+            asyncio.run(
+                _run_scenario(
+                    behavior,
+                    actions,
+                    _Recorder(local),
+                    stall=stall and attempt == 0,
+                )
+            )
+            result = local
+            if not local or not all(
+                _is_retryable_violation(kind, violation) for kind, violation in local.items()
+            ):
+                break
+
+        for kind, (length, beh, acts, detail, outcome) in result.items():
+            current = violations.get(kind)
+            if current is None or (length, beh, acts) < (current[0], current[1], current[2]):
+                violations[kind] = (length, beh, acts, detail, outcome)
     finally:
         loop_mod.STOP_CANCEL_GRACE_SECONDS = old_grace
         loop_mod.logger = old_logger
 
 
 def test_background_loop_stop_state_machine() -> None:
-    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+    found: dict[str, _Violation] = {}
 
     @given(scenario=SCENARIO)
     @settings(
@@ -596,8 +660,291 @@ def test_background_loop_stop_state_machine() -> None:
 
     assert not found, "state-machine violations:\n" + "\n".join(
         f"{kind} (len={length}, behavior={behavior}) {actions!r}: {detail}"
-        for kind, (length, behavior, actions, detail) in sorted(found.items())
+        for kind, (length, behavior, actions, detail, _) in sorted(found.items())
     )
+
+
+# ----------------------- #
+
+
+@pytest.mark.parametrize(
+    ("behavior", "actions"),
+    [
+        ("suppress_live", ("stop_tight",)),
+        ("suppress_live_raise", ("cancel_pending",)),
+    ],
+    ids=["stop_tight", "cancel_pending-mixed"],
+)
+def test_starved_event_loop_records_no_timing_false_positive(
+    behavior: str,
+    actions: tuple[str, ...],
+) -> None:
+    found: dict[str, _Violation] = {}
+
+    _execute(behavior, actions, found, stall=True)
+
+    assert not found, "timing false positive under event-loop starvation:\n" + "\n".join(
+        f"{kind}: {detail}" for kind, (_, _, _, detail, _) in sorted(found.items())
+    )
+
+
+# ----------------------- #
+
+
+def _unbounded_final_wait(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        task = self.task
+        if task is None:
+            return True
+        self.request_stop()
+        await task
+        return False
+
+    return stop
+
+
+def _swallowed_cancellation(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        try:
+            return await original(self, deadline=deadline)
+        except asyncio.CancelledError:
+            return False
+
+    return stop
+
+
+def _false_then_true_retry(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        task = self.task
+        if task is not None and task.done():
+            return True
+        return await original(self, deadline=deadline)
+
+    return stop
+
+
+def _missing_bounded_wait(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        task = self.task
+        if task is None:
+            return True
+        record = self._record_for(task)
+        if task.done():
+            self._observe(record)
+            return loop_mod._clean(task, record)
+        self.request_stop()
+        clock = asyncio.get_running_loop()
+        budget = min(self.stop_grace.total_seconds(), max(0.0, deadline - clock.time()))
+        try:
+            await asyncio.wait({task}, timeout=budget)
+        except asyncio.CancelledError:
+            if task.done():
+                self._observe(record)
+                raise
+            record.cancel_requested = True
+            task.cancel()
+            await task
+            raise
+        if task.done():
+            self._observe(record)
+            return loop_mod._clean(task, record)
+        await self._cancel_and_unwind(task, record)
+        return False
+
+    return stop
+
+
+def _graceful_exception_propagates(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        task = self.task
+        if task is None:
+            return True
+        record = self._record_for(task)
+        if task.done():
+            self._observe(record)
+            return loop_mod._clean(task, record)
+        self.request_stop()
+        clock = asyncio.get_running_loop()
+        budget = min(self.stop_grace.total_seconds(), max(0.0, deadline - clock.time()))
+        await asyncio.wait({task}, timeout=budget)
+        if task.done():
+            error = task.exception()
+            if error is not None:
+                raise error
+            self._observe(record)
+            return loop_mod._clean(task, record)
+        await self._cancel_and_unwind(task, record)
+        return False
+
+    return stop
+
+
+_DEFECT_CASES = [
+    (
+        "round-1-unbounded-final-wait",
+        _unbounded_final_wait,
+        "suppress_live",
+        ("stop_tight",),
+        "unbounded_stop",
+    ),
+    (
+        "round-1-swallowed-cancellation",
+        _swallowed_cancellation,
+        "suppress_live",
+        ("cancel_post",),
+        "cancelled_stop_not_propagated",
+    ),
+    (
+        "round-2a-false-then-true",
+        _false_then_true_retry,
+        "suppress_return",
+        ("stop_tight", "retry"),
+        "clean_true_after_cancellation",
+    ),
+    (
+        "round-2b-missing-bounded-wait",
+        _missing_bounded_wait,
+        "suppress_live",
+        ("cancel_pending",),
+        "unbounded_stop",
+    ),
+    (
+        "round-2c-unretrieved-exception",
+        None,
+        "raise",
+        ("stop_tight",),
+        "task_exception_unretrieved",
+    ),
+    (
+        "graceful-wait-exception",
+        _graceful_exception_propagates,
+        "spontaneous_raise",
+        ("stop_grace",),
+        "loop_exception_propagated",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("factory", "behavior", "actions", "expected_kind"),
+    [case[1:] for case in _DEFECT_CASES],
+    ids=[case[0] for case in _DEFECT_CASES],
+)
+def test_reintroduced_defect_is_still_detected(
+    monkeypatch: pytest.MonkeyPatch,
+    factory: Any,
+    behavior: str,
+    actions: tuple[str, ...],
+    expected_kind: str,
+) -> None:
+    if factory is None:
+        monkeypatch.setattr(BackgroundLoopControl, "_observe", lambda self, record: None)
+    else:
+        original = BackgroundLoopControl.stop
+        monkeypatch.setattr(BackgroundLoopControl, "stop", factory(original))
+
+    found: dict[str, _Violation] = {}
+
+    _execute(behavior, actions, found)
+
+    assert expected_kind in found, f"expected {expected_kind}, got {sorted(found)}"
+
+
+@pytest.mark.parametrize(
+    ("factory", "behavior", "actions", "expected_kind"),
+    [
+        (
+            _false_then_true_retry,
+            "suppress_return",
+            ("stop_tight", "retry"),
+            "clean_true_after_cancellation",
+        ),
+        (
+            _swallowed_cancellation,
+            "suppress_live",
+            ("cancel_post",),
+            "cancelled_stop_not_propagated",
+        ),
+    ],
+    ids=["false-then-true", "swallowed-cancellation"],
+)
+def test_non_timeout_state_violation_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+    factory: Any,
+    behavior: str,
+    actions: tuple[str, ...],
+    expected_kind: str,
+) -> None:
+    original_run = _run_scenario
+    calls = 0
+
+    async def counting(
+        behavior: str,
+        actions: tuple[str, ...],
+        recorder: _Recorder,
+        *,
+        stall: bool = False,
+    ) -> None:
+        nonlocal calls
+        calls += 1
+        await original_run(behavior, actions, recorder, stall=stall)
+
+    original = BackgroundLoopControl.stop
+    monkeypatch.setattr(BackgroundLoopControl, "stop", factory(original))
+    monkeypatch.setattr(sys.modules[__name__], "_run_scenario", counting)
+
+    found: dict[str, _Violation] = {}
+    _execute(behavior, actions, found)
+
+    assert expected_kind in found
+    assert found[expected_kind][4] not in (None, "safety_timeout")
+    assert calls == 1
+
+
+def test_persistent_timing_violation_survives_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = BackgroundLoopControl.stop
+
+    async def always_slow(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        await asyncio.sleep(SAFETY + 0.15)
+        return await original(self, deadline=deadline)
+
+    monkeypatch.setattr(BackgroundLoopControl, "stop", always_slow)
+
+    found: dict[str, _Violation] = {}
+    _execute("suppress_live", ("stop_tight",), found)
+
+    assert "unbounded_stop" in found
+
+
+def test_persistent_safety_timeout_mixed_set_survives_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_run = _run_scenario
+    calls = 0
+
+    async def counting(
+        behavior: str,
+        actions: tuple[str, ...],
+        recorder: _Recorder,
+        *,
+        stall: bool = False,
+    ) -> None:
+        nonlocal calls
+        calls += 1
+        await original_run(behavior, actions, recorder, stall=stall)
+
+    original = BackgroundLoopControl.stop
+    monkeypatch.setattr(BackgroundLoopControl, "stop", _missing_bounded_wait(original))
+    monkeypatch.setattr(sys.modules[__name__], "_run_scenario", counting)
+
+    found: dict[str, _Violation] = {}
+    _execute("suppress_live", ("cancel_pending",), found)
+
+    assert {"unbounded_stop", "cancelled_stop_not_propagated"} <= set(found)
+    assert all(found[kind][4] == "safety_timeout" for kind in found)
+    assert calls == MAX_TIMING_ATTEMPTS
 
 
 # ----------------------- #
