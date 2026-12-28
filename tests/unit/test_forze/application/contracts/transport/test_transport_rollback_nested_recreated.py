@@ -943,3 +943,174 @@ def test_p19_settled_committed_journal_chains_collapse_to_the_live_record() -> N
         for value in _chain_values(tail)
         if isinstance(value, evidence_module._Source)
     } == {id(source) for source in target.sources.values()}
+
+
+def test_p20_overlapping_failed_transactions_keep_the_outside_tenant_leg() -> None:
+    evidence = _evidence()
+    tenant_leg = attrs.evolve(_leg(), stack="rustls")
+    other_leg = attrs.evolve(_leg(), stack="openssl")
+
+    a_begin = threading.Event()
+    go_forget = threading.Event()
+    a_forgot = threading.Event()
+    go_fail = threading.Event()
+    a_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                a_begin.set()
+                assert go_forget.wait(5)
+                evidence.forget("x")
+                a_forgot.set()
+                assert go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+
+    try:
+        assert a_begin.wait(5)
+        evidence.admitted(tenant_leg, TransportPolicy(), tenant="x")
+        with pytest.raises(RuntimeError, match="b"), evidence.transaction():
+            go_forget.set()
+            assert a_forgot.wait(5)
+            evidence.admitted(other_leg, TransportPolicy(), tenant="y")
+            go_fail.set()
+            assert a_done.wait(5)
+            raise RuntimeError("b")
+
+    finally:
+        go_fail.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.TENANT_STORAGE,
+        "rustls",
+        True,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("x", "leg")]
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+def test_p21_failed_transaction_while_another_client_closes_keeps_the_observation() -> None:
+    evidence = _evidence()
+    tls = _hybrid_tls()
+    origin = ("db.internal.example", 5432)
+    evidence.admitted(_leg(), TransportPolicy(), owner="x")
+    evidence.observe(TARGET, "y", origin, tls)
+
+    a_begin = threading.Event()
+    go_forget = threading.Event()
+    a_forgot = threading.Event()
+    go_fail = threading.Event()
+    a_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                a_begin.set()
+                assert go_forget.wait(5)
+                evidence.forget("y")
+                a_forgot.set()
+                assert go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+
+    try:
+        assert a_begin.wait(5)
+        go_forget.set()
+        assert a_forgot.wait(5)
+        evidence.forget("x")
+        go_fail.set()
+        assert a_done.wait(5)
+
+    finally:
+        go_fail.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("y", "connection")]
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+def test_extra_live_class_committed_recreation_and_drop_keep_the_active_restore() -> None:
+    evidence = _evidence()
+    other_leg = attrs.evolve(_leg(), stack="rustls")
+    evidence.admitted(_leg(), TransportPolicy(), owner="x")
+
+    a_begin = threading.Event()
+    go_forget = threading.Event()
+    a_forgot = threading.Event()
+    go_fail = threading.Event()
+    a_done = threading.Event()
+    errors: list[BaseException] = []
+
+    def run_a() -> None:
+        try:
+            with evidence.transaction():
+                a_begin.set()
+                assert go_forget.wait(5)
+                evidence.forget("x")
+                a_forgot.set()
+                assert go_fail.wait(5)
+                raise RuntimeError("a")
+
+        except BaseException as error:
+            errors.append(error)
+
+        finally:
+            a_done.set()
+
+    worker = threading.Thread(target=run_a)
+    worker.start()
+
+    try:
+        assert a_begin.wait(5)
+        go_forget.set()
+        assert a_forgot.wait(5)
+        evidence.admitted(other_leg, TransportPolicy(), owner="y")
+        evidence.forget("y")
+        go_fail.set()
+        assert a_done.wait(5)
+
+    finally:
+        go_fail.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    restored = evidence._targets[TARGET]
+    assert (restored.scope, restored.implementation, restored.routed) == (
+        CryptoScope.DEPLOYMENT,
+        "python-ssl",
+        False,
+    )
+    assert [(key[0], key[1]) for key in _sources(evidence)] == [("x", "leg")]
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
