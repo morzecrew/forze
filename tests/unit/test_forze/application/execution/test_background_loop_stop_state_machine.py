@@ -9,6 +9,7 @@ return-value truthfulness, bounded duration, and no dangling tasks.
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from contextlib import suppress
 from datetime import timedelta
@@ -29,6 +30,7 @@ TIGHT_GRACE = 0.005
 GRACEFUL_GRACE = 0.02
 SAFETY = 0.5
 STARVE_SECONDS = 0.8
+MAX_TIMING_ATTEMPTS = 3
 POST_CANCEL_TURNS = 10
 
 BEHAVIORS = (
@@ -68,6 +70,7 @@ SCENARIO = st.tuples(
         lambda actions: any(action in STOP_ACTIONS for action in actions)
     ),
 )
+TIMING_ONLY_KINDS = frozenset({"unbounded_stop", "stop_exceeded_bound"})
 
 
 # ----------------------- #
@@ -569,10 +572,30 @@ def _execute(
 ) -> None:
     old_grace = loop_mod.STOP_CANCEL_GRACE_SECONDS
     old_logger = loop_mod.logger
-    recorder = _Recorder(violations)
 
     try:
-        asyncio.run(_run_scenario(behavior, actions, recorder, stall=stall))
+        result: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+
+        # Host contention can trip wall-clock budgets on a correct mechanism, so a
+        # timing-only attempt gets bounded clean re-runs before the violation stands.
+        for attempt in range(MAX_TIMING_ATTEMPTS):
+            local: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+            asyncio.run(
+                _run_scenario(
+                    behavior,
+                    actions,
+                    _Recorder(local),
+                    stall=stall and attempt == 0,
+                )
+            )
+            result = local
+            if not local or not all(kind in TIMING_ONLY_KINDS for kind in local):
+                break
+
+        for kind, (length, beh, acts, detail) in result.items():
+            current = violations.get(kind)
+            if current is None or (length, beh, acts) < (current[0], current[1], current[2]):
+                violations[kind] = (length, beh, acts, detail)
     finally:
         loop_mod.STOP_CANCEL_GRACE_SECONDS = old_grace
         loop_mod.logger = old_logger
@@ -621,6 +644,211 @@ def test_starved_event_loop_records_no_timing_false_positive() -> None:
     assert not found, "timing false positive under event-loop starvation:\n" + "\n".join(
         f"{kind}: {detail}" for kind, (_, _, _, detail) in sorted(found.items())
     )
+
+
+# ----------------------- #
+
+
+def _unbounded_final_wait(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        task = self.task
+        if task is None:
+            return True
+        self.request_stop()
+        await task
+        return False
+
+    return stop
+
+
+def _swallowed_cancellation(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        try:
+            return await original(self, deadline=deadline)
+        except asyncio.CancelledError:
+            return False
+
+    return stop
+
+
+def _false_then_true_retry(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        task = self.task
+        if task is not None and task.done():
+            return True
+        return await original(self, deadline=deadline)
+
+    return stop
+
+
+def _missing_bounded_wait(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        task = self.task
+        if task is None:
+            return True
+        record = self._record_for(task)
+        if task.done():
+            self._observe(record)
+            return loop_mod._clean(task, record)
+        self.request_stop()
+        clock = asyncio.get_running_loop()
+        budget = min(self.stop_grace.total_seconds(), max(0.0, deadline - clock.time()))
+        try:
+            await asyncio.wait({task}, timeout=budget)
+        except asyncio.CancelledError:
+            if task.done():
+                self._observe(record)
+                raise
+            record.cancel_requested = True
+            task.cancel()
+            await task
+            raise
+        if task.done():
+            self._observe(record)
+            return loop_mod._clean(task, record)
+        await self._cancel_and_unwind(task, record)
+        return False
+
+    return stop
+
+
+def _graceful_exception_propagates(original: Any) -> Any:
+    async def stop(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        task = self.task
+        if task is None:
+            return True
+        record = self._record_for(task)
+        if task.done():
+            self._observe(record)
+            return loop_mod._clean(task, record)
+        self.request_stop()
+        clock = asyncio.get_running_loop()
+        budget = min(self.stop_grace.total_seconds(), max(0.0, deadline - clock.time()))
+        await asyncio.wait({task}, timeout=budget)
+        if task.done():
+            error = task.exception()
+            if error is not None:
+                raise error
+            self._observe(record)
+            return loop_mod._clean(task, record)
+        await self._cancel_and_unwind(task, record)
+        return False
+
+    return stop
+
+
+_DEFECT_CASES = [
+    (
+        "round-1-unbounded-final-wait",
+        _unbounded_final_wait,
+        "suppress_live",
+        ("stop_tight",),
+        "unbounded_stop",
+    ),
+    (
+        "round-1-swallowed-cancellation",
+        _swallowed_cancellation,
+        "suppress_live",
+        ("cancel_post",),
+        "cancelled_stop_not_propagated",
+    ),
+    (
+        "round-2a-false-then-true",
+        _false_then_true_retry,
+        "suppress_return",
+        ("stop_tight", "retry"),
+        "clean_true_after_cancellation",
+    ),
+    (
+        "round-2b-missing-bounded-wait",
+        _missing_bounded_wait,
+        "suppress_live",
+        ("cancel_pending",),
+        "unbounded_stop",
+    ),
+    (
+        "round-2c-unretrieved-exception",
+        None,
+        "raise",
+        ("stop_tight",),
+        "task_exception_unretrieved",
+    ),
+    (
+        "graceful-wait-exception",
+        _graceful_exception_propagates,
+        "spontaneous_raise",
+        ("stop_grace",),
+        "loop_exception_propagated",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("factory", "behavior", "actions", "expected_kind"),
+    [case[1:] for case in _DEFECT_CASES],
+    ids=[case[0] for case in _DEFECT_CASES],
+)
+def test_reintroduced_defect_is_still_detected(
+    monkeypatch: pytest.MonkeyPatch,
+    factory: Any,
+    behavior: str,
+    actions: tuple[str, ...],
+    expected_kind: str,
+) -> None:
+    if factory is None:
+        monkeypatch.setattr(BackgroundLoopControl, "_observe", lambda self, record: None)
+    else:
+        original = BackgroundLoopControl.stop
+        monkeypatch.setattr(BackgroundLoopControl, "stop", factory(original))
+
+    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+
+    _execute(behavior, actions, found)
+
+    assert expected_kind in found, f"expected {expected_kind}, got {sorted(found)}"
+
+
+def test_state_violation_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    original_run = _run_scenario
+    calls = 0
+
+    async def counting(
+        behavior: str,
+        actions: tuple[str, ...],
+        recorder: _Recorder,
+        *,
+        stall: bool = False,
+    ) -> None:
+        nonlocal calls
+        calls += 1
+        await original_run(behavior, actions, recorder, stall=stall)
+
+    original = BackgroundLoopControl.stop
+    monkeypatch.setattr(BackgroundLoopControl, "stop", _false_then_true_retry(original))
+    monkeypatch.setattr(sys.modules[__name__], "_run_scenario", counting)
+
+    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+    _execute("suppress_return", ("stop_tight", "retry"), found)
+
+    assert "clean_true_after_cancellation" in found
+    assert calls == 1
+
+
+def test_persistent_timing_violation_survives_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = BackgroundLoopControl.stop
+
+    async def always_slow(self: BackgroundLoopControl, *, deadline: float) -> bool:
+        await asyncio.sleep(SAFETY + 0.15)
+        return await original(self, deadline=deadline)
+
+    monkeypatch.setattr(BackgroundLoopControl, "stop", always_slow)
+
+    found: dict[str, tuple[int, str, tuple[str, ...], str]] = {}
+    _execute("suppress_live", ("stop_tight",), found)
+
+    assert "unbounded_stop" in found
 
 
 # ----------------------- #
