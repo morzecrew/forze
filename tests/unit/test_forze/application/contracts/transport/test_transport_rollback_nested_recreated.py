@@ -1214,3 +1214,25 @@ def test_p23_dropping_the_current_generation_restores_the_journal_s_older_genera
     )
     assert [(key[0], key[1]) for key in _sources(evidence)] == [("x", "leg")]
     assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is not None
+
+
+def test_p24_forget_clears_a_dormant_generation_holding() -> None:
+    evidence = _evidence()
+    evidence.admitted(_leg(), TransportPolicy(), owner="x")
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, lambda: evidence.forget("x"), message="a"
+    )
+    assert entered.wait(5)
+    try:
+        evidence.admitted(_leg(), TransportPolicy(), owner="y")
+        release.set()
+        assert done.wait(5)
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert [str(error) for error in errors] == ["a"]
+    evidence.forget("x")
+    evidence.forget("y")
+    assert TARGET not in evidence._targets
+    assert evidence.ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None

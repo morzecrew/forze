@@ -732,20 +732,22 @@ class TransportEvidence:
         on is dropped from the ledger."""
 
         with self._lock:
-            for name, target in list(self._targets.items()):
-                keys = [key for key in target.sources if key[0] == owner]
+            for name, journal in list(self._journals.items()):
+                before_facts, before_retained = self._live_view(name)
+                writes = [
+                    (key, facts.generation)
+                    for facts, sources in self._resolved_generations(journal)
+                    for key in sources
+                    if key[0] == owner
+                ]
 
-                if not keys:
+                if not writes:
                     continue
 
-                for key in keys:
-                    self._pop_source(name, target, key)
+                for key, generation in writes:
+                    self._append_source(name, key, _MISSING, generation)
 
-                if target.sources:
-                    self._refold(name, target)
-
-                else:
-                    self._drop_or_rematerialize(name, target)
+                self._resync_live(name, before_facts, before_retained)
 
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
@@ -754,35 +756,30 @@ class TransportEvidence:
         it: nothing the tenant's client showed outlives the pool releasing it."""
 
         with self._lock:
-            for name, target in list(self._targets.items()):
-                if target.routed:
-                    keys = [key for key in target.sources if key[0] == owner]
-                    retained: list[_SourceKey] = []
+            for name, journal in list(self._journals.items()):
+                before_facts, before_retained = self._live_view(name)
+                writes: list[tuple[_SourceKey, object, object]] = []
 
-                else:
-                    keys = [key for key in target.sources if key[0] == owner and key[1] == "leg"]
-                    retained = [
-                        key
-                        for key, source in target.sources.items()
-                        if key[0] == owner and key[1] == "connection" and not source.retained
-                    ]
+                for facts, sources in self._resolved_generations(journal):
+                    for key, source in sources.items():
+                        if key[0] != owner:
+                            continue
 
-                if not keys and not retained:
+                        if facts.routed or key[1] == "leg":
+                            writes.append((key, facts.generation, _MISSING))
+
+                        elif key[1] == "connection" and not source.retained:
+                            writes.append(
+                                (key, facts.generation, attrs.evolve(source, retained=True))
+                            )
+
+                if not writes:
                     continue
 
-                for key in keys:
-                    self._pop_source(name, target, key)
+                for key, generation, value in writes:
+                    self._append_source(name, key, value, generation)
 
-                for key in retained:
-                    self._put_source(
-                        name, target, key, attrs.evolve(target.sources[key], retained=True)
-                    )
-
-                if target.sources:
-                    self._refold(name, target)
-
-                else:
-                    self._drop_or_rematerialize(name, target)
+                self._resync_live(name, before_facts, before_retained)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -1004,6 +1001,51 @@ class TransportEvidence:
                 break
 
         return sources
+
+    def _resolved_generations(
+        self, journal: _Journal
+    ) -> list[tuple[_TargetFacts, dict[_SourceKey, _Source]]]:
+        generations: list[tuple[_TargetFacts, dict[_SourceKey, _Source]]] = []
+        record = journal.facts
+
+        while record is not None:
+            facts = cast(_TargetFacts, record.value)
+            generations.append((facts, self._resolve_sources(journal, facts.generation)))
+            record = record.prev
+
+        return generations
+
+    def _live_view(self, name: str) -> tuple[_TargetFacts | None, dict[_SourceKey, bool]]:
+        facts = self._resolve_target(name)
+        journal = self._journals.get(name)
+
+        if facts is None or journal is None:
+            return facts, {}
+
+        return facts, {
+            key: source.retained
+            for key, source in self._resolve_sources(journal, facts.generation).items()
+        }
+
+    def _resync_live(
+        self,
+        name: str,
+        before_facts: _TargetFacts | None,
+        before_retained: dict[_SourceKey, bool],
+    ) -> None:
+        facts, retained = self._live_view(name)
+
+        if facts is before_facts and retained == before_retained:
+            return
+
+        self._materialize(name)
+        target = self._targets.get(name)
+
+        if target is None:
+            self._invalidate_record(name)
+
+        else:
+            self._refold(name, target)
 
     def _materialize(self, name: str) -> None:
         facts = self._resolve_target(name)

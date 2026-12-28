@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A transport-evidence rollback keeps the restored generation's committed overflow and lapse fields and restores an older resolved generation when the current one empties.** Field lookup walks to that generation; forget, forget_admitted and refold expiry fallback restore it rather than orphan evidence (#1290).
 
+- **Forgetting a transport-evidence owner clears its sources on every target generation, live or dormant, so a forgotten leg never returns when the current generation empties.** Dormant-only changes leave live records untouched and roll back with their transaction (#1290).
+
 ### Security
 
 - **YC KMS retirement key identity is folder-scoped.** The YC provisioner now keys retirement rows by `yc:{folder_id}:{name}` (physical `key_instance` stays `yc:{uuid}`), so a same-named key in another folder cannot consume, fence or authorize deletion against another folder's row; existing name-keyed rows migrate in place through the kit's `rekey_retirement_rows` helper with operator-supplied folder mapping, fail-closed preflight and dry-run report (#1257).

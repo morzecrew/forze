@@ -193,6 +193,18 @@ class _Model:
                 return facts, keys  # type: ignore[return-value]
         return None, {}
 
+    def _generation_holdings(self) -> list[tuple[_Facts, dict[tuple[object, ...], bool]]]:
+        facts_by_generation: dict[int, _Facts] = {}
+
+        for record in self.facts:
+            if isinstance(record.value, _Facts):
+                facts_by_generation[record.value.generation] = record.value
+
+        return [
+            (facts, self._resolve_sources(generation))
+            for generation, facts in sorted(facts_by_generation.items())
+        ]
+
     def _promote(self, generation: int | None) -> None:
         if generation is None:
             return
@@ -418,63 +430,64 @@ class _Model:
         self._refold(actor)
 
     def forget(self, actor: str, owner: str) -> None:
-        facts, keys = self.live()
-        if facts is None:
+        before_facts, before_keys = self.live()
+        if before_facts is None:
             return
-        dropped = sorted((key for key in keys if key[0] == owner), key=repr)
-        if not dropped:
+
+        writes = [
+            (key, facts.generation)
+            for facts, keys in self._generation_holdings()
+            for key in sorted((key for key in keys if key[0] == owner), key=repr)
+        ]
+
+        if not writes:
             return
-        for key in dropped:
-            self._append(
-                "source", self.sources.setdefault(key, []), _MISSING, facts.generation, actor
-            )
-        remaining = {key: value for key, value in keys.items() if key not in set(dropped)}
-        if remaining:
-            self._refold(actor)
-        else:
+
+        for key, generation in writes:
+            self._append("source", self.sources.setdefault(key, []), _MISSING, generation, actor)
+
+        after_facts, after_keys = self.live()
+
+        if after_facts is not before_facts or after_keys != before_keys:
             self._refold_or_invalidate(actor)
 
     def forget_admitted(self, actor: str, owner: str) -> None:
-        facts, keys = self.live()
-        if facts is None:
+        before_facts, before_keys = self.live()
+        if before_facts is None:
             return
-        if facts.routed:
-            dropped = sorted((key for key in keys if key[0] == owner), key=repr)
-            if not dropped:
-                return
-            for key in dropped:
-                self._append(
-                    "source", self.sources.setdefault(key, []), _MISSING, facts.generation, actor
-                )
-            remaining = {key: value for key, value in keys.items() if key not in set(dropped)}
-            if remaining:
-                self._refold(actor)
+
+        writes: list[tuple[tuple[object, ...], int, object]] = []
+
+        for facts, keys in self._generation_holdings():
+            if facts.routed:
+                dropped = sorted((key for key in keys if key[0] == owner), key=repr)
+                retained: list[tuple[object, ...]] = []
             else:
-                self._refold_or_invalidate(actor)
+                dropped = sorted(
+                    (key for key in keys if key[0] == owner and key[1] == "leg"),
+                    key=repr,
+                )
+                retained = sorted(
+                    (
+                        key
+                        for key, was_retained in keys.items()
+                        if key[0] == owner and key[1] == "connection" and not was_retained
+                    ),
+                    key=repr,
+                )
+
+            writes.extend((key, facts.generation, _MISSING) for key in dropped)
+            writes.extend((key, facts.generation, True) for key in retained)
+
+        if not writes:
             return
-        dropped = sorted((key for key in keys if key[0] == owner and key[1] == "leg"), key=repr)
-        retained = sorted(
-            (
-                key
-                for key, was_retained in keys.items()
-                if key[0] == owner and key[1] == "connection" and not was_retained
-            ),
-            key=repr,
-        )
-        if not dropped and not retained:
-            return
-        for key in dropped:
-            self._append(
-                "source", self.sources.setdefault(key, []), _MISSING, facts.generation, actor
-            )
-        for key in retained:
-            self._append("source", self.sources.setdefault(key, []), True, facts.generation, actor)
-        remaining = {key: value for key, value in keys.items() if key not in set(dropped)}
-        for key in retained:
-            remaining[key] = True
-        if remaining:
-            self._refold(actor)
-        else:
+
+        for key, generation, value in writes:
+            self._append("source", self.sources.setdefault(key, []), value, generation, actor)
+
+        after_facts, after_keys = self.live()
+
+        if after_facts is not before_facts or after_keys != before_keys:
             self._refold_or_invalidate(actor)
 
 
@@ -772,6 +785,17 @@ def test_transport_evidence_rollback_state_machine() -> None:
             "b:forget:y",
         )
     )  # D21 R1 fallback: dropping the current generation restores the resolved one
+    @example(
+        (
+            "b:admit:x",
+            "a:begin",
+            "a:forget:x",
+            "b:admit:y",
+            "a:fail",
+            "b:forget:x",
+            "b:forget:y",
+        )
+    )  # recurrence: forget must clear dormant holdings, not let rematerialization resurrect
     def run(sequence: tuple[str, ...]) -> None:
         check(sequence)
 
