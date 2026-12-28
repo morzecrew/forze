@@ -33,6 +33,10 @@ Only the fallback for a hand-driven lifecycle: the runtime stops every registere
 teardown and supplies its own deadline, so this is what a step falls back on when nobody did.
 """
 
+STOP_CANCEL_GRACE_SECONDS: Final[float] = 1.0
+"""Unwind window after cancelling an overrunning loop before a direct ``stop()`` caller
+gives up, so a loop that suppresses ``CancelledError`` cannot hang lifecycle teardown."""
+
 
 def _stopped_cleanly(task: asyncio.Task[None]) -> bool:
     if not task.done() or task.cancelled():
@@ -166,6 +170,9 @@ class BackgroundLoopControl:
         A retry reports the task's historical outcome, not a fresh clean: a loop cancelled or
         failed during its stop still reports ``False``.
 
+        Cancelling the stop call cancels the loop and propagates ``CancelledError``; the wait
+        after a cancellation is bounded by ``STOP_CANCEL_GRACE_SECONDS``.
+
         :returns: ``True`` only when the loop task is done, was not cancelled, and raised no
             exception — it reached a unit boundary and stopped on its own.
         """
@@ -209,7 +216,6 @@ class BackgroundLoopControl:
 
         task.cancel()
 
-        with suppress(asyncio.CancelledError):
-            await task
+        await asyncio.wait({task}, timeout=STOP_CANCEL_GRACE_SECONDS)
 
         return False
