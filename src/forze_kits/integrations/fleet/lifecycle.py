@@ -24,8 +24,11 @@ from forze.application.contracts.fleet import (
 )
 from forze.application.execution.background import periodic_lifecycle_step
 from forze.application.execution.context.lifecycle import Readiness, scope_readiness
+from forze.base.crypto import CRYPTO_READER_GENERATION
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, instance_id
+
+from .reader_generation import crypto_reader_generation_report
 
 if TYPE_CHECKING:
     from forze.application.execution import ExecutionContext
@@ -165,6 +168,7 @@ def fleet_membership_lifecycle_step(
     *,
     every: timedelta,
     report: Callable[[], Report] = dict,
+    reader_generation: int | None = CRYPTO_READER_GENERATION,
     on_stop: Literal["leave", "linger"] = "leave",
     linger_for: timedelta = timedelta(0),
     member_id: str | None = None,
@@ -186,6 +190,9 @@ def fleet_membership_lifecycle_step(
     :param every: How often to beat; below half of ``spec.ttl``, so one missed beat does
         not drop the member.
     :param report: Called on every beat for the report to publish.
+    :param reader_generation: The reader generation published under
+        ``crypto_reader_generation`` on every beat; defaults to this build's, and ``None``
+        leaves the report without it.
     :param on_stop: ``leave`` removes the entry at once, so peers re-rank immediately;
         ``linger`` writes one last ``draining`` entry that lives for *linger_for*, so peers
         see the deploy in progress without this process waiting for it.
@@ -216,6 +223,9 @@ def fleet_membership_lifecycle_step(
 
     if member_id is not None:
         validate_member_id(member_id)
+
+    if reader_generation is not None:
+        report = crypto_reader_generation_report(report, generation=reader_generation)
 
     membership = _Membership(
         spec=spec, report=report, member_id=member_id, bound=(spec.ttl - every) / 3

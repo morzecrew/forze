@@ -111,9 +111,33 @@ the old key until retired.
 Readers come before writers. Raise every reader — replicas, workers, the CLI, restore tooling,
 portability import and offline clients — to the target before any write issues it. Set
 `min_reader_generation` to the lowest generation every reader can read; wiring refuses an issue
-suite above it and refuses a build below it. Where a fleet is wired, its reported generation is
-the evidence; readers outside any fleet are covered by an `Exempt` with a reason, never assumed
-(reader-gate wiring and the fleet finding arrive with P3).
+suite above it (`core.crypto.reader_generation_low`) and refuses a build below it.
+
+The written generation is durable. With `floor_record=True`, the `crypto.reader_floor` startup
+step reads the `migration:deployment` record in the security-floor spec before the first issue:
+
+- when the configured issue suite's generation is above the stored value, it raises the record
+  with a rev-checked write (the first issue of generation *N* records *N*); an equal or lower
+  generation is a no-op;
+- a build whose `CRYPTO_READER_GENERATION`, or a configuration whose `min_reader_generation`, is
+  below the stored value refuses startup (`core.crypto.reader_generation_below_floor`), so a
+  binary rollback below the last written generation fails at boot rather than on a read;
+- a failed write refuses startup (`core.crypto.reader_floor_write_failed`): no request path
+  writes the record, and no build issues a generation the record lacks.
+
+The record lives beside the security epoch in the same tenant-global floor store, but is its own
+`migration:` record: the operator-only raise rule governs `security_epoch` alone.
+
+Each replica publishes its reader generation in its fleet report under `crypto_reader_generation`
+(`fleet_membership_lifecycle_step` adds it by default, or wrap a custom report with
+`crypto_reader_generation_report`). Beside the membership step, run the lifecycle check
+`crypto_reader_generation_lifecycle_step(spec, minimum=...)`: it reports a `CryptoFinding`
+(`pass` when every serving member is at or above the minimum, `fail` naming any member below it
+or whose report is missing or malformed, `unknown` where no fleet is wired). Under a
+`CryptoPolicy` in `enforce` mode a production posture refuses a failing or unknown finding unless
+an `Exempt` names its target: `crypto:reader_generation` for the unknown fleet, or
+`crypto:reader_generation:<member_id>` for a named member. Readers outside any fleet are covered
+by an `Exempt` with a reason, never assumed.
 
 ## Dual read, single write
 

@@ -376,6 +376,13 @@ class CryptoDepsModule:
                 policy_epoch=0 if self.required_crypto is None else self.required_crypto.epoch,
                 max_grant=self.max_grant,
                 refresh=self.floor_refresh,
+                min_reader_generation=self.min_reader_generation,
+                issue_reader_generation=SuiteDispatch(
+                    self.aead,
+                    self.required_crypto,
+                    self.min_reader_generation,
+                    require_chunked_issue=False,
+                ).issue_whole.reader_generation,
             )
             if self.floor_record
             else None

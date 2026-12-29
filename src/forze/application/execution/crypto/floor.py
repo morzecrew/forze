@@ -36,6 +36,7 @@ from forze.application.contracts.crypto.floor import (
     check_floor_name,
     check_reason,
     floor_record_id,
+    migration_floor_name,
     security_floor_spec,
     suite_mapping,
     suite_pairs,
@@ -45,6 +46,7 @@ from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.tenancy import require_tenant_global
 from forze.application.contracts.transaction import IsolationAware, TransactionallyEnlistable
+from forze.base.crypto import CRYPTO_READER_GENERATION
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import StrKey, utcnow
 
@@ -63,6 +65,16 @@ SECURITY_FLOOR_STEP: Final = "crypto.security_floor"
 
 SECURITY_FLOOR_REFRESH_STEP: Final = "crypto.security_floor_refresh"
 """The step running the refresh loop, with ``CryptoDepsModule(floor_refresh=...)``."""
+
+READER_FLOOR_STEP: Final = "crypto.reader_floor"
+"""The startup step recording the deployment's written reader generation."""
+
+READER_FLOOR_NAME: Final = migration_floor_name("deployment")
+"""The migration floor record guarding the deployment's readers."""
+
+_READER_BELOW_CODE: Final = "core.crypto.reader_generation_below_floor"
+_READER_WRITE_FAILED_CODE: Final = "core.crypto.reader_floor_write_failed"
+_READER_INVALID_CODE: Final = "core.crypto.reader_floor_invalid"
 
 _WHAT: Final = "The security floor"
 
@@ -333,6 +345,97 @@ async def grant_recovery(
 
 
 # ....................... #
+
+
+def _positive_generation(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _reader_below_floor(stored: int, *, build: int, minimum: int) -> CoreException:
+    return exc.configuration(
+        f"This build reads reader generation {build} and is configured for a minimum of "
+        f"{minimum}, below the stored reader floor {stored}",
+        code=_READER_BELOW_CODE,
+    )
+
+
+def _reader_write_failed() -> CoreException:
+    return exc.infrastructure(
+        "The reader generation floor could not be written; startup refuses",
+        code=_READER_WRITE_FAILED_CODE,
+    )
+
+
+def _reader_invalid(summary: str) -> CoreException:
+    return exc.validation(summary, code=_READER_INVALID_CODE)
+
+
+async def _sync_reader_floor(
+    ctx: "ExecutionContext",
+    *,
+    min_reader_generation: int,
+    issue_reader_generation: int,
+) -> None:
+    """Check the stored ``migration:deployment`` floor and raise it before the first issue.
+
+    A build or a configured minimum below the stored floor refuses startup, and so does a
+    failed write. A stored value at or above the issue suite's generation is a no-op; an
+    absent record is written at the issue suite's generation.
+
+    :raises CoreException: ``configuration`` (``core.crypto.reader_generation_below_floor``)
+        for a build or minimum below the stored floor; ``infrastructure``
+        (``core.crypto.reader_floor_write_failed``) when the write fails;
+        ``validation`` (``core.crypto.reader_floor_invalid``) for a malformed floor or
+        configured generation.
+    """
+
+    build = CRYPTO_READER_GENERATION
+
+    if (
+        not _positive_generation(build)
+        or not _positive_generation(min_reader_generation)
+        or not _positive_generation(issue_reader_generation)
+    ):
+        raise _reader_invalid("Reader generations are ints of at least 1")
+
+    stored = await read_named_floor(ctx, READER_FLOOR_NAME)
+
+    if stored is not None and not _positive_generation(stored):
+        raise _reader_invalid("The stored reader floor is not an int of at least 1")
+
+    if stored is not None and (build < stored or min_reader_generation < stored):
+        raise _reader_below_floor(stored, build=build, minimum=min_reader_generation)
+
+    if stored is not None and issue_reader_generation <= stored:
+        return
+
+    try:
+        await raise_named_floor(
+            ctx,
+            READER_FLOOR_NAME,
+            issue_reader_generation,
+            reason=f"reader generation {issue_reader_generation} issued",
+        )
+
+    except Exception as error:
+        # A concurrent writer may have reached our generation (or a higher one) first.
+        current = await read_named_floor(ctx, READER_FLOOR_NAME)
+
+        if current is not None:
+            if not _positive_generation(current):
+                raise _reader_invalid(
+                    "The stored reader floor is not an int of at least 1"
+                ) from error
+
+            if build < current or min_reader_generation < current:
+                raise _reader_below_floor(
+                    current, build=build, minimum=min_reader_generation
+                ) from error
+
+            if current >= issue_reader_generation:
+                return
+
+        raise _reader_write_failed() from error
 
 
 def _regression(target: int, current: int) -> CoreException:
@@ -607,9 +710,32 @@ async def _write(
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class _FloorStartup(LifecycleHook):
     state: SecurityFloorState
+    min_reader_generation: int = 1
+    issue_reader_generation: int = 1
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
         self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
+
+        if self.issue_reader_generation <= 1:
+            await _sync_reader_floor(
+                ctx,
+                min_reader_generation=self.min_reader_generation,
+                issue_reader_generation=self.issue_reader_generation,
+            )
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _ReaderFloorStartup(LifecycleHook):
+    min_reader_generation: int
+    issue_reader_generation: int
+
+    async def __call__(self, ctx: "ExecutionContext") -> None:
+        await _sync_reader_floor(
+            ctx,
+            min_reader_generation=self.min_reader_generation,
+            issue_reader_generation=self.issue_reader_generation,
+        )
 
 
 @final
@@ -652,7 +778,14 @@ class _RefreshShutdown(LifecycleHook):
 @attrs.define(slots=True, kw_only=True, eq=False)
 class ContributedSecurityFloor(SecurityFloorState):
     """The floor as ``CryptoDepsModule(floor_record=True)`` registers it: it also contributes
-    the startup step that reads the record, and the refresh loop when one is configured."""
+    the startup step that reads the record, the reader-floor step when the issue suite can
+    raise the written reader generation, and the refresh loop when one is configured."""
+
+    min_reader_generation: int = 1
+    """The configured minimum reader generation."""
+
+    issue_reader_generation: int = 1
+    """The reader generation of the configured issue suite."""
 
     def lifecycle_steps(
         self,
@@ -674,11 +807,27 @@ class ContributedSecurityFloor(SecurityFloorState):
         steps = [
             LifecycleStep(
                 id=SECURITY_FLOOR_STEP,
-                startup=_FloorStartup(state=self),
+                startup=_FloorStartup(
+                    state=self,
+                    min_reader_generation=self.min_reader_generation,
+                    issue_reader_generation=self.issue_reader_generation,
+                ),
                 after=tuple(sorted(provided)),
                 covers=frozenset({SECURITY_FLOOR_TARGET}),
             )
         ]
+
+        if self.issue_reader_generation > 1:
+            steps.append(
+                LifecycleStep(
+                    id=READER_FLOOR_STEP,
+                    startup=_ReaderFloorStartup(
+                        min_reader_generation=self.min_reader_generation,
+                        issue_reader_generation=self.issue_reader_generation,
+                    ),
+                    depends_on=(SECURITY_FLOOR_STEP,),
+                )
+            )
 
         if self.refresh is not None:
             control = BackgroundLoopControl(name=SECURITY_FLOOR_REFRESH_STEP)
