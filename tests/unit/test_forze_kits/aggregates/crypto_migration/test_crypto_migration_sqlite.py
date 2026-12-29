@@ -23,6 +23,7 @@ from forze_kits.aggregates.crypto_migration import (
     CryptoMigrationPlanDTO,
     CryptoMigrationPlanRequestDTO,
     CryptoMigrationRecordCreate,
+    CryptoMigrationStartRequestDTO,
     CryptoMigrationVerifyRequestDTO,
     MigrationRecordStore,
     SqliteSurface,
@@ -200,6 +201,30 @@ async def test_sqlite_surface_config_is_part_of_the_target_fingerprint(tmp_path:
     assert base != renamed
     assert base != owned
     assert base != _driver([])._target_fingerprint()
+
+
+async def test_sqlite_store_identity_is_part_of_the_target_fingerprint(tmp_path: Path) -> None:
+    harness = _harness(tmp_path, master={"k2": K2}, key_id="k2")
+    store_a = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="state"))])
+    store_b = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="other"))])
+
+    assert store_a._target_fingerprint() != store_b._target_fingerprint()
+
+    await _create_record(harness.ctx, "approved-a", fingerprint=store_a._target_fingerprint())
+
+    with pytest.raises(CoreException) as execute_refused:
+        await store_b.execute(harness.ctx, "approved-a")
+    assert execute_refused.value.code == "crypto_migration.resume_target_mismatch"
+
+    await _store(harness.ctx).mutate_migration(
+        "approved-a", lambda row: {"status": "failed", "error": "boom"}
+    )
+    with pytest.raises(CoreException) as start_refused:
+        await store_b.start(
+            harness.ctx, CryptoMigrationStartRequestDTO(migration_id="approved-a")
+        )
+    assert start_refused.value.code == "crypto_migration.resume_target_mismatch"
+    await harness.close()
 
 
 # ....................... #

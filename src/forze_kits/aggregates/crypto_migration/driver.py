@@ -186,6 +186,25 @@ def _canonical(value: Any) -> Any:
     return f"{type(value).__module__}.{type(value).__qualname__}:{value!r}"
 
 
+def _admin_identity(admin: Any) -> dict[str, Any]:
+    """The declared fields of an admin object; never a runtime handle's repr."""
+
+    admin_type = type(admin)
+    type_name = f"{admin_type.__module__}.{admin_type.__qualname__}"
+    if attrs.has(admin_type):
+        return {"type": type_name, "fields": _canonical(admin)}
+
+    try:
+        fields = dict(vars(admin))
+    except TypeError:
+        slots = getattr(admin_type, "__slots__", ())
+        if isinstance(slots, str):
+            slots = (slots,)
+        fields = {slot: getattr(admin, slot) for slot in slots if hasattr(admin_type, slot)}
+
+    return {"type": type_name, "fields": _canonical(fields)}
+
+
 def _surface_config(surface: CryptoMigrationSurface) -> dict[str, Any]:
     """The target-relevant configuration of one surface, without runtime handles."""
 
@@ -210,7 +229,7 @@ def _surface_config(surface: CryptoMigrationSurface) -> dict[str, Any]:
     elif isinstance(surface, SeriesSurface):
         config.update(kind="series", chunk_size=surface.chunk_size)
     elif isinstance(surface, SqliteSurface):
-        config.update(kind="sqlite")
+        config.update(kind="sqlite", admin=_admin_identity(surface.admin))
     elif isinstance(surface, ExpirySurface):
         config.update(
             kind="expiry",
