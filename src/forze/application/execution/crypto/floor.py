@@ -815,18 +815,26 @@ class _RefreshShutdown(LifecycleHook):
 
 def _floor_store_issue_suites(ctx: "ExecutionContext") -> frozenset[str]:
     """The issue suites the keyring-sealed floor store seals its rows under; none when the
-    floor store is not sealed by the keyring."""
+    floor store is not sealed by the keyring, or its cipher exposes no concrete keyring
+    wiring to read an issue suite from."""
 
     port = ctx.doc.query(security_floor_spec())
 
-    if not implements(port, KeyringSealedStore):
+    if not implements(port, KeyringSealedStore) or not ctx.deps.exists(KeyringDepKey):
         return frozenset()
 
     keyring = ctx.deps.provide(KeyringDepKey)
+    aead = getattr(keyring, "aead", None)
+
+    if not isinstance(aead, Aead):
+        return frozenset()
+
+    policy = getattr(keyring, "policy", None)
+    min_reader_generation = getattr(keyring, "min_reader_generation", 1)
     dispatch = SuiteDispatch(
-        cast(Aead, getattr(keyring, "aead", None)),
-        cast(CryptoPolicy | None, getattr(keyring, "policy", None)),
-        int(getattr(keyring, "min_reader_generation", 1)),
+        aead,
+        policy if isinstance(policy, CryptoPolicy) else None,
+        min_reader_generation if isinstance(min_reader_generation, int) else 1,
         require_chunked_issue=False,
     )
 

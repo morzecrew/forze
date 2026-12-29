@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import attrs
@@ -324,10 +325,19 @@ def _sealed_runtime(
     *,
     v2: bool = False,
     min_reader_generation: int = 1,
+    hide_aead: bool = False,
 ) -> tuple[ExecutionRuntime, SqliteClient]:
     client = SqliteClient(directory=directory)
     kms = LockableKeyManagement()
     kms.unlock(dict(MASTER))
+    crypto = CryptoDepsModule(
+        kms=kms,
+        directory=StaticKeyDirectory(KeyRef(key_id="k1")),
+        aead=AesGcmAead(),
+        required_crypto=_policy(3, v2=v2),
+        min_reader_generation=min_reader_generation,
+        floor_record=True,
+    )
     runtime = build_runtime(
         (
             SqliteDepsModule(
@@ -336,20 +346,39 @@ def _sealed_runtime(
                 store="floor",
                 tx=(),
             ),
-            CryptoDepsModule(
-                kms=kms,
-                directory=StaticKeyDirectory(KeyRef(key_id="k1")),
-                aead=AesGcmAead(),
-                required_crypto=_policy(3, v2=v2),
-                min_reader_generation=min_reader_generation,
-                floor_record=True,
-            ),
+            _NoAeadCryptoModule(crypto) if hide_aead else crypto,
         ),
         specs=security_floor_contributions(),
         deployment=DeploymentProfile.SERVERLESS,
     )
 
     return runtime, client
+
+
+class _NoAeadKeyring:
+    """A KeyringPort that delegates every method but hides the concrete keyring's ``aead``."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "aead":
+            raise AttributeError(name)
+
+        return getattr(self._inner, name)
+
+
+class _NoAeadCryptoModule:
+    """CryptoDepsModule with its KeyringDepKey replaced by a protocol port lacking ``aead``."""
+
+    def __init__(self, inner: CryptoDepsModule) -> None:
+        self._inner = inner
+
+    def __call__(self) -> Deps:
+        deps = self._inner()
+        plain = dict(deps.plain_deps)
+        plain[KeyringDepKey] = _NoAeadKeyring(plain[KeyringDepKey])
+        return Deps.plain(plain)
 
 
 @asynccontextmanager
@@ -1007,6 +1036,57 @@ class TestKeyringSealedFloorStore:
 
         finally:
             await client.close()
+
+    async def test_a_custom_keyring_port_without_an_aead_does_not_crash_boot(
+        self, tmp_path: Path
+    ) -> None:
+        runtime, client = _sealed_runtime(tmp_path, hide_aead=True)
+
+        try:
+            with pytest.raises(CoreException) as caught:
+                async with _run(runtime) as _:
+                    pass
+
+        finally:
+            await client.close()
+
+        assert _code(caught) == "core.crypto.reader_floor_pending"
+
+    def test_a_missing_keyring_provider_leaves_bootstrap_without_an_allowance(self) -> None:
+        class _SealedPort:
+            async def keyring_dependencies(self, record_id: Any) -> frozenset[tuple[str, str]]:
+                return frozenset()
+
+        port = _SealedPort()
+        ctx = SimpleNamespace(
+            doc=SimpleNamespace(query=lambda _: port),
+            deps=SimpleNamespace(exists=lambda _: False),
+        )
+
+        assert floor_exec._floor_store_issue_suites(ctx) == frozenset()  # pyright: ignore[reportPrivateUsage]
+
+    def test_a_custom_keyring_port_falls_back_to_the_wired_aead_defaults(self) -> None:
+        class _SealedPort:
+            async def keyring_dependencies(self, record_id: Any) -> frozenset[tuple[str, str]]:
+                return frozenset()
+
+        port = _SealedPort()
+        keyring = SimpleNamespace(
+            aead=AesGcmAead(),
+            policy=object(),
+            min_reader_generation="two",
+        )
+        ctx = SimpleNamespace(
+            doc=SimpleNamespace(query=lambda _: port),
+            deps=SimpleNamespace(
+                exists=lambda _: True,
+                provide=lambda _: keyring,
+            ),
+        )
+
+        assert floor_exec._floor_store_issue_suites(ctx) == frozenset(  # pyright: ignore[reportPrivateUsage]
+            {"fzev1/aes-256-gcm"}
+        )
 
     async def test_a_sealed_floor_store_raises_a_stored_floor_before_enforcing_it(
         self, tmp_path: Path
