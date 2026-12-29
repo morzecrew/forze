@@ -243,6 +243,13 @@ class SealedFile:
 
     # ....................... #
 
+    async def open_value(self, cipher: BytesCipherPort, blob: bytes, *, aad: bytes) -> bytes:
+        """Decrypt one value sealed by this file under the deployment's key."""
+
+        return await cipher.decrypt(blob, tenant=None, aad=aad)
+
+    # ....................... #
+
     def _unopenable(self, reason: str) -> CoreException:
         return exc.unavailable(
             f"SQLite store {self.path} does not open ({reason}); it is left as it is. Restore "

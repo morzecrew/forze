@@ -237,9 +237,7 @@ async def verify_sqlite_store(
                     plaintext.append(UnreadableItem(id=token_surface, code=PLAINTEXT_REJECTED_CODE))
                 else:
                     try:
-                        opened = await cipher.decrypt(
-                            sealed, tenant=None, aad=file.aad("token_key")
-                        )
+                        opened = await file.open_value(cipher, sealed, aad=file.aad("token_key"))
 
                     except CoreException as error:
                         if not _row_unopenable(error):
@@ -305,9 +303,9 @@ async def verify_sqlite_store(
                             continue
 
                         try:
-                            payload = await cipher.decrypt(
+                            payload = await file.open_value(
+                                cipher,
                                 blob,
-                                tenant=None,
                                 aad=file.aad("doc", spec, str(record_id)),
                             )
 
@@ -360,9 +358,9 @@ async def verify_sqlite_store(
                             continue
 
                         try:
-                            payload = await cipher.decrypt(
+                            payload = await file.open_value(
+                                cipher,
                                 blob,
-                                tenant=None,
                                 aad=file.aad("counter", spec, ref.hex()),
                             )
 
