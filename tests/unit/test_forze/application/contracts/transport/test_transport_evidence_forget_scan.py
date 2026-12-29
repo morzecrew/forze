@@ -1,4 +1,4 @@
-"""Bounded dead-journal pruning in the forget/forget_admitted scans (#1302)."""
+"""Bounded forget/forget_admitted scans over live targets and dead-journal cleanup (#1302)."""
 
 from __future__ import annotations
 
@@ -244,9 +244,10 @@ def _exercise(evidence: TransportEvidence) -> list[str]:
     live = f"{TARGET}:live"
     closed = f"{TARGET}:closed"
     connected = f"{TARGET}:connected"
+    expired = f"{TARGET}:expired"
     rolled_back = f"{TARGET}:rolled-back"
     nested = f"{TARGET}:nested"
-    names.extend([live, closed, connected, rolled_back, nested])
+    names.extend([live, closed, connected, expired, rolled_back, nested])
 
     # A live journal.
     evidence.admitted(_leg(live), TransportPolicy(), owner="live")
@@ -263,6 +264,17 @@ def _exercise(evidence: TransportEvidence) -> list[str]:
         evidence.admitted(_leg(connected), TransportPolicy(), owner="conn")
         evidence.observe(connected, "conn", ORIGIN, _tls())
         evidence.forget_admitted("conn")
+
+    # A journal emptied by expiry: its target lapses to no source and leaves the ledger.
+    with bind_time_source(FrozenTimeSource(NOW)):
+        evidence.admitted(_leg(expired), TransportPolicy(), owner="expired")
+        evidence.observe(expired, "expired", ORIGIN, _tls())
+        evidence.forget_admitted("expired")
+
+    with bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))):
+        evidence.reprobe_due()
+
+    assert expired not in evidence._targets
 
     # An active transaction masking a committed generation whose sources can return
     # on rollback; another forget runs while the transaction is open.
@@ -368,7 +380,7 @@ def test_forget_keeps_a_journal_with_another_owners_source() -> None:
     assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
 
 
-def test_forget_prunes_a_journal_that_expired_to_empty() -> None:
+def test_reprobe_prunes_a_journal_that_expired_to_empty() -> None:
     evidence, ledger = _evidence()
 
     with bind_time_source(FrozenTimeSource(NOW)):
@@ -383,9 +395,49 @@ def test_forget_prunes_a_journal_that_expired_to_empty() -> None:
         evidence.reprobe_due()
 
     assert TARGET not in evidence._targets
-    evidence.forget("absent")
     assert TARGET not in evidence._journals
     assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+
+def test_forget_never_visits_journals_without_a_live_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence = _UnprunedEvidence(
+        ledger=InMemoryCryptoEvidenceLedger(ttl=TTL),
+        policy=_evidence()[0].policy,
+    )
+
+    with bind_time_source(FrozenTimeSource(NOW)):
+        for index in range(5):
+            target = f"{TARGET}:expired:{index}"
+            evidence.admitted(_leg(target), TransportPolicy(), owner="expired")
+            evidence.observe(target, "expired", ORIGIN, _tls())
+            evidence.forget_admitted("expired")
+
+    with bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))):
+        evidence.reprobe_due()
+
+    dead = set(evidence._journals)
+    assert len(dead) == 5
+    assert not evidence._targets
+
+    visited: list[str] = []
+    original = evidence_module.TransportEvidence._resolved_generations
+
+    def record(journal: evidence_module._Journal) -> list[Any]:
+        visited.append("scan")
+        return original(journal)
+
+    monkeypatch.setattr(
+        evidence_module.TransportEvidence, "_resolved_generations", staticmethod(record)
+    )
+
+    for owner in ("absent", "expired"):
+        evidence.forget(owner)
+        evidence.forget_admitted(owner)
+
+    assert visited == []
+    assert set(evidence._journals) == dead
 
 
 def test_forget_admitted_drops_dead_journals_and_keeps_retained_connections() -> None:

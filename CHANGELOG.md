@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Transport evidence forget scans stay bounded as targets are closed and recreated.** A closed target's empty journal is discarded once no active transaction can still restore a source from it, so removing an owner no longer scans every historical target; evidence and rollback outcomes are unchanged (#1302).
+- **Transport evidence forget scans stay bounded as targets are closed and recreated.** Forgetting an owner now scans only live targets and every generation they resolve, and a journal emptied by expiry or a closed target is discarded once no active transaction can restore a source from it; evidence and rollback outcomes are unchanged (#1302).
 
 - **A sealed SQLite store sealed under a key the key directory does not name is refused as `sqlite_store_unopenable`.** The store probe maps the keyring's key-id refusal to the store's own unopenable error and leaves the file untouched (#1248).
 

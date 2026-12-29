@@ -736,7 +736,11 @@ class TransportEvidence:
         on is dropped from the ledger."""
 
         with self._lock:
-            for name, journal in list(self._journals.items()):
+            # A journal without a live target resolves no source: a target is materialized
+            # whenever any of its generations resolves one, so dead journals never enter here.
+            for name in list(self._targets):
+                journal = self._journals[name]
+
                 before_facts, before_retained = self._live_view(name)
                 writes = [
                     (key, facts.generation)
@@ -751,11 +755,8 @@ class TransportEvidence:
 
                     self._resync_live(name, before_facts, before_retained)
 
-                # A touched journal is dead if its target left; an untouched one if it resolves none.
-                dead = name not in self._targets if writes else before_facts is None
-
-                if dead:
-                    self._discard_dead_journal(name, journal)
+                    if name not in self._targets:
+                        self._discard_dead_journal(name, journal)
 
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
@@ -764,7 +765,11 @@ class TransportEvidence:
         it: nothing the tenant's client showed outlives the pool releasing it."""
 
         with self._lock:
-            for name, journal in list(self._journals.items()):
+            # A journal without a live target resolves no source: a target is materialized
+            # whenever any of its generations resolves one, so dead journals never enter here.
+            for name in list(self._targets):
+                journal = self._journals[name]
+
                 before_facts, before_retained = self._live_view(name)
                 writes: list[tuple[_SourceKey, object, object]] = []
 
@@ -787,11 +792,8 @@ class TransportEvidence:
 
                     self._resync_live(name, before_facts, before_retained)
 
-                # A touched journal is dead if its target left; an untouched one if it resolves none.
-                dead = name not in self._targets if writes else before_facts is None
-
-                if dead:
-                    self._discard_dead_journal(name, journal)
+                    if name not in self._targets:
+                        self._discard_dead_journal(name, journal)
 
     def _discard_dead_journal(self, name: str, journal: _Journal) -> None:
         """Drop *name*'s journal where no active transaction can restore a record."""
@@ -807,7 +809,7 @@ class TransportEvidence:
 
             while record is not None:
                 # An active record is what a rollback can restore; its chain is kept.
-                if record.state != "committed":
+                if record.state != "committed" or record.owners:
                     return
 
                 record = record.prev
@@ -1416,6 +1418,8 @@ class TransportEvidence:
         half = self.policy.evidence_ttl / 2
 
         with self._lock:
+            live = set(self._targets)
+
             for name, target in list(self._targets.items()):
                 renewed = False
 
@@ -1444,6 +1448,10 @@ class TransportEvidence:
 
                 if renewed or (target.lapses_at is not None and target.lapses_at <= now):
                     self._refold(name, target)
+
+            # A target that lapsed to no source leaves a dead journal no scan will visit.
+            for name in live - set(self._targets):
+                self._discard_dead_journal(name, self._journals[name])
 
             lapses = [target.lapses_at for target in self._targets.values() if target.lapses_at]
 
