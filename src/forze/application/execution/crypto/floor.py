@@ -802,6 +802,43 @@ class _RefreshShutdown(LifecycleHook):
 # ....................... #
 
 
+def _downstream_of_reader_floor(plan: "FrozenLifecyclePlan") -> frozenset[StrKey]:
+    """The plan steps ordered after the reader-floor gate, directly or through any chain
+    of step dependencies and capability requirements."""
+
+    steps = plan.graph.steps
+    waiters = {
+        step.id
+        for step in steps.values()
+        if READER_FLOOR_STEP in step.depends_on or READER_FLOOR_CAPABILITY in step.after
+    }
+    provider_by_capability = {cap: step.id for step in steps.values() for cap in step.provides}
+    dependents: dict[StrKey, set[StrKey]] = {step_id: set() for step_id in steps}
+
+    for step in steps.values():
+        predecessors = set(step.depends_on)
+
+        for cap in (*step.requires, *step.after):
+            provider = provider_by_capability.get(cap)
+
+            if provider is not None and provider != step.id:
+                predecessors.add(provider)
+
+        for predecessor in predecessors:
+            dependents[predecessor].add(step.id)
+
+    downstream = set(waiters)
+    pending = list(waiters)
+
+    while pending:
+        for dependent in dependents.get(pending.pop(), ()):
+            if dependent not in downstream:
+                downstream.add(dependent)
+                pending.append(dependent)
+
+    return frozenset(downstream)
+
+
 @attrs.define(slots=True, kw_only=True, eq=False)
 class ContributedSecurityFloor(SecurityFloorState):
     """The floor as ``CryptoDepsModule(floor_record=True)`` registers it: it also contributes
@@ -829,14 +866,15 @@ class ContributedSecurityFloor(SecurityFloorState):
             return ()
 
         # After every client the plan starts, so the store the record lives in is up even when
-        # waves run concurrently. A step that already waits for the reader-floor gate is not
-        # a prerequisite of the floor: excluding it avoids a cycle when an issue-capable hook
-        # names the gate.
+        # waves run concurrently. Steps downstream of the reader-floor gate — directly or
+        # through capability and dependency chains — are not prerequisites of the floor:
+        # excluding all of them avoids a cycle when an issue-capable hook names the gate and
+        # another step consumes its capability.
+        downstream = _downstream_of_reader_floor(plan)
         provided = {
             cap
             for step in plan.graph.steps.values()
-            if READER_FLOOR_STEP not in step.depends_on
-            and READER_FLOOR_CAPABILITY not in step.after
+            if step.id not in downstream
             for cap in step.provides
         }
         self._require_reader_floor()

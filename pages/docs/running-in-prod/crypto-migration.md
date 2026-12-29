@@ -130,7 +130,8 @@ step reads the `migration:deployment` record in the security-floor spec before t
 - the keyring and the deterministic cipher refuse to issue before the step records the floor
   (`core.crypto.reader_floor_pending`). An issue-capable startup hook waits for the gate with
   `after=("crypto.reader_floor",)`, while required backend initialization still runs
-  before it; a hook that does not wait fails startup before issuing any value.
+  before it; steps that depend on or require a capability of such a hook are ordered after the
+  gate too, and a hook that does not wait fails startup before issuing any value.
 
 The record lives beside the security epoch in the same tenant-global floor store, but is its own
 `migration:` record: the operator-only raise rule governs `security_epoch` alone.

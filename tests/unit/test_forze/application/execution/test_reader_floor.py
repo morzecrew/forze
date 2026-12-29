@@ -6,7 +6,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import hypothesis.strategies as st
 import pytest
+from hypothesis import given, settings
 
 from forze.application.contracts.crypto import (
     CRYPTO_READER_GENERATION,
@@ -30,12 +32,13 @@ from forze.application.execution import (
 )
 from forze.application.execution.crypto import floor as floor_exec
 from forze.application.execution.crypto.floor import (
+    READER_FLOOR_CAPABILITY,
     READER_FLOOR_STEP,
     raise_named_floor,
     read_floor_record,
     read_named_floor,
 )
-from forze.base.exceptions import CoreException, exc
+from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze_mock import MockDepsModule, MockKeyManagement
 from forze_mock.adapters.document import MockDocumentAdapter
 from forze_mock.state import MockState
@@ -339,6 +342,100 @@ class TestStartupOrder:
         async with _run(runtime) as ctx:
             assert len(issued) == 1
             assert await read_named_floor(ctx, _DEPLOYMENT) == 2
+
+    async def test_a_chain_downstream_of_a_floor_waiter_builds_without_a_cycle(
+        self, state: MockState
+    ) -> None:
+        ran: list[str] = []
+
+        async def seed(ctx: Any) -> None:
+            ring = ctx.deps.provide(KeyringDepKey)
+            await ring.encrypt(b"x", tenant=None)
+            ran.append("seed")
+
+        async def later(_ctx: Any) -> None:
+            ran.append("later")
+
+        steps = (
+            LifecycleStep(
+                id="seed",
+                startup=seed,
+                provides=("seed.capability",),
+                after=(READER_FLOOR_STEP,),
+            ),
+            LifecycleStep(
+                id="later",
+                startup=later,
+                requires=("seed.capability",),
+                provides=("later.capability",),
+            ),
+        )
+        runtime = _runtime(
+            state,
+            v2=True,
+            min_reader_generation=2,
+            lifecycle_steps=steps,
+        )
+
+        async with _run(runtime) as ctx:
+            assert ran == ["seed", "later"]
+            assert await read_named_floor(ctx, _DEPLOYMENT) == 2
+
+    @settings(max_examples=120, deadline=None)
+    @given(data=st.data())
+    def test_generated_floor_waiter_chains_never_cycle(self, data: st.DataObject) -> None:
+        size = data.draw(st.integers(min_value=1, max_value=8))
+        waiters = data.draw(st.sets(st.integers(min_value=0, max_value=size - 1), min_size=1))
+        steps: list[LifecycleStep] = []
+
+        for i in range(size):
+            requires: list[str] = []
+            after: list[str] = [f"cap:{i}"]
+
+            if i in waiters:
+                after.append(READER_FLOOR_CAPABILITY)
+
+            depends_on: list[str] = []
+            earlier = (
+                data.draw(
+                    st.lists(
+                        st.integers(min_value=0, max_value=i - 1),
+                        unique=True,
+                        max_size=min(i, 2),
+                    )
+                )
+                if i > 0
+                else []
+            )
+
+            for j in earlier:
+                kind = data.draw(st.sampled_from(("requires", "after", "depends_on")))
+
+                if kind == "requires":
+                    requires.append(f"cap:{j}")
+
+                elif kind == "after":
+                    after.append(f"cap:{j}")
+
+                else:
+                    depends_on.append(f"step:{j}")
+
+            steps.append(
+                LifecycleStep(
+                    id=f"step:{i}",
+                    provides=(f"cap:{i}",),
+                    requires=tuple(requires),
+                    after=tuple(after),
+                    depends_on=tuple(depends_on),
+                )
+            )
+
+        try:
+            runtime = _runtime(MockState(), lifecycle_steps=tuple(steps))
+        except CoreException as error:
+            assert error.kind is not ExceptionKind.INTERNAL, error
+        else:
+            assert {step.id for step in steps} <= set(runtime.lifecycle.graph.steps)
 
 
 class TestBootRefusal:
