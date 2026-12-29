@@ -1,4 +1,4 @@
-"""A13: SQLite admin identity is an allowlist of attrs or hook-bearing admins."""
+"""A14: SQLite admin identity is an allowlist of exact attrs or hook-bearing admins."""
 
 from __future__ import annotations
 
@@ -313,6 +313,102 @@ class _ChildAttrsAdmin(_BaseAttrsAdmin):
     extra: str = "a"
 
 
+@attrs.define(slots=True)
+class _DecoratedSubclassAttrs(_BaseAttrsAdmin):
+    payload: Any = None
+
+
+class _NonDecoratedChildAttrs(_BaseAttrsAdmin):
+    __slots__ = ("payload",)
+
+    def __init__(self, store: str = "state", payload: Any = None) -> None:
+        super().__init__(store=store)
+        self.payload = payload
+
+
+class _NonDecoratedChildDictAttrs(_BaseAttrsAdmin):
+    def __init__(self, store: str = "state", payload: Any = None) -> None:
+        super().__init__(store=store)
+        self.payload = payload
+
+
+class _NonDecoratedChildHookAttrs(_BaseAttrsAdmin):
+    __slots__ = ("payload",)
+
+    def __init__(self, store: str = "state", payload: Any = None) -> None:
+        super().__init__(store=store)
+        self.payload = payload
+
+    @property
+    def crypto_migration_target_identity(self) -> Any:
+        return {"store": self.store, "payload": self.payload}
+
+
+@attrs.define(slots=True)
+class _UnsetFieldAdmin:
+    shape: str
+    payload: Any
+    unset_value: Any = attrs.field(init=False)
+
+
+class _RaisingDescriptor:
+    def __get__(self, instance: Any, owner: type[Any] | None = None) -> Any:
+        raise AttributeError("boom")
+
+
+def _raise_attribute_error() -> Any:
+    raise AttributeError("boom")
+
+
+class _RaisingZeroArg:
+    def __call__(self) -> Any:
+        raise AttributeError("boom")
+
+
+@attrs.define(slots=True)
+class _HookedPropertyRaisesAttrs:
+    store: str = "state"
+
+    @property
+    def crypto_migration_target_identity(self) -> Any:
+        raise AttributeError("boom")
+
+
+@attrs.define(slots=True)
+class _HookedDescriptorRaisesAttrs:
+    store: str = "state"
+    crypto_migration_target_identity = _RaisingDescriptor()
+
+
+class _HookedMethodRaises:
+    __slots__ = ("store",)
+
+    def __init__(self, store: str = "state") -> None:
+        self.store = store
+
+    def crypto_migration_target_identity(self) -> Any:
+        raise AttributeError("boom")
+
+
+class _HookedInstanceCallableRaises:
+    __slots__ = ("crypto_migration_target_identity",)
+
+    def __init__(self) -> None:
+        self.crypto_migration_target_identity = _raise_attribute_error
+
+
+class _HookedSlotCallableRaises:
+    __slots__ = ("crypto_migration_target_identity",)
+
+    def __init__(self) -> None:
+        self.crypto_migration_target_identity = _raise_attribute_error
+
+
+class _HookedClassCallableRaises:
+    __slots__ = ()
+    crypto_migration_target_identity = _RaisingZeroArg()
+
+
 def _fingerprint(admin: Any, *, name: str = "store") -> str:
     driver = CryptoMigrationDriver(
         surfaces=(SqliteSurface(name=name, admin=admin),),
@@ -357,12 +453,28 @@ def _assert_refused(admin: Any, *, path: str = "admin") -> None:
 _ALLOWED_SHAPES = (
     "attrs_slotted",
     "attrs_plain",
+    "attrs_unset",
+    "attrs_decorated_subclass",
     "hook_property",
     "hook_method",
     "hook_instance",
     "nested_attrs_a",
     "nested_attrs_b",
     "nested_hook",
+)
+
+_EDGE_REFUSAL_KINDS = (
+    "non_decorated_attrs_subclass",
+    "non_decorated_attrs_subclass_dict",
+    "nested_non_decorated_attrs_subclass",
+    "hook_property_attribute_error",
+    "hook_descriptor_attribute_error",
+    "hook_method_attribute_error",
+    "hook_instance_callable_attribute_error",
+    "hook_slot_callable_attribute_error",
+    "hook_class_callable_attribute_error",
+    "nested_hook_property_attribute_error",
+    "nested_hook_descriptor_attribute_error",
 )
 
 
@@ -503,6 +615,10 @@ def _make_admin(shape: str, payload: Any) -> Any:
         return _AttrsSlotted(shape=shape, payload=payload)
     if shape == "attrs_plain":
         return _AttrsPlain(shape=shape, payload=payload)
+    if shape == "attrs_unset":
+        return _UnsetFieldAdmin(shape=shape, payload=payload)
+    if shape == "attrs_decorated_subclass":
+        return _DecoratedSubclassAttrs(store="state", payload=payload)
     if shape == "hook_property":
         return _HookedPropertyAdmin(shape=shape, payload=payload)
     if shape == "hook_method":
@@ -520,6 +636,34 @@ def _make_admin(shape: str, payload: Any) -> Any:
 
 def _admin_object(spec: _AdminSpec, *, reverse: bool = False) -> Any:
     return _make_admin(spec.shape, _payload_value(spec.payload, reverse=reverse))
+
+
+def _edge_refusal_admin(kind: str, payload: Any) -> Any:
+    if kind == "non_decorated_attrs_subclass":
+        return _NonDecoratedChildAttrs(store="state", payload=payload)
+    if kind == "non_decorated_attrs_subclass_dict":
+        return _NonDecoratedChildDictAttrs(store="state", payload=payload)
+    if kind == "nested_non_decorated_attrs_subclass":
+        return _AttrsSlotted(
+            shape="x", payload=_NonDecoratedChildAttrs(store="state", payload=payload)
+        )
+    if kind == "hook_property_attribute_error":
+        return _HookedPropertyRaisesAttrs(store="state")
+    if kind == "hook_descriptor_attribute_error":
+        return _HookedDescriptorRaisesAttrs(store="state")
+    if kind == "hook_method_attribute_error":
+        return _HookedMethodRaises(store="state")
+    if kind == "hook_instance_callable_attribute_error":
+        return _HookedInstanceCallableRaises()
+    if kind == "hook_slot_callable_attribute_error":
+        return _HookedSlotCallableRaises()
+    if kind == "hook_class_callable_attribute_error":
+        return _HookedClassCallableRaises()
+    if kind == "nested_hook_property_attribute_error":
+        return _AttrsSlotted(shape="x", payload=_HookedPropertyRaisesAttrs(store="state"))
+    if kind == "nested_hook_descriptor_attribute_error":
+        return _AttrsSlotted(shape="x", payload=_HookedDescriptorRaisesAttrs(store="state"))
+    raise AssertionError(kind)
 
 
 # Reviewer collision probes: each pair is distinct declared state whose naive rendering collides.
@@ -577,6 +721,20 @@ def test_distinct_allowlisted_admin_identity_means_distinct_fingerprint(
     if spec == other:
         return
     assert _fingerprint(_admin_object(spec)) != _fingerprint(_admin_object(other))
+
+
+@settings(max_examples=2000, deadline=None)
+@example(kind="non_decorated_attrs_subclass", payload=("str", "a"))
+@example(kind="hook_property_attribute_error", payload=("none", None))
+@example(kind="hook_descriptor_attribute_error", payload=("none", None))
+@given(
+    kind=st.sampled_from(_EDGE_REFUSAL_KINDS),
+    payload=_PAYLOADS,
+)
+def test_a14_edge_shapes_always_fail_closed(kind: str, payload: Any) -> None:
+    admin = _edge_refusal_admin(kind, _payload_value(payload))
+    path = "admin.payload" if kind.startswith("nested_") else "admin"
+    _assert_refused(admin, path=path)
 
 
 @settings(max_examples=2000, deadline=None)
@@ -864,6 +1022,85 @@ def test_allowlisted_attrs_includes_inherited_fields_and_nested_hooks() -> None:
     assert _fingerprint(_AttrsSlotted(shape="x", payload=_NestedHook(1))) != _fingerprint(
         _AttrsSlotted(shape="x", payload=_NestedHook(2))
     )
+
+
+def test_a14_non_decorated_attrs_subclass_is_refused_and_decorated_keeps_full_state() -> None:
+    _assert_refused(_NonDecoratedChildAttrs(store="state", payload="a"))
+    _assert_refused(_NonDecoratedChildAttrs(store="other", payload="b"))
+    _assert_refused(_NonDecoratedChildDictAttrs(store="state", payload="a"))
+    _assert_refused(_NonDecoratedChildDictAttrs(store="state", payload="b"))
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=_NonDecoratedChildAttrs(store="state", payload="a")),
+        path="admin.payload",
+    )
+
+    assert _fingerprint(_ChildAttrsAdmin(store="state", extra="a")) != _fingerprint(
+        _ChildAttrsAdmin(store="other", extra="a")
+    )
+    assert _fingerprint(_ChildAttrsAdmin(store="state", extra="a")) != _fingerprint(
+        _ChildAttrsAdmin(store="state", extra="b")
+    )
+    assert _fingerprint(_DecoratedSubclassAttrs(store="state", payload=1)) != _fingerprint(
+        _DecoratedSubclassAttrs(store="state", payload=2)
+    )
+    assert _fingerprint(_NonDecoratedChildHookAttrs(store="state", payload=1)) != _fingerprint(
+        _NonDecoratedChildHookAttrs(store="state", payload=2)
+    )
+
+
+def test_a14_unset_attrs_field_encodes_sentinel_and_distinguishes_set_state() -> None:
+    unset_a = _UnsetFieldAdmin(shape="u", payload=1)
+    unset_b = _UnsetFieldAdmin(shape="u", payload=1)
+    set_value = _UnsetFieldAdmin(shape="u", payload=1)
+    set_value.unset_value = "set"
+    set_none = _UnsetFieldAdmin(shape="u", payload=1)
+    set_none.unset_value = None
+
+    assert _fingerprint(unset_a) == _fingerprint(unset_b)
+    assert (
+        len(
+            {
+                _fingerprint(unset_a),
+                _fingerprint(set_value),
+                _fingerprint(set_none),
+            }
+        )
+        == 3
+    )
+
+    config = _surface_config(SqliteSurface(name="store", admin=unset_a))
+    assert config["admin"]["fields"]["unset_value"] == ["unset"]
+    assert _fingerprint(_AttrsSlotted(shape="x", payload=unset_a)) != _fingerprint(
+        _AttrsSlotted(shape="x", payload=set_value)
+    )
+
+
+def test_a14_hook_attribute_errors_are_refused_fail_closed() -> None:
+    root_admins = [
+        _HookedPropertyRaisesAttrs(store="state"),
+        _HookedDescriptorRaisesAttrs(store="state"),
+        _HookedMethodRaises(store="state"),
+        _HookedInstanceCallableRaises(),
+        _HookedSlotCallableRaises(),
+        _HookedClassCallableRaises(),
+    ]
+    for admin in root_admins:
+        _assert_refused(admin)
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        assert refused.value.code == UNRENDERABLE
+        assert "boom" not in str(refused.value)
+
+    nested_admins = [
+        _AttrsSlotted(shape="x", payload=_HookedPropertyRaisesAttrs(store="state")),
+        _AttrsSlotted(shape="x", payload=_HookedDescriptorRaisesAttrs(store="state")),
+        _AttrsSlotted(shape="x", payload=_HookedMethodRaises(store="state")),
+        _AttrsSlotted(shape="x", payload=_HookedInstanceCallableRaises()),
+        _AttrsSlotted(shape="x", payload=_HookedSlotCallableRaises()),
+        _AttrsSlotted(shape="x", payload=_HookedClassCallableRaises()),
+    ]
+    for admin in nested_admins:
+        _assert_refused(admin, path="admin.payload")
 
 
 # Byte-compat pins captured before replacing the A12 walker; existing surfaces are unedited.

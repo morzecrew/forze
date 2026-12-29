@@ -195,6 +195,7 @@ def _canonical(value: Any) -> Any:
 _ADMIN_IDENTITY_CODE: Final = "crypto_migration.admin_identity_unrenderable"
 _ADMIN_IDENTITY_HOOK: Final = "crypto_migration_target_identity"
 _MISSING: Final = object()
+_UNSET: Final = object()
 _EXACT_SCALARS: Final = (bool, int, float, str)
 _LEAF_TYPES: Final = (
     Enum,
@@ -229,7 +230,16 @@ def _admin_text(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _admin_hook(value: Any) -> tuple[bool, Any]:
+def _invoke_hook(hook_value: Any, value: Any, path: str) -> Any:
+    if not callable(hook_value):
+        return hook_value
+    try:
+        return hook_value()
+    except AttributeError:
+        _admin_refuse(path, value, "identity hook failed")
+
+
+def _admin_hook(value: Any, path: str) -> tuple[bool, Any]:
     """Static lookup of the explicit identity hook, without __getattr__ probing."""
 
     value_type = type(value)
@@ -238,8 +248,7 @@ def _admin_hook(value: Any) -> tuple[bool, Any]:
     except AttributeError:
         instance_dict = None
     if isinstance(instance_dict, dict) and _ADMIN_IDENTITY_HOOK in instance_dict:
-        hook_value = instance_dict[_ADMIN_IDENTITY_HOOK]
-        return True, hook_value() if callable(hook_value) else hook_value
+        return True, _invoke_hook(instance_dict[_ADMIN_IDENTITY_HOOK], value, path)
 
     for cls in value_type.__mro__:
         raw = cls.__dict__.get("__slots__")
@@ -252,22 +261,25 @@ def _admin_hook(value: Any) -> tuple[bool, Any]:
             try:
                 hook_value = object.__getattribute__(value, slot)
             except AttributeError:
-                continue
-            return True, hook_value() if callable(hook_value) else hook_value
+                _admin_refuse(path, value, "identity hook failed")
+            return True, _invoke_hook(hook_value, value, path)
 
     class_attr = inspect.getattr_static(value_type, _ADMIN_IDENTITY_HOOK, _MISSING)
     if class_attr is _MISSING:
         return False, None
     if isinstance(class_attr, property):
-        return True, class_attr.__get__(value, value_type)
+        try:
+            return True, class_attr.__get__(value, value_type)
+        except AttributeError:
+            _admin_refuse(path, value, "identity hook failed")
 
     if callable(getattr(type(class_attr), "__get__", None)):
         try:
             bound = class_attr.__get__(value, value_type)
         except AttributeError:
-            return False, None
-        return True, bound() if callable(bound) else bound
-    return True, class_attr() if callable(class_attr) else class_attr
+            _admin_refuse(path, value, "identity hook failed")
+        return True, _invoke_hook(bound, value, path)
+    return True, _invoke_hook(class_attr, value, path)
 
 
 def _is_leaf_key(value: Any) -> bool:
@@ -303,13 +315,20 @@ def _encode_mapping(value: dict[Any, Any], path: str, active: set[int]) -> list[
     return ["map", [pair for _, pair in pairs]]
 
 
+def _is_exact_attrs_class(value_type: type[Any]) -> bool:
+    return attrs.has(value_type) and "__attrs_attrs__" in value_type.__dict__
+
+
 def _encode_attrs_fields(value: Any, path: str, active: set[int]) -> dict[str, Any]:
-    return {
-        field.name: _encode_admin_value(
-            object.__getattribute__(value, field.name), f"{path}.{field.name}", active
-        )
-        for field in sorted(attrs.fields(type(value)), key=lambda field: field.name)
-    }
+    encoded: dict[str, Any] = {}
+    for field in sorted(attrs.fields(type(value)), key=lambda field: field.name):
+        try:
+            field_value = object.__getattribute__(value, field.name)
+        except AttributeError:
+            encoded[field.name] = ["unset"]
+            continue
+        encoded[field.name] = _encode_admin_value(field_value, f"{path}.{field.name}", active)
+    return encoded
 
 
 def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
@@ -383,14 +402,16 @@ def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
         _admin_refuse(path, value, "reference cycle")
     active.add(value_id)
     try:
-        found, hook_result = _admin_hook(value)
+        found, hook_result = _admin_hook(value, path)
         if found:
             return [
                 "object",
                 type_name,
                 {"identity": _encode_admin_value(hook_result, f"{path}.identity", active)},
             ]
-        if attrs.has(value_type):
+        if attrs.has(value_type) and not _is_exact_attrs_class(value_type):
+            _admin_refuse(path, value, "attrs subclass is not itself decorated")
+        if _is_exact_attrs_class(value_type):
             return ["object", type_name, {"fields": _encode_attrs_fields(value, path, active)}]
         _admin_refuse(
             path,
@@ -411,13 +432,15 @@ def _admin_identity(admin: Any) -> dict[str, Any]:
 
     value_type = type(admin)
     active = {id(admin)}
-    found, hook_result = _admin_hook(admin)
+    found, hook_result = _admin_hook(admin, "admin")
     if found:
         return {
             "type": _qualified_type_name(value_type),
             "identity": _encode_admin_value(hook_result, "admin.identity", active),
         }
-    if attrs.has(value_type):
+    if attrs.has(value_type) and not _is_exact_attrs_class(value_type):
+        _admin_refuse("admin", admin, "attrs subclass is not itself decorated")
+    if _is_exact_attrs_class(value_type):
         return {
             "type": _qualified_type_name(value_type),
             "fields": _encode_attrs_fields(admin, "admin", active),
