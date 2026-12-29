@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
+import attrs
 import hypothesis.strategies as st
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 
 from forze.application.contracts.crypto import (
     CRYPTO_READER_GENERATION,
@@ -27,6 +29,7 @@ from forze.application.contracts.execution import LifecycleStep
 from forze.application.execution import (
     CryptoDepsModule,
     DeploymentProfile,
+    Deps,
     ExecutionRuntime,
     build_runtime,
 )
@@ -34,6 +37,8 @@ from forze.application.execution.crypto import floor as floor_exec
 from forze.application.execution.crypto.floor import (
     READER_FLOOR_CAPABILITY,
     READER_FLOOR_STEP,
+    SECURITY_FLOOR_REFRESH_STEP,
+    SECURITY_FLOOR_STEP,
     raise_named_floor,
     read_floor_record,
     read_named_floor,
@@ -64,6 +69,218 @@ def _policy(epoch: int, *, v2: bool) -> CryptoPolicy:
     )
 
 
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _GeneratedStep:
+    name: str
+    origin: int
+    after_floor: bool
+    requires: tuple[int, ...]
+    after: tuple[int, ...]
+    depends_on: tuple[int, ...]
+    floor_link: str = "after"
+
+
+class _StepsContributor:
+    """A deps module contributing lifecycle steps."""
+
+    def __init__(self, steps: tuple[LifecycleStep, ...]) -> None:
+        self.steps = steps
+
+    def __call__(self) -> Deps:
+        return Deps()
+
+    def lifecycle_steps(
+        self,
+        specs: Any,
+        plan: Any,
+        framework: Any,
+    ) -> tuple[LifecycleStep, ...]:
+        return self.steps
+
+    def startup_expectations(
+        self,
+        specs: Any,
+        plan: Any,
+        framework: Any,
+    ) -> tuple[Any, ...]:
+        return ()
+
+
+@st.composite
+def _generated_wiring_graph(draw: st.DrawFn) -> tuple[_GeneratedStep, ...]:
+    size = draw(st.integers(min_value=2, max_value=9))
+    base_indices = draw(
+        st.sets(st.integers(min_value=0, max_value=size - 1), min_size=1, max_size=size - 1)
+    )
+    waiters = draw(st.sets(st.integers(min_value=0, max_value=size - 1), min_size=1))
+    steps: list[_GeneratedStep] = []
+
+    for i in range(size):
+        origin = 0 if i in base_indices else draw(st.integers(min_value=1, max_value=2))
+        earlier = (
+            draw(
+                st.lists(
+                    st.integers(min_value=0, max_value=i - 1),
+                    unique=True,
+                    max_size=min(i, 2),
+                )
+            )
+            if i > 0
+            else []
+        )
+        requires: list[int] = []
+        after: list[int] = []
+        depends_on: list[int] = []
+
+        for j in earlier:
+            kind = draw(st.sampled_from(("requires", "after", "depends_on")))
+
+            if origin == 0 and j not in base_indices and kind != "after":
+                kind = "after"
+
+            if kind == "requires":
+                requires.append(j)
+
+            elif kind == "after":
+                after.append(j)
+
+            else:
+                depends_on.append(j)
+
+        steps.append(
+            _GeneratedStep(
+                name=f"step:{i}",
+                origin=origin,
+                after_floor=i in waiters,
+                requires=tuple(requires),
+                after=tuple(after),
+                depends_on=tuple(depends_on),
+                floor_link=(
+                    draw(st.sampled_from(("requires", "depends_on", "after")))
+                    if i in waiters and origin != 0
+                    else "after"
+                ),
+            )
+        )
+
+    return tuple(steps)
+
+
+def _materialize_wiring(
+    graph: tuple[_GeneratedStep, ...],
+) -> tuple[tuple[LifecycleStep, ...], tuple[_StepsContributor, ...]]:
+    steps = tuple(
+        LifecycleStep(
+            id=spec.name,
+            provides=(f"{spec.name}.cap",),
+            requires=tuple(f"{graph[j].name}.cap" for j in spec.requires)
+            + (
+                (READER_FLOOR_CAPABILITY,)
+                if spec.after_floor and spec.floor_link == "requires"
+                else ()
+            ),
+            after=(
+                tuple(f"{graph[j].name}.cap" for j in spec.after)
+                + (f"{spec.name}.cap",)
+                + (
+                    (READER_FLOOR_CAPABILITY,)
+                    if spec.after_floor and spec.floor_link == "after"
+                    else ()
+                )
+            ),
+            depends_on=tuple(graph[j].name for j in spec.depends_on)
+            + (
+                (READER_FLOOR_STEP,) if spec.after_floor and spec.floor_link == "depends_on" else ()
+            ),
+        )
+        for spec in graph
+    )
+    base = tuple(step for spec, step in zip(graph, steps, strict=True) if spec.origin == 0)
+    contributors = tuple(
+        _StepsContributor(
+            tuple(step for spec, step in zip(graph, steps, strict=True) if spec.origin == origin)
+        )
+        for origin in (1, 2)
+        if any(spec.origin == origin for spec in graph)
+    )
+
+    return base, contributors
+
+
+def _g(
+    name: str,
+    origin: int,
+    *,
+    after_floor: bool = False,
+    floor_link: str = "after",
+    requires: tuple[int, ...] = (),
+    after: tuple[int, ...] = (),
+    depends_on: tuple[int, ...] = (),
+) -> _GeneratedStep:
+    return _GeneratedStep(
+        name=name,
+        origin=origin,
+        after_floor=after_floor,
+        requires=requires,
+        after=after,
+        depends_on=depends_on,
+        floor_link=floor_link,
+    )
+
+
+_W_S_X_GRAPH = (
+    _g("W", 0, after_floor=True),
+    _g("S", 1, requires=(0,)),
+    _g("X", 0, after=(1,)),
+)
+
+_W_S_X_AFTER_GRAPH = (
+    _g("W", 0, after_floor=True),
+    _g("S", 1, after=(0,)),
+    _g("X", 0, after=(1,)),
+)
+
+_W_S_X_DEPENDS_ON_GRAPH = (
+    _g("W", 0, after_floor=True),
+    _g("S", 1, depends_on=(0,)),
+    _g("X", 0, after=(1,)),
+)
+
+_CONTRIB_WAITER_BASE_CONSUMER_GRAPH = (
+    _g("W", 1, after_floor=True, floor_link="requires"),
+    _g("X", 0, after=(0,)),
+)
+
+_CONTRIB_WAITER_CONTRIB_BRIDGE_BASE_CONSUMER_GRAPH = (
+    _g("W", 1, after_floor=True, floor_link="after"),
+    _g("S", 2, requires=(0,)),
+    _g("X", 0, after=(1,)),
+)
+
+_BASE_WAITER_BASE_MID_CONTRIB_BRIDGE_BASE_CONSUMER_GRAPH = (
+    _g("W", 0, after_floor=True),
+    _g("M", 0, depends_on=(0,)),
+    _g("S", 1, requires=(1,)),
+    _g("X", 0, after=(2,)),
+)
+
+_CONTRIB_CHAIN_LEN4_GRAPH = (
+    _g("W", 1, after_floor=True, floor_link="depends_on"),
+    _g("M1", 1, requires=(0,)),
+    _g("M2", 2, after=(1,)),
+    _g("X", 0, after=(2,)),
+)
+
+_CONTRIB_CHAIN_DEEP_GRAPH = (
+    _g("W", 1, after_floor=True, floor_link="after"),
+    _g("M1", 1, depends_on=(0,)),
+    _g("M2", 1, requires=(1,)),
+    _g("M3", 2, after=(2,)),
+    _g("M4", 2, requires=(3,)),
+    _g("X", 0, after=(4,)),
+)
+
+
 def _runtime(
     state: MockState,
     *,
@@ -71,8 +288,11 @@ def _runtime(
     v2: bool = False,
     min_reader_generation: int = 1,
     floor_record: bool = True,
+    floor_refresh: timedelta | None = None,
+    deployment: DeploymentProfile = DeploymentProfile.SERVERLESS,
     specs: bool = True,
     lifecycle_steps: tuple[LifecycleStep, ...] = (),
+    contributors: tuple[_StepsContributor, ...] = (),
 ) -> ExecutionRuntime:
     return build_runtime(
         (
@@ -84,10 +304,12 @@ def _runtime(
                 required_crypto=_policy(epoch, v2=v2),
                 min_reader_generation=min_reader_generation,
                 floor_record=floor_record,
+                floor_refresh=floor_refresh,
             ),
+            *contributors,
         ),
         specs=security_floor_contributions() if specs else None,
-        deployment=DeploymentProfile.SERVERLESS,
+        deployment=deployment,
         lifecycle_steps=lifecycle_steps,
     )
 
@@ -129,6 +351,13 @@ async def _plant_raw_epoch(state: MockState, raw: Any) -> None:
 
 def _code(info: pytest.ExceptionInfo[CoreException]) -> str | None:
     return info.value.code
+
+
+def _assert_ordered(runtime: ExecutionRuntime, *step_ids: str) -> None:
+    order = [step_id for wave in runtime.lifecycle.graph.waves for step_id in wave]
+    positions = [order.index(step_id) for step_id in step_ids]
+
+    assert positions == sorted(positions) and len(set(positions)) == len(positions)
 
 
 @pytest.fixture
@@ -381,61 +610,220 @@ class TestStartupOrder:
             assert ran == ["seed", "later"]
             assert await read_named_floor(ctx, _DEPLOYMENT) == 2
 
-    @settings(max_examples=120, deadline=None)
-    @given(data=st.data())
-    def test_generated_floor_waiter_chains_never_cycle(self, data: st.DataObject) -> None:
-        size = data.draw(st.integers(min_value=1, max_value=8))
-        waiters = data.draw(st.sets(st.integers(min_value=0, max_value=size - 1), min_size=1))
-        steps: list[LifecycleStep] = []
+    @given(graph=_generated_wiring_graph())
+    @settings(max_examples=1000, deadline=None)
+    @example(graph=_W_S_X_GRAPH)
+    @example(graph=_W_S_X_AFTER_GRAPH)
+    @example(graph=_W_S_X_DEPENDS_ON_GRAPH)
+    @example(graph=_CONTRIB_WAITER_BASE_CONSUMER_GRAPH)
+    @example(graph=_CONTRIB_WAITER_CONTRIB_BRIDGE_BASE_CONSUMER_GRAPH)
+    @example(graph=_BASE_WAITER_BASE_MID_CONTRIB_BRIDGE_BASE_CONSUMER_GRAPH)
+    @example(graph=_CONTRIB_CHAIN_LEN4_GRAPH)
+    @example(graph=_CONTRIB_CHAIN_DEEP_GRAPH)
+    def test_generated_floor_waiter_chains_never_cycle(
+        self, graph: tuple[_GeneratedStep, ...]
+    ) -> None:
+        base, contributors = _materialize_wiring(graph)
+        runtime = _runtime(
+            MockState(),
+            lifecycle_steps=base,
+            contributors=contributors,
+        )
 
-        for i in range(size):
-            requires: list[str] = []
-            after: list[str] = [f"cap:{i}"]
+        assert {spec.name for spec in graph} <= set(runtime.lifecycle.graph.steps)
 
-            if i in waiters:
-                after.append(READER_FLOOR_CAPABILITY)
 
-            depends_on: list[str] = []
-            earlier = (
-                data.draw(
-                    st.lists(
-                        st.integers(min_value=0, max_value=i - 1),
-                        unique=True,
-                        max_size=min(i, 2),
-                    )
-                )
-                if i > 0
-                else []
-            )
+class TestMergedFloorOrdering:
+    @pytest.mark.parametrize(
+        "link",
+        [
+            {"requires": (READER_FLOOR_CAPABILITY,)},
+            {"depends_on": (READER_FLOOR_STEP,)},
+            {"after": (READER_FLOOR_CAPABILITY,)},
+        ],
+        ids=["requires", "depends-on", "after"],
+    )
+    def test_a_contributor_waiter_in_every_link_kind_is_ordered_after_the_reader_floor(
+        self, link: dict[str, tuple[str, ...]]
+    ) -> None:
+        waiter = LifecycleStep(
+            id="contributor.waiter",
+            provides=("waiter.cap",),
+            **link,
+        )
+        bridge = LifecycleStep(
+            id="contributor.bridge",
+            provides=("bridge.cap",),
+            requires=("waiter.cap",),
+        )
+        base = LifecycleStep(
+            id="base.consumer",
+            provides=("base.consumer.cap",),
+            after=("bridge.cap",),
+        )
+        runtime = _runtime(
+            MockState(),
+            lifecycle_steps=(base,),
+            contributors=(_StepsContributor((waiter, bridge)),),
+        )
 
-            for j in earlier:
-                kind = data.draw(st.sampled_from(("requires", "after", "depends_on")))
+        _assert_ordered(
+            runtime,
+            SECURITY_FLOOR_STEP,
+            READER_FLOOR_STEP,
+            "contributor.waiter",
+            "contributor.bridge",
+            "base.consumer",
+        )
 
-                if kind == "requires":
-                    requires.append(f"cap:{j}")
-
-                elif kind == "after":
-                    after.append(f"cap:{j}")
-
-                else:
-                    depends_on.append(f"step:{j}")
-
-            steps.append(
+    def test_a_contributor_step_depending_on_the_security_floor_is_ordered_after_it(
+        self,
+    ) -> None:
+        contributor = _StepsContributor(
+            (
                 LifecycleStep(
-                    id=f"step:{i}",
-                    provides=(f"cap:{i}",),
-                    requires=tuple(requires),
-                    after=tuple(after),
-                    depends_on=tuple(depends_on),
-                )
+                    id="contributor.after_floor",
+                    provides=("contributor.cap",),
+                    depends_on=(SECURITY_FLOOR_STEP,),
+                ),
             )
+        )
+        base = LifecycleStep(id="base.consumer", after=("contributor.cap",))
+        runtime = _runtime(
+            MockState(),
+            lifecycle_steps=(base,),
+            contributors=(contributor,),
+        )
 
-        try:
-            runtime = _runtime(MockState(), lifecycle_steps=tuple(steps))
-        except CoreException as error:
-            assert error.kind is not ExceptionKind.INTERNAL, error
-        else:
-            assert {step.id for step in steps} <= set(runtime.lifecycle.graph.steps)
+        _assert_ordered(
+            runtime,
+            SECURITY_FLOOR_STEP,
+            "contributor.after_floor",
+            "base.consumer",
+        )
+        assert READER_FLOOR_STEP in runtime.lifecycle.graph.steps
+
+    def test_the_refresh_step_runs_after_the_security_floor(self) -> None:
+        runtime = _runtime(
+            MockState(),
+            floor_refresh=timedelta(milliseconds=10),
+            deployment=DeploymentProfile.SINGLE_PROCESS,
+        )
+
+        _assert_ordered(runtime, SECURITY_FLOOR_STEP, READER_FLOOR_STEP)
+        _assert_ordered(runtime, SECURITY_FLOOR_STEP, SECURITY_FLOOR_REFRESH_STEP)
+
+    def test_floor_record_false_leaves_contributor_steps_without_a_floor(self) -> None:
+        step = LifecycleStep(id="user.step", provides=("user.cap",))
+        runtime = _runtime(
+            MockState(),
+            floor_record=False,
+            contributors=(_StepsContributor((step,)),),
+        )
+
+        assert SECURITY_FLOOR_STEP not in runtime.lifecycle.graph.steps
+        assert "user.step" in runtime.lifecycle.graph.steps
+
+    def test_specs_false_leaves_contributor_steps_without_a_floor(self) -> None:
+        step = LifecycleStep(id="user.step", provides=("user.cap",))
+        runtime = _runtime(
+            MockState(),
+            specs=False,
+            contributors=(_StepsContributor((step,)),),
+        )
+
+        assert SECURITY_FLOOR_STEP not in runtime.lifecycle.graph.steps
+        assert "user.step" in runtime.lifecycle.graph.steps
+
+    def test_a_duplicate_security_floor_step_is_still_refused(self) -> None:
+        contributor = _StepsContributor((LifecycleStep(id=SECURITY_FLOOR_STEP),))
+
+        with pytest.raises(CoreException, match="not unique"):
+            _runtime(MockState(), contributors=(contributor,))
+
+    def test_a_duplicate_capability_provider_is_still_refused(self) -> None:
+        contributor = _StepsContributor(
+            (
+                LifecycleStep(
+                    id="duplicate.provider",
+                    provides=(READER_FLOOR_CAPABILITY,),
+                ),
+            )
+        )
+
+        with pytest.raises(CoreException, match="more than one step"):
+            _runtime(MockState(), contributors=(contributor,))
+
+    def test_an_unrelated_user_cycle_is_still_refused(self) -> None:
+        contributor = _StepsContributor(
+            (
+                LifecycleStep(
+                    id="cycle.a",
+                    provides=("a.cap",),
+                    depends_on=("cycle.b",),
+                ),
+                LifecycleStep(
+                    id="cycle.b",
+                    provides=("b.cap",),
+                    depends_on=("cycle.a",),
+                ),
+            )
+        )
+
+        with pytest.raises(CoreException, match="cycle"):
+            _runtime(MockState(), contributors=(contributor,))
+
+    def test_a_self_capability_after_is_ignored(self) -> None:
+        step = LifecycleStep(
+            id="self.after",
+            provides=("self.cap",),
+            requires=("self.cap",),
+            after=("self.cap",),
+        )
+        runtime = _runtime(MockState(), lifecycle_steps=(step,))
+
+        _assert_ordered(runtime, "self.after", SECURITY_FLOOR_STEP, READER_FLOOR_STEP)
+
+    def test_a_self_depends_on_is_still_refused(self) -> None:
+        contributor = _StepsContributor(
+            (LifecycleStep(id="self.depends", depends_on=("self.depends",)),)
+        )
+
+        with pytest.raises(CoreException, match="self-loop"):
+            _runtime(MockState(), contributors=(contributor,))
+
+    @pytest.mark.parametrize(
+        ("link", "match"),
+        [
+            ({"requires": ("missing.cap",)}, "no step provides"),
+            ({"depends_on": ("missing.step",)}, "not found"),
+        ],
+        ids=["requires", "depends-on"],
+    )
+    def test_a_missing_reference_is_still_refused(
+        self,
+        link: dict[str, tuple[str, ...]],
+        match: str,
+    ) -> None:
+        contributor = _StepsContributor((LifecycleStep(id="missing.ref", **link),))
+
+        with pytest.raises(CoreException, match=match) as caught:
+            _runtime(MockState(), contributors=(contributor,))
+
+        assert caught.value.kind is ExceptionKind.INTERNAL
+
+    def test_an_unknown_after_capability_is_ignored(self) -> None:
+        step = LifecycleStep(
+            id="after.unknown",
+            provides=("after.cap",),
+            after=("missing.cap",),
+        )
+        runtime = _runtime(
+            MockState(),
+            contributors=(_StepsContributor((step,)),),
+        )
+
+        _assert_ordered(runtime, "after.unknown", SECURITY_FLOOR_STEP, READER_FLOOR_STEP)
 
 
 class TestBootRefusal:

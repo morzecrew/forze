@@ -802,41 +802,89 @@ class _RefreshShutdown(LifecycleHook):
 # ....................... #
 
 
-def _downstream_of_reader_floor(plan: "FrozenLifecyclePlan") -> frozenset[StrKey]:
-    """The plan steps ordered after the reader-floor gate, directly or through any chain
-    of step dependencies and capability requirements."""
+def settle_security_floor_after(
+    base_steps: Iterable[LifecycleStep],
+    contributed_steps: Iterable[LifecycleStep],
+) -> tuple[LifecycleStep, ...]:
+    """Order the security floor after every merged-plan step outside the reader-floor gate.
 
-    steps = plan.graph.steps
-    waiters = {
-        step.id
-        for step in steps.values()
-        if READER_FLOOR_STEP in step.depends_on or READER_FLOOR_CAPABILITY in step.after
-    }
-    provider_by_capability = {cap: step.id for step in steps.values() for cap in step.provides}
-    dependents: dict[StrKey, set[StrKey]] = {step_id: set() for step_id in steps}
+    The security floor waits after the capabilities of every step the reader-floor gate does
+    not reach, directly or through any chain, over the merged plan: the base plan and every
+    contributed step, including the floor's own. Edges match the plan graph builder
+    (:func:`~forze.application.contracts.execution.builders.steps_graph_from_sequence`):
+    ``depends_on`` step IDs present, ``requires`` capability to its provider, ``after``
+    capability to its provider when present, self-provider capabilities ignored. Missing
+    references and self ``depends_on`` stay for the builder to refuse. The floor's ``after``
+    is replaced outright, never extended: a capability of a step downstream of the gate would
+    wait the floor on one of its own descendants and close a cycle.
 
-    for step in steps.values():
-        predecessors = set(step.depends_on)
+    When no contributed security-floor step exists, or step IDs or capability providers
+    repeat, *contributed_steps* is returned unchanged so the builder's existing refusals stand.
+    """
 
-        for cap in (*step.requires, *step.after):
-            provider = provider_by_capability.get(cap)
+    contributed = tuple(contributed_steps)
+    merged = (*tuple(base_steps), *contributed)
+    floor = next((step for step in contributed if step.id == SECURITY_FLOOR_STEP), None)
+
+    if floor is None:
+        return contributed
+
+    steps: dict[StrKey, LifecycleStep] = {}
+    providers: dict[StrKey, StrKey] = {}
+
+    for step in merged:
+        if step.id in steps:
+            return contributed
+
+        steps[step.id] = step
+
+        for capability in step.provides:
+            if capability in providers:
+                return contributed
+
+            providers[capability] = step.id
+
+    successors: dict[StrKey, set[StrKey]] = {step_id: set() for step_id in steps}
+
+    for step in merged:
+        for dependency in step.depends_on:
+            if dependency in steps:
+                successors[dependency].add(step.id)
+
+        for capability in step.requires:
+            provider = providers.get(capability)
 
             if provider is not None and provider != step.id:
-                predecessors.add(provider)
+                successors[provider].add(step.id)
 
-        for predecessor in predecessors:
-            dependents[predecessor].add(step.id)
+        for capability in step.after:
+            provider = providers.get(capability)
 
-    downstream = set(waiters)
-    pending = list(waiters)
+            if provider is not None and provider != step.id:
+                successors[provider].add(step.id)
+
+    downstream = {floor.id}
+    pending = [floor.id]
 
     while pending:
-        for dependent in dependents.get(pending.pop(), ()):
-            if dependent not in downstream:
-                downstream.add(dependent)
-                pending.append(dependent)
+        for successor in successors.get(pending.pop(), ()):
+            if successor not in downstream:
+                downstream.add(successor)
+                pending.append(successor)
 
-    return frozenset(downstream)
+    after = tuple(
+        sorted(
+            {
+                capability
+                for step_id, step in steps.items()
+                if step_id not in downstream
+                for capability in step.provides
+            }
+        )
+    )
+    settled = attrs.evolve(floor, after=after)
+
+    return tuple(settled if step is floor else step for step in contributed)
 
 
 @attrs.define(slots=True, kw_only=True, eq=False)
@@ -858,31 +906,19 @@ class ContributedSecurityFloor(SecurityFloorState):
         framework: FrozenSpecRegistry,
     ) -> tuple[LifecycleStep, ...]:
         """The startup step, covering ``security_floor``, when *specs* catalogues the floor
-        spec (so a route binds it), run after every capability *plan* provides; the reader-floor
-        step after it, and the refresh loop when configured. *framework* is not read: the
-        application's catalogue decides whether a route binds the floor spec."""
+        spec (so a route binds it); the reader-floor step after it, and the refresh loop when
+        configured. The runtime orders the floor step after every step of the merged plan
+        outside the reader-floor gate (:func:`settle_security_floor_after`). *framework* is
+        not read: the application's catalogue decides whether a route binds the floor spec."""
 
         if specs is None or specs.find(SpecPlane.DOCUMENT, SECURITY_FLOOR_SPEC_NAME) is None:
             return ()
 
-        # After every client the plan starts, so the store the record lives in is up even when
-        # waves run concurrently. Steps downstream of the reader-floor gate — directly or
-        # through capability and dependency chains — are not prerequisites of the floor:
-        # excluding all of them avoids a cycle when an issue-capable hook names the gate and
-        # another step consumes its capability.
-        downstream = _downstream_of_reader_floor(plan)
-        provided = {
-            cap
-            for step in plan.graph.steps.values()
-            if step.id not in downstream
-            for cap in step.provides
-        }
         self._require_reader_floor()
         steps = [
             LifecycleStep(
                 id=SECURITY_FLOOR_STEP,
                 startup=_FloorStartup(state=self),
-                after=tuple(sorted(provided)),
                 covers=frozenset({SECURITY_FLOOR_TARGET}),
             ),
             LifecycleStep(
