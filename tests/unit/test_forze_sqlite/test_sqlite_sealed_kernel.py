@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import inspect
 import os
 import signal
 import sqlite3
@@ -63,7 +64,9 @@ def _file(client: SqliteClient, name: str = "state") -> _File:
 
 
 async def _rows(file: _File) -> list[tuple[str, str]]:
-    return await file.fetch(lambda conn: conn.execute("SELECT k, v FROM things ORDER BY k").fetchall())
+    return await file.fetch(
+        lambda conn: conn.execute("SELECT k, v FROM things ORDER BY k").fetchall()
+    )
 
 
 def _put(k: str, v: str = "x") -> Any:
@@ -125,8 +128,13 @@ def test_a_payload_it_did_not_write_is_refused(payload: bytes) -> None:
 def test_a_deeply_nested_payload_is_refused_as_malformed() -> None:
     payload = b'{"a":' + b"[" * 5000 + b"0" + b"]" * 5000 + b"}"
 
-    with pytest.raises(ValueError):
-        decode_payload(payload)
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(len(inspect.stack(0)) + 100)
+    try:
+        with pytest.raises(ValueError):
+            decode_payload(payload)
+    finally:
+        sys.setrecursionlimit(limit)
 
 
 def test_an_empty_container_tag_still_decodes() -> None:
@@ -183,7 +191,9 @@ async def test_a_new_file_is_private_at_format_one_with_its_key_sealed(tmp_path:
     await again.close()
 
 
-async def test_a_file_sealed_under_a_recreated_key_file_is_refused_untouched(tmp_path: Path) -> None:
+async def test_a_file_sealed_under_a_recreated_key_file_is_refused_untouched(
+    tmp_path: Path,
+) -> None:
     kms, cipher = _keys()
     client = SqliteClient(directory=tmp_path)
     file = _file(client)
@@ -302,7 +312,9 @@ async def test_a_file_holding_tables_but_no_format_is_refused(tmp_path: Path) ->
 # ....................... #
 
 
-async def test_locked_keys_refuse_with_the_keyrings_error_and_unlocking_reopens(tmp_path: Path) -> None:
+async def test_locked_keys_refuse_with_the_keyrings_error_and_unlocking_reopens(
+    tmp_path: Path,
+) -> None:
     kms, cipher = _keys()
     client = SqliteClient(directory=tmp_path)
     file = _file(client)
