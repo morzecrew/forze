@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import UUID, uuid4
 
 import attrs
 import pytest
@@ -74,7 +75,7 @@ def _start_blocked_transaction(
     evidence: TransportEvidence,
     action: Callable[[], None],
     *,
-    message: str,
+    message: str | None,
 ) -> tuple[
     threading.Thread, threading.Event, threading.Event, threading.Event, list[BaseException]
 ]:
@@ -89,7 +90,9 @@ def _start_blocked_transaction(
                 action()
                 entered.set()
                 assert release.wait(5), "the test did not release the transaction"
-                raise RuntimeError(message)
+
+                if message is not None:
+                    raise RuntimeError(message)
 
         except BaseException as error:
             errors.append(error)
@@ -100,6 +103,30 @@ def _start_blocked_transaction(
     worker = threading.Thread(target=run)
     worker.start()
     return worker, entered, release, done, errors
+
+
+@attrs.define(slots=True)
+class _SteppingClock:
+    instant: datetime
+
+    def now(self) -> datetime:
+        return self.instant
+
+    def uuid(self) -> UUID:
+        return uuid4()
+
+    def monotonic(self) -> float:
+        return self.instant.timestamp()
+
+
+def _assert_discarded(
+    evidence: TransportEvidence,
+    ledger: InMemoryCryptoEvidenceLedger,
+    name: str,
+) -> None:
+    assert name not in evidence._targets
+    assert name not in evidence._journals
+    assert ledger.current(name, CryptoPurpose.TRANSPORT) is None
 
 
 @attrs.define(slots=True, kw_only=True)
@@ -313,6 +340,115 @@ def _exercise(evidence: TransportEvidence) -> list[str]:
 
     evidence.forget("absent")
 
+    # Transactional removals: commit settles the dead journal.
+    txn_commit = f"{TARGET}:txn-commit"
+    with evidence.transaction():
+        evidence.admitted(_leg(txn_commit), TransportPolicy(), owner="client")
+        evidence.forget("client")
+
+    nested_commit = f"{TARGET}:nested-commit"
+    evidence.admitted(_leg(nested_commit), TransportPolicy(), owner="client")
+
+    with evidence.transaction(), evidence.transaction():
+        evidence.forget("client")
+
+    # Expiry inside a transaction that commits.
+    txn_expiry = f"{TARGET}:txn-expiry"
+    with bind_time_source(FrozenTimeSource(NOW)):
+        evidence.admitted(_leg(txn_expiry), TransportPolicy(), owner="client")
+        evidence.observe(txn_expiry, "client", ORIGIN, _tls())
+        evidence.forget_admitted("client")
+
+    with (
+        bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))),
+        evidence.transaction(),
+    ):
+        evidence.reprobe_due()
+
+    # Expiry folded when the transaction commits: the transaction spans the TTL.
+    commit_expiry = f"{TARGET}:commit-expiry"
+    clock = _SteppingClock(NOW)
+
+    with bind_time_source(clock):
+        evidence.admitted(_leg(commit_expiry), TransportPolicy(), owner="client")
+        evidence.observe(commit_expiry, "client", ORIGIN, _tls())
+
+        with evidence.transaction():
+            evidence.forget_admitted("client")
+            clock.instant = NOW + TTL + timedelta(seconds=1)
+
+    # Expiry folded by a new origin overflowing the target's origin cap.
+    overflow_expiry = f"{TARGET}:overflow-expiry"
+
+    with bind_time_source(FrozenTimeSource(NOW)):
+        evidence.admitted(_leg(overflow_expiry), TransportPolicy(), owner="seed")
+        evidence.observe(overflow_expiry, "client", ORIGIN, _tls())
+
+        for port in range(evidence_module.MAX_ORIGINS - 1):
+            evidence.observe(overflow_expiry, "client", ("h", port), _tls())
+
+        evidence.forget_admitted("client")
+        evidence.forget("seed")
+
+    with bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))):
+        evidence.admitted(
+            attrs.evolve(_leg(overflow_expiry), host="new.example", port=443),
+            TransportPolicy(),
+            owner="new",
+        )
+
+    # An active transaction blocks the discard until its commit settles it.
+    blocked_commit = f"{TARGET}:blocked-commit"
+    evidence.admitted(_leg(blocked_commit), TransportPolicy(), owner="x")
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, lambda: evidence.forget("x"), message=None
+    )
+    assert entered.wait(5)
+
+    try:
+        evidence.forget("absent")
+        release.set()
+        assert done.wait(5)
+
+    finally:
+        release.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert errors == []
+
+    # Rollback paths stay clean through _prune.
+    txn_rollback = f"{TARGET}:txn-rollback"
+
+    with pytest.raises(RuntimeError, match="txn-rollback"), evidence.transaction():
+        evidence.admitted(_leg(txn_rollback), TransportPolicy(), owner="client")
+        evidence.forget("client")
+        raise RuntimeError("txn-rollback")
+
+    nested_rollback = f"{TARGET}:nested-rollback"
+
+    with pytest.raises(RuntimeError, match="outer"), evidence.transaction():
+        evidence.admitted(_leg(nested_rollback), TransportPolicy(), owner="outer")
+
+        with pytest.raises(RuntimeError, match="inner"), evidence.transaction():
+            evidence.forget("outer")
+            raise RuntimeError("inner")
+
+        raise RuntimeError("outer")
+
+    names.extend(
+        [
+            txn_commit,
+            nested_commit,
+            txn_expiry,
+            commit_expiry,
+            overflow_expiry,
+            blocked_commit,
+            txn_rollback,
+            nested_rollback,
+        ]
+    )
+
     return names
 
 
@@ -397,6 +533,150 @@ def test_reprobe_prunes_a_journal_that_expired_to_empty() -> None:
     assert TARGET not in evidence._targets
     assert TARGET not in evidence._journals
     assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+
+def test_transaction_commit_discards_a_journal_forgotten_in_the_transaction() -> None:
+    evidence, ledger = _evidence()
+
+    with evidence.transaction():
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+        evidence.forget("client")
+
+    _assert_discarded(evidence, ledger, TARGET)
+
+
+def test_invalidating_a_live_target_keeps_its_journal() -> None:
+    evidence, ledger = _evidence()
+    evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+
+    evidence._ledger_invalidate(TARGET)
+
+    assert TARGET in evidence._targets
+    assert TARGET in evidence._journals
+    assert ledger.current(TARGET, CryptoPurpose.TRANSPORT) is None
+
+
+def test_nested_commit_discards_a_journal_after_an_inner_forget() -> None:
+    evidence, ledger = _evidence()
+    evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+
+    with evidence.transaction():
+        with evidence.transaction():
+            evidence.forget("client")
+
+        assert TARGET not in evidence._targets
+        assert TARGET in evidence._journals
+
+    _assert_discarded(evidence, ledger, TARGET)
+
+
+def test_commit_discards_a_journal_expired_inside_the_transaction() -> None:
+    evidence, ledger = _evidence()
+
+    with bind_time_source(FrozenTimeSource(NOW)):
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+        evidence.observe(TARGET, "client", ORIGIN, _tls())
+        evidence.forget_admitted("client")
+
+    with (
+        bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))),
+        evidence.transaction(),
+    ):
+        evidence.reprobe_due()
+
+    _assert_discarded(evidence, ledger, TARGET)
+
+
+def test_commit_refold_expiry_discards_the_journal() -> None:
+    evidence, ledger = _evidence()
+    clock = _SteppingClock(NOW)
+
+    with bind_time_source(clock):
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+        evidence.observe(TARGET, "client", ORIGIN, _tls())
+
+        with evidence.transaction():
+            evidence.forget_admitted("client")
+            clock.instant = NOW + TTL + timedelta(seconds=1)
+
+    _assert_discarded(evidence, ledger, TARGET)
+
+
+def test_overflow_refold_expiry_discards_the_journal() -> None:
+    evidence, ledger = _evidence()
+
+    with bind_time_source(FrozenTimeSource(NOW)):
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="seed")
+        evidence.observe(TARGET, "client", ORIGIN, _tls())
+
+        for port in range(evidence_module.MAX_ORIGINS - 1):
+            evidence.observe(TARGET, "client", ("h", port), _tls())
+
+        evidence.forget_admitted("client")
+        evidence.forget("seed")
+
+    assert TARGET in evidence._targets
+    assert TARGET in evidence._journals
+
+    with bind_time_source(FrozenTimeSource(NOW + TTL + timedelta(seconds=1))):
+        evidence.admitted(
+            attrs.evolve(_leg(TARGET), host="new.example", port=443),
+            TransportPolicy(),
+            owner="new",
+        )
+
+    _assert_discarded(evidence, ledger, TARGET)
+
+
+def test_commit_discards_a_journal_blocked_by_an_active_transaction() -> None:
+    evidence, ledger = _evidence()
+    evidence.admitted(_leg(TARGET), TransportPolicy(), owner="x")
+    worker, entered, release, done, errors = _start_blocked_transaction(
+        evidence, lambda: evidence.forget("x"), message=None
+    )
+    assert entered.wait(5)
+
+    try:
+        evidence.forget("absent")
+        assert TARGET not in evidence._targets
+        assert TARGET in evidence._journals
+        assert _has_recoverable_record(evidence._journals[TARGET])
+        release.set()
+        assert done.wait(5)
+
+    finally:
+        release.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert errors == []
+    _assert_discarded(evidence, ledger, TARGET)
+
+
+def test_rollback_prunes_the_journal_of_a_forgotten_target() -> None:
+    evidence, ledger = _evidence()
+
+    with pytest.raises(RuntimeError, match="rollback"), evidence.transaction():
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="client")
+        evidence.forget("client")
+        raise RuntimeError("rollback")
+
+    _assert_discarded(evidence, ledger, TARGET)
+
+
+def test_nested_rollback_prunes_the_journal_of_a_forgotten_target() -> None:
+    evidence, ledger = _evidence()
+
+    with pytest.raises(RuntimeError, match="outer"), evidence.transaction():
+        evidence.admitted(_leg(TARGET), TransportPolicy(), owner="outer")
+
+        with pytest.raises(RuntimeError, match="inner"), evidence.transaction():
+            evidence.forget("outer")
+            raise RuntimeError("inner")
+
+        raise RuntimeError("outer")
+
+    _assert_discarded(evidence, ledger, TARGET)
 
 
 def test_forget_never_visits_journals_without_a_live_target(

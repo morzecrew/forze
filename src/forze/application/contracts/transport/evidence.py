@@ -755,9 +755,6 @@ class TransportEvidence:
 
                     self._resync_live(name, before_facts, before_retained)
 
-                    if name not in self._targets:
-                        self._discard_dead_journal(name, journal)
-
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
         observed to age out with the evidence TTL. A target no source is left on is dropped
@@ -791,9 +788,6 @@ class TransportEvidence:
                         self._append_source(name, key, value, generation)
 
                     self._resync_live(name, before_facts, before_retained)
-
-                    if name not in self._targets:
-                        self._discard_dead_journal(name, journal)
 
     def _discard_dead_journal(self, name: str, journal: _Journal) -> None:
         """Drop *name*'s journal where no active transaction can restore a record."""
@@ -1418,8 +1412,6 @@ class TransportEvidence:
         half = self.policy.evidence_ttl / 2
 
         with self._lock:
-            live = set(self._targets)
-
             for name, target in list(self._targets.items()):
                 renewed = False
 
@@ -1448,10 +1440,6 @@ class TransportEvidence:
 
                 if renewed or (target.lapses_at is not None and target.lapses_at <= now):
                     self._refold(name, target)
-
-            # A target that lapsed to no source leaves a dead journal no scan will visit.
-            for name in live - set(self._targets):
-                self._discard_dead_journal(name, self._journals[name])
 
             lapses = [target.lapses_at for target in self._targets.values() if target.lapses_at]
 
@@ -1698,6 +1686,12 @@ class TransportEvidence:
     def _ledger_invalidate(self, name: str) -> None:
         self.ledger.invalidate(name)
         self._ledger_epochs[name] = self._ledger_epochs.get(name, 0) + 1
+
+        if name not in self._targets:
+            journal = self._journals.get(name)
+
+            if journal is not None:
+                self._discard_dead_journal(name, journal)
 
     def _record(
         self,
