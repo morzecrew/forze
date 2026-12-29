@@ -745,13 +745,17 @@ class TransportEvidence:
                     if key[0] == owner
                 ]
 
-                if not writes:
-                    continue
+                if writes:
+                    for key, generation in writes:
+                        self._append_source(name, key, _MISSING, generation)
 
-                for key, generation in writes:
-                    self._append_source(name, key, _MISSING, generation)
+                    self._resync_live(name, before_facts, before_retained)
 
-                self._resync_live(name, before_facts, before_retained)
+                # A touched journal is dead if its target left; an untouched one if it resolves none.
+                dead = name not in self._targets if writes else before_facts is None
+
+                if dead:
+                    self._discard_dead_journal(name, journal)
 
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
@@ -777,13 +781,38 @@ class TransportEvidence:
                                 (key, facts.generation, attrs.evolve(source, retained=True))
                             )
 
-                if not writes:
-                    continue
+                if writes:
+                    for key, generation, value in writes:
+                        self._append_source(name, key, value, generation)
 
-                for key, generation, value in writes:
-                    self._append_source(name, key, value, generation)
+                    self._resync_live(name, before_facts, before_retained)
 
-                self._resync_live(name, before_facts, before_retained)
+                # A touched journal is dead if its target left; an untouched one if it resolves none.
+                dead = name not in self._targets if writes else before_facts is None
+
+                if dead:
+                    self._discard_dead_journal(name, journal)
+
+    def _discard_dead_journal(self, name: str, journal: _Journal) -> None:
+        """Drop *name*'s journal where no active transaction can restore a record."""
+
+        chains: list[_JournalRecord | None] = [
+            journal.facts,
+            *journal.fields.values(),
+            *journal.sources.values(),
+        ]
+
+        for tail in chains:
+            record = tail
+
+            while record is not None:
+                # An active record is what a rollback can restore; its chain is kept.
+                if record.state != "committed":
+                    return
+
+                record = record.prev
+
+        del self._journals[name]
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
