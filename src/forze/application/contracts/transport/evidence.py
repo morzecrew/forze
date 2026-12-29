@@ -736,7 +736,11 @@ class TransportEvidence:
         on is dropped from the ledger."""
 
         with self._lock:
-            for name, journal in list(self._journals.items()):
+            # A journal without a live target resolves no source: a target is materialized
+            # whenever any of its generations resolves one, so dead journals never enter here.
+            for name in list(self._targets):
+                journal = self._journals[name]
+
                 before_facts, before_retained = self._live_view(name)
                 writes = [
                     (key, facts.generation)
@@ -745,13 +749,11 @@ class TransportEvidence:
                     if key[0] == owner
                 ]
 
-                if not writes:
-                    continue
+                if writes:
+                    for key, generation in writes:
+                        self._append_source(name, key, _MISSING, generation)
 
-                for key, generation in writes:
-                    self._append_source(name, key, _MISSING, generation)
-
-                self._resync_live(name, before_facts, before_retained)
+                    self._resync_live(name, before_facts, before_retained)
 
     def forget_admitted(self, owner: Hashable) -> None:
         """Drop every admitted leg source *owner* holds, keeping the sources its connections
@@ -760,7 +762,11 @@ class TransportEvidence:
         it: nothing the tenant's client showed outlives the pool releasing it."""
 
         with self._lock:
-            for name, journal in list(self._journals.items()):
+            # A journal without a live target resolves no source: a target is materialized
+            # whenever any of its generations resolves one, so dead journals never enter here.
+            for name in list(self._targets):
+                journal = self._journals[name]
+
                 before_facts, before_retained = self._live_view(name)
                 writes: list[tuple[_SourceKey, object, object]] = []
 
@@ -777,13 +783,32 @@ class TransportEvidence:
                                 (key, facts.generation, attrs.evolve(source, retained=True))
                             )
 
-                if not writes:
-                    continue
+                if writes:
+                    for key, generation, value in writes:
+                        self._append_source(name, key, value, generation)
 
-                for key, generation, value in writes:
-                    self._append_source(name, key, value, generation)
+                    self._resync_live(name, before_facts, before_retained)
 
-                self._resync_live(name, before_facts, before_retained)
+    def _discard_dead_journal(self, name: str, journal: _Journal) -> None:
+        """Drop *name*'s journal where no active transaction can restore a record."""
+
+        chains: list[_JournalRecord | None] = [
+            journal.facts,
+            *journal.fields.values(),
+            *journal.sources.values(),
+        ]
+
+        for tail in chains:
+            record = tail
+
+            while record is not None:
+                # An active record is what a rollback can restore; its chain is kept.
+                if record.state != "committed" or record.owners:
+                    return
+
+                record = record.prev
+
+        del self._journals[name]
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -1661,6 +1686,12 @@ class TransportEvidence:
     def _ledger_invalidate(self, name: str) -> None:
         self.ledger.invalidate(name)
         self._ledger_epochs[name] = self._ledger_epochs.get(name, 0) + 1
+
+        if name not in self._targets:
+            journal = self._journals.get(name)
+
+            if journal is not None:
+                self._discard_dead_journal(name, journal)
 
     def _record(
         self,

@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Transport evidence forget scans stay bounded.** Forget scans live targets and their generations; a dead journal of committed ownerless records is discarded when a target drop settles (forget, commit, expiry, overflow), while active transactions and recoverable rollbacks keep theirs. Evidence is unchanged (#1302).
+
 - **A sealed SQLite store sealed under a key the key directory does not name is refused as `sqlite_store_unopenable`.** The store probe maps the keyring's key-id refusal to the store's own unopenable error and leaves the file untouched (#1248).
 
 - **YC retirement down-migration refuses unmapped folder-scoped rows.** Reverse-shaped `rekey_retirement_rows` calls refuse with `unmapped_scoped_row` and write nothing unless every folder-scoped row (any state) has a mapping or override; cutover docs cover writer quiescence and duplicate rows (#1283).
