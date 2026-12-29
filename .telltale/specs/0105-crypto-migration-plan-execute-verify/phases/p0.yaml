@@ -145,3 +145,8 @@ entries:
   note: |-
     PR #1307 separate docs finding on encryption.md:97 (codeant-ai) was genuine. The sentence said a process with floor_record=True records the reader-floor generation at startup, omitting that ContributedSecurityFloor.lifecycle_steps returns no steps when specs is None or the security_floor spec is not catalogued, so nothing reads/records the floor or refuses below it. Fixed docs-only: encryption.md now states the catalogued security_floor spec precondition and links security-floor.md, matching running-in-prod/security-floor.md. No src changes; suite-scoping rework untouched. Docs floors 160/165 (5 exempt) and docs snippets 565 blocks clean.
   by: forze-89
+- n: 32
+  at: "2026-12-29T06:37:15Z"
+  note: |-
+    PR #1307 universal docs round (A16) on head 9a7cda27e: reviewer r10 found the same catalogued-spec precondition gap in running-in-prod/crypto-migration.md:116. crypto-migration now states With floor_record=True and the security_floor spec catalogued in build_runtime(specs=...), the crypto.reader_floor startup step reads migration:deployment; without the catalogued spec the floor startup steps do not run, so nothing records or refuses, linking security-floor.md. Re-grep across pages/docs confirms every page describing the step running is qualified or links the authority (encryption.md qualified+link, security-floor.md documents no-catalogue behavior, postgres.md and crypto-cli.md qualified, errors.md is error reference linking runbook). Docs-only; no src/test changes; suite-scoping rework untouched. Docs floors 160/165 (5 exempt) and docs snippets 565 blocks clean.
+  by: forze-89
