@@ -720,6 +720,19 @@ def _execute(
             actor.fail()
             model.fail(actor_name)
 
+    if TARGET not in evidence._targets:
+        key = (len(sequence), sequence)
+
+        if TARGET in evidence._journals:
+            current = found.get("dead_journal")
+            if current is None or key < (current[0], current[1]):
+                found["dead_journal"] = (len(sequence), sequence, "target absent, journal present")
+
+        if _actual_ledger(evidence):
+            current = found.get("stale_ledger")
+            if current is None or key < (current[0], current[1]):
+                found["stale_ledger"] = (len(sequence), sequence, "target absent, ledger present")
+
 
 def test_transport_evidence_rollback_state_machine() -> None:
     found: dict[str, tuple[int, tuple[str, ...], str]] = {}
@@ -812,6 +825,18 @@ def test_transport_evidence_rollback_state_machine() -> None:
             "b:forget:y",
         )
     )  # field collapse: commit of a nested txn must keep the newest field per generation
+    @example(
+        (
+            "a:admit:x",
+            "a:begin",
+            "a:forget:x",
+            "b:begin",
+            "b:tenant:y",
+            "a:fail",
+            "a:forget:x",
+            "b:fail",
+        )
+    )  # #1306: rollback dormant-write interleaving leaves no dead journal or stale ledger
     def run(sequence: tuple[str, ...]) -> None:
         check(sequence)
 

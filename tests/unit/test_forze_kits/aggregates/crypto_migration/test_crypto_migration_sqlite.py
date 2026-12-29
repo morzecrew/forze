@@ -220,9 +220,7 @@ async def test_sqlite_store_identity_is_part_of_the_target_fingerprint(tmp_path:
         "approved-a", lambda row: {"status": "failed", "error": "boom"}
     )
     with pytest.raises(CoreException) as start_refused:
-        await store_b.start(
-            harness.ctx, CryptoMigrationStartRequestDTO(migration_id="approved-a")
-        )
+        await store_b.start(harness.ctx, CryptoMigrationStartRequestDTO(migration_id="approved-a"))
     assert start_refused.value.code == "crypto_migration.resume_target_mismatch"
     await harness.close()
 
