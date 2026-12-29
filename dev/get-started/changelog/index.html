@@ -29,7 +29,7 @@
       
       
       <link rel="icon" href="../../_images/forze-multicolor.png">
-      <meta name="generator" content="zensical-0.1.4">
+      <meta name="generator" content="zensical-0.1.7">
     
     
       
@@ -40,7 +40,7 @@
       
         
       
-      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.5cb9f1ba.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.eb881c21.min.css">
       
         
           
@@ -71,7 +71,7 @@
     
       <link rel="stylesheet" href="../../_stylesheets/hero.css">
     
-    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce((e,t)=>(e<<5)-e+t.charCodeAt(0),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
     
       
 
@@ -8046,7 +8046,7 @@
         
   
   
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11zM21.854 2.147l-10.94 10.939"/></svg>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-send" viewBox="0 0 24 24"><path d="M10.03 15.76a3 3 0 0 0-1.8-1.8l-5.71-2.08a1 1 0 0 1 .1-1.8l17-7a1 1 0 0 1 1.3 1.3l-7 17a1 1 0 0 1-1.86-.04zM20.7 3.3 9.34 14.66"/></svg>
   
   <span class="md-ellipsis">
     
@@ -12265,6 +12265,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Crypto reader generations get a durable rollback floor and fleet evidence.</strong> With <code>floor_record=True</code>, the <code>crypto.reader_floor</code> startup step raises the <code>migration:deployment</code> record before the first issue (rev-checked), refuses boot when this build's <code>CRYPTO_READER_GENERATION</code> or the configured <code>min_reader_generation</code> is below the stored floor, refuses startup when the write fails, and makes the keyring refuse an issue before the floor is recorded (order issue-capable startup hooks after <code>crypto.reader_floor</code>); fleet reports carry <code>crypto_reader_generation</code> (about 29 bytes per report, so raise <code>report_max_bytes</code> or pass <code>reader_generation=None</code> when near the cap) and <code>crypto_reader_generation_lifecycle_step</code> checks every serving member against the minimum, treating an empty wired view as unknown and running after the membership step when both are wired, with strict-policy refusals exemptable by target (#1249).</p>
+</li>
+<li>
 <p><strong>Sealed SQLite documents and counters can be re-sealed under a new master key.</strong> <code>forze_sqlite.reseal_sqlite_store(ctx, store="state")</code>, plus <code>reseal(cipher, lockable=None)</code> on <code>SqliteDocumentsFile</code> and <code>SqliteCountersFile</code>, re-encrypt the token key and every row under the current key in one transaction per file; rows that do not open are reported and left in place, and a missing file is not created (#1248).</p>
 </li>
 <li>
@@ -12292,6 +12295,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>Transport evidence forget scans stay bounded.</strong> Forget scans live targets and their generations; a dead journal of committed ownerless records is discarded when a target drop settles (forget, commit, expiry, overflow), while active transactions and recoverable rollbacks keep theirs. Evidence is unchanged (#1302).</p>
+</li>
 <li>
 <p><strong>A sealed SQLite store sealed under a key the key directory does not name is refused as <code>sqlite_store_unopenable</code>.</strong> The store probe maps the keyring's key-id refusal to the store's own unopenable error and leaves the file untouched (#1248).</p>
 </li>
@@ -12345,6 +12351,21 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </li>
 <li>
 <p><strong>Skipped HTTP admissions keep retained refusals, remapped or cross-lane destinations are re-judged, and transport-evidence rollbacks are commit-aware.</strong> A retained refusal clears only after an actual admission or close; a destination on a changed target or a service on another lane is judged on its actual lane; rollback journals every target, field and source write in a per-component chain owned by active transactions, commits top-level writes, marks only the rolling-back transaction's writes aborted, derives live state from the newest non-aborted record across masked pre-images, keeps committed writes' generation facts pinned and never relabels another transaction's committed generation or facts, recovers committed pre-images masked by failed writes, never crosses an incompatible dead generation, never leaves an empty target, and collapses settled committed journal chains to the live record so history and retained sources stay bounded by active transactions (#1262).</p>
+</li>
+<li>
+<p><strong>A failed transport-evidence transaction keeps evidence written by other actors or outside any transaction.</strong> Target existence follows live sources, derived writes never pin another transaction's generation, and overlapping failed transactions or a direct close keep the surviving leg or observation (#1290).</p>
+</li>
+<li>
+<p><strong>A transport-evidence rollback keeps the restored generation's committed overflow and lapse fields and restores an older resolved generation when the current one empties.</strong> Field lookup walks to that generation; forget, forget_admitted and refold expiry fallback restore it rather than orphan evidence (#1290).</p>
+</li>
+<li>
+<p><strong>Forgetting a transport-evidence owner clears its sources on every target generation, live or dormant, so a forgotten leg never returns when the current generation empties.</strong> Dormant-only changes leave live records untouched and roll back with their transaction (#1290).</p>
+</li>
+<li>
+<p><strong>Transport-evidence journal collapse keeps the newest committed field record of every generation that can still be restored.</strong> A rolled-back generation keeps its committed overflow latch and the ledger its <code>not_verified</code> limitation even when newer field records of another generation exist (#1290).</p>
+</li>
+<li>
+<p><strong>A transport-evidence transaction that restores a probe-capable source without an observation probes it again.</strong> A probe dropped while a transaction hid its target restarts on restoration, re-admission, or renewal, so the source no longer stays <code>not_run</code>/<code>not_verified</code>; tenant-routed sources and strict-alternative placeholders are never re-probed (#1301).</p>
 </li>
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
@@ -17723,7 +17744,7 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
       <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["search.highlight","navigation.footer","navigation.instant","navigation.instant.progress","navigation.tabs","navigation.sections","navigation.path","navigation.top","toc.follow","content.code.copy","content.code.select","content.code.annotate","content.tooltips"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"alias":true,"default":"latest","provider":"mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.ef37db6d.min.js"></script>
+      <script src="../../assets/javascripts/bundle.40ef154a.min.js"></script>
       
       
         <script src="../../_javascripts/theme.js"></script>

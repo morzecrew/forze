@@ -29,7 +29,7 @@
       
       
       <link rel="icon" href="../../_images/forze-multicolor.png">
-      <meta name="generator" content="zensical-0.1.4">
+      <meta name="generator" content="zensical-0.1.7">
     
     
       
@@ -40,7 +40,7 @@
       
         
       
-      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.5cb9f1ba.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.eb881c21.min.css">
       
         
           
@@ -71,7 +71,7 @@
     
       <link rel="stylesheet" href="../../_stylesheets/hero.css">
     
-    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce((e,t)=>(e<<5)-e+t.charCodeAt(0),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
     
       
 
@@ -5576,7 +5576,7 @@
         
   
   
-    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-send" viewBox="0 0 24 24"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11zM21.854 2.147l-10.94 10.939"/></svg>
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-send" viewBox="0 0 24 24"><path d="M10.03 15.76a3 3 0 0 0-1.8-1.8l-5.71-2.08a1 1 0 0 1 .1-1.8l17-7a1 1 0 0 1 1.3 1.3l-7 17a1 1 0 0 1-1.86-.04zM20.7 3.3 9.34 14.66"/></svg>
   
   <span class="md-ellipsis">
     
@@ -7491,9 +7491,48 @@ the old key until retired.</p>
 <p>Readers come before writers. Raise every reader — replicas, workers, the CLI, restore tooling,
 portability import and offline clients — to the target before any write issues it. Set
 <code>min_reader_generation</code> to the lowest generation every reader can read; wiring refuses an issue
-suite above it and refuses a build below it. Where a fleet is wired, its reported generation is
-the evidence; readers outside any fleet are covered by an <code>Exempt</code> with a reason, never assumed
-(reader-gate wiring and the fleet finding arrive with P3).</p>
+suite above it (<code>core.crypto.reader_generation_low</code>) and refuses a build below it.</p>
+<p>The written generation is durable. With <code>floor_record=True</code> and the <code>security_floor</code> spec
+catalogued in <code>build_runtime(specs=...)</code>, the <code>crypto.reader_floor</code> startup step reads the
+<code>migration:deployment</code> record in the security-floor spec before the first issue; without the
+catalogued spec the floor startup steps do not run, so nothing records or refuses (<a href="../security-floor/">Security
+floor</a>):</p>
+<ul>
+<li>when the highest generation of the configured whole and chunked issue suites is above the
+  stored value, it raises the record with a rev-checked write (the first issue of generation
+  <em>N</em> records <em>N</em>); an equal or lower generation is a no-op;</li>
+<li>a build whose <code>CRYPTO_READER_GENERATION</code>, or a configuration whose <code>min_reader_generation</code>, is
+  below the stored value refuses startup (<code>core.crypto.reader_generation_below_floor</code>), so a
+  binary rollback below the last written generation fails at boot rather than on a read;</li>
+<li>a failed write refuses startup (<code>core.crypto.reader_floor_write_failed</code>): no request path
+  writes the record, and no build issues a generation the record lacks.</li>
+<li>a floor store that seals its records with the keyring still records the floor: the floor's
+  own startup read and write may issue under that store's own keyring issue suite while every
+  other suite and task remains blocked until it finishes.</li>
+<li>a stored <code>migration:deployment</code> epoch that is not a JSON integer of at least 1 — a bool,
+  numeric string, float, null, object or array — refuses startup
+  (<code>core.crypto.reader_floor_invalid</code>) instead of being coerced.</li>
+<li>the keyring and the deterministic cipher refuse to issue before the step records the floor
+  (<code>core.crypto.reader_floor_pending</code>). An issue-capable startup hook waits for the gate with
+  <code>after=("crypto.reader_floor",)</code>, while required backend initialization still runs
+  before it; steps that depend on or require a capability of such a hook are ordered after the
+  gate too, and the ordering covers the full merged plan, including steps contributed by any
+  <code>LifecycleContributor</code>; a hook that does not wait fails startup before issuing any value.</li>
+</ul>
+<p>The record lives beside the security epoch in the same tenant-global floor store, but is its own
+<code>migration:</code> record: the operator-only raise rule governs <code>security_epoch</code> alone.</p>
+<p>Each replica publishes its reader generation in its fleet report under <code>crypto_reader_generation</code>
+(<code>fleet_membership_lifecycle_step</code> adds it by default, or wrap a custom report with
+<code>crypto_reader_generation_report</code>). Beside the membership step, run the lifecycle check
+<code>crypto_reader_generation_lifecycle_step(spec, minimum=...)</code>: it reports a <code>CryptoFinding</code>
+(<code>pass</code> when every serving member is at or above the minimum, <code>fail</code> naming any member below it
+or whose report is missing or malformed, <code>unknown</code> where no fleet is wired or its view has no
+members to judge yet). When both the membership step and this check are wired, the check runs
+after the membership step's first beat. Under a <code>CryptoPolicy</code> in <code>enforce</code> mode a production
+posture refuses a failing or unknown finding unless an <code>Exempt</code> names its target:
+<code>crypto:reader_generation</code> for the unknown fleet, or <code>crypto:reader_generation:&lt;member_id&gt;</code> for
+a named member. Readers outside any fleet are covered by an <code>Exempt</code> with a reason, never
+assumed.</p>
 <h2 id="dual-read-single-write">Dual read, single write<a class="headerlink" href="#dual-read-single-write" title="Permanent link">&para;</a></h2>
 <p>During the migration the policy lists the old and new suites under <code>read</code> and only the new one
 under <code>issue</code>; the directory names the old key as previous. Rewrites are in place, so no secret
@@ -7929,7 +7968,7 @@ meantime.</p>
       <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["search.highlight","navigation.footer","navigation.instant","navigation.instant.progress","navigation.tabs","navigation.sections","navigation.path","navigation.top","toc.follow","content.code.copy","content.code.select","content.code.annotate","content.tooltips"],"redirect":null,"search":"../../assets/javascripts/workers/search.719e0d91.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"alias":true,"default":"latest","provider":"mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.ef37db6d.min.js"></script>
+      <script src="../../assets/javascripts/bundle.40ef154a.min.js"></script>
       
       
         <script src="../../_javascripts/theme.js"></script>
