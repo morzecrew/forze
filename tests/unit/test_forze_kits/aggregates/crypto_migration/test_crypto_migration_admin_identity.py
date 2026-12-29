@@ -59,6 +59,40 @@ class _StrSub(str):
     pass
 
 
+class _StatefulStr(str):
+    def __new__(cls, value: str, store: str) -> _StatefulStr:
+        instance = super().__new__(cls, value)
+        instance.store = store
+        return instance
+
+
+class _HookedStatefulStr(_StatefulStr):
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"store": self.store}
+
+
+class _StatefulDate(date):
+    def __new__(cls, value: date, store: str) -> _StatefulDate:
+        instance = super().__new__(cls, value.year, value.month, value.day)
+        instance.store = store
+        return instance
+
+
+class _HookedStatefulDate(_StatefulDate):
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"store": self.store}
+
+
+class _StatefulPath(Path):
+    __slots__ = ("store",)
+
+    def __init__(self, *args: Any, store: str) -> None:
+        super().__init__(*args)
+        self.store = store
+
+
 @attrs.define(slots=True)
 class _AttrsSlotted:
     shape: str
@@ -475,6 +509,7 @@ _EDGE_REFUSAL_KINDS = (
     "hook_class_callable_attribute_error",
     "nested_hook_property_attribute_error",
     "nested_hook_descriptor_attribute_error",
+    "nested_stateful_leaf_subclass",
 )
 
 
@@ -497,6 +532,10 @@ _SPECIAL_LEAF_SPECS = (
     ("ip", IPv4Address("127.0.0.1")),
     ("url", Url("https://example.com/a")),
     ("str_sub", _StrSub("abc")),
+    ("hooked_state_str_primary", _HookedStatefulStr("db", "primary")),
+    ("hooked_state_str_archive", _HookedStatefulStr("db", "archive")),
+    ("hooked_state_date_primary", _HookedStatefulDate(date(2026, 1, 2), "primary")),
+    ("hooked_state_date_archive", _HookedStatefulDate(date(2026, 1, 2), "archive")),
 )
 
 _LEAF_SPECS = st.one_of(
@@ -663,6 +702,8 @@ def _edge_refusal_admin(kind: str, payload: Any) -> Any:
         return _AttrsSlotted(shape="x", payload=_HookedPropertyRaisesAttrs(store="state"))
     if kind == "nested_hook_descriptor_attribute_error":
         return _AttrsSlotted(shape="x", payload=_HookedDescriptorRaisesAttrs(store="state"))
+    if kind == "nested_stateful_leaf_subclass":
+        return _AttrsSlotted(shape="x", payload=_StatefulStr("db", "primary"))
     raise AssertionError(kind)
 
 
@@ -1101,6 +1142,33 @@ def test_a14_hook_attribute_errors_are_refused_fail_closed() -> None:
     ]
     for admin in nested_admins:
         _assert_refused(admin, path="admin.payload")
+
+
+def test_leaf_subclass_state_and_identity_hooks_are_never_dropped() -> None:
+    primary = _AttrsSlotted(shape="x", payload=_HookedStatefulStr("db", "primary"))
+    archive = _AttrsSlotted(shape="x", payload=_HookedStatefulStr("db", "archive"))
+    assert _fingerprint(primary) != _fingerprint(archive)
+
+    date_primary = _AttrsSlotted(
+        shape="x", payload=_HookedStatefulDate(date(2026, 1, 2), "primary")
+    )
+    date_archive = _AttrsSlotted(
+        shape="x", payload=_HookedStatefulDate(date(2026, 1, 2), "archive")
+    )
+    assert _fingerprint(date_primary) != _fingerprint(date_archive)
+
+    for payload in (
+        _StatefulStr("db", "primary"),
+        _StatefulStr("db", "archive"),
+        _StatefulDate(date(2026, 1, 2), "primary"),
+        _StatefulPath("alpha", store="primary"),
+        _StatefulPath("alpha", store="archive"),
+    ):
+        _assert_refused(_AttrsSlotted(shape="x", payload=payload), path="admin.payload")
+
+    assert _fingerprint(_AttrsSlotted(shape="x", payload=_StrSub("db"))) != _fingerprint(
+        _AttrsSlotted(shape="x", payload="db")
+    )
 
 
 # Byte-compat pins captured before replacing the A12 walker; existing surfaces are unedited.
