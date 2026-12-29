@@ -1,16 +1,19 @@
 """SQLite dependency module and lifecycle step."""
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Any, Final, final
 
 import attrs
 
 from forze.application.contracts.counter import CounterAdminDepKey, CounterDepKey, CounterSpec
 from forze.application.contracts.crypto import (
+    PLAINTEXT_REJECTED_CODE,
     BytesCipherPort,
     KeyManagementDepKey,
+    KeyRef,
     KeyringDepKey,
     LockableKeyManagementPort,
+    SuiteId,
     plaintext_gate,
 )
 from forze.application.contracts.deps import DepKey, Deps, DepsModule, merge_deps, routed_constant
@@ -31,12 +34,18 @@ from forze.application.execution import ExecutionContext
 from forze.application.execution.domain import domain_dispatcher_provider
 from forze.application.execution.lifecycle.builtin import ClientShutdownHook
 from forze.application.execution.series import series_engine
+from forze.application.integrations.crypto import (
+    UnreadableItem,
+    VerifyReport,
+    observe_envelopes,
+)
+from forze.application.integrations.crypto.census import classify
 from forze.application.integrations.document import DocumentCache
 from forze.application.integrations.document.cache import shared_fill_registry
-from forze.application.integrations.series import SeriesEngine
-from forze.base.exceptions import exc
+from forze.application.integrations.series import SeriesEngine, unopenable
+from forze.base.exceptions import CoreException, exc
 
-from ...adapters.counters import SqliteCounter, SqliteCountersFile
+from ...adapters.counters import SqliteCounter, SqliteCountersFile, _check_counter_payload
 from ...adapters.documents import (
     SqliteDocumentAdapter,
     SqliteDocumentsFile,
@@ -46,7 +55,14 @@ from ...adapters.documents import (
 from ...adapters.series import SqliteSeriesFile
 from ...adapters.txmanager import SqliteTxManager
 from ...kernel.client import SqliteClient, safe_file_stem
-from ...kernel.sealed import ResealReport
+from ...kernel.payload import decode_payload
+from ...kernel.sealed import (
+    ROW_UNREADABLE_CODE,
+    STORE_UNOPENABLE_CODE,
+    TOKEN_KEY_SIZE,
+    ResealReport,
+    ref_id,
+)
 
 # ----------------------- #
 
@@ -160,6 +176,248 @@ async def reseal_sqlite_store(context: ExecutionContext, *, store: str = "state"
         resealed=documents_report.resealed + counters_report.resealed,
         unreadable=documents_report.unreadable + counters_report.unreadable,
     )
+
+
+# ....................... #
+
+
+def _row_unopenable(error: BaseException) -> bool:
+    """Whether a row's decrypt failure says the row itself does not open."""
+
+    return unopenable(error) or getattr(error, "code", None) == "core.crypto.key_id_unauthorized"
+
+
+async def verify_sqlite_store(
+    context: ExecutionContext,
+    *,
+    store: str = "state",
+    suites: Collection[SuiteId],
+    key: KeyRef,
+) -> VerifyReport:
+    """Read-only census of a store's documents, counters and token keys against a target.
+
+    Writes nothing: a missing file is skipped and existing files are opened only in read-only
+    transactions. Each token key, document row and counter row is classified into the envelope
+    census and decrypted, so a row under the old key shows as ``off_target`` and a damaged or
+    undecodable row is listed by its ref hex and error code.
+
+    :param context: The execution context holding the SQLite client and keyring.
+    :param store: The store's file stem.
+    :param suites: The suites every envelope must name.
+    :param key: The key every envelope must name; a ``None`` version accepts any version.
+    """
+
+    cipher, _ = _keys(context, f"SQLite store {store!r}")
+    client = context.deps.provide(SqliteClientDepKey)
+    documents = documents_file(client, store)
+    counters = counters_file(client, store)
+    read = 0
+    unreadable: list[UnreadableItem] = []
+    plaintext: list[UnreadableItem] = []
+
+    with observe_envelopes() as census:
+        for file, kind in ((documents, "documents"), (counters, "counters")):
+            if not file.path.exists():
+                continue
+
+            async with file.transaction(read_only=True):
+                sealed = await file.sealed_key()
+
+                if sealed is None:
+                    continue
+
+                token_surface = f"{file.stem}:token_key"
+                census.reader(token_surface, cipher)
+                key_obs = classify(token_surface, sealed)
+                census.count(token_surface, key_obs)
+                read += 1
+                token_key: bytes | None = None
+
+                if key_obs == "plaintext":
+                    plaintext.append(UnreadableItem(id=token_surface, code=PLAINTEXT_REJECTED_CODE))
+                else:
+                    try:
+                        opened = await cipher.decrypt(
+                            sealed, tenant=None, aad=file.aad("token_key")
+                        )
+
+                    except CoreException as error:
+                        if not _row_unopenable(error):
+                            raise
+                        unreadable.append(
+                            UnreadableItem(
+                                id=token_surface,
+                                code=getattr(error, "code", ROW_UNREADABLE_CODE),
+                            )
+                        )
+                    else:
+                        if len(opened) != TOKEN_KEY_SIZE:
+                            unreadable.append(
+                                UnreadableItem(id=token_surface, code=STORE_UNOPENABLE_CODE)
+                            )
+                        else:
+                            token_key = opened
+
+                if kind == "documents":
+                    rows = await file.fetch(
+                        lambda conn: conn.execute(
+                            "SELECT spec, ref, blob FROM documents ORDER BY spec, ref"
+                        ).fetchall()
+                    )
+
+                    for spec, ref, blob in rows:
+                        surface = spec if isinstance(spec, str) else repr(spec)
+                        ref_text = ref.hex() if isinstance(ref, bytes) else repr(ref)
+                        census.reader(surface, cipher)
+                        read += 1
+
+                        if (
+                            not isinstance(spec, str)
+                            or not isinstance(ref, bytes)
+                            or not isinstance(blob, bytes)
+                        ):
+                            unreadable.append(UnreadableItem(id=ref_text, code=ROW_UNREADABLE_CODE))
+                            continue
+
+                        observation = classify(surface, blob)
+                        census.count(surface, observation)
+
+                        if observation == "plaintext":
+                            plaintext.append(
+                                UnreadableItem(id=ref_text, code=PLAINTEXT_REJECTED_CODE)
+                            )
+                            continue
+
+                        if token_key is None:
+                            unreadable.append(UnreadableItem(id=ref_text, code=ROW_UNREADABLE_CODE))
+                            continue
+
+                        try:
+                            record_id = ref_id(token_key, spec, ref)
+
+                        except Exception as error:
+                            if (
+                                not isinstance(error, ValueError)
+                                and type(error).__name__ != "InvalidTag"
+                            ):
+                                raise
+                            unreadable.append(UnreadableItem(id=ref_text, code=ROW_UNREADABLE_CODE))
+                            continue
+
+                        try:
+                            payload = await cipher.decrypt(
+                                blob,
+                                tenant=None,
+                                aad=file.aad("doc", spec, str(record_id)),
+                            )
+
+                        except CoreException as error:
+                            if not _row_unopenable(error):
+                                raise
+                            unreadable.append(
+                                UnreadableItem(
+                                    id=ref_text,
+                                    code=getattr(error, "code", ROW_UNREADABLE_CODE),
+                                )
+                            )
+                            continue
+
+                        try:
+                            decode_payload(payload)
+
+                        except ValueError:
+                            unreadable.append(UnreadableItem(id=ref_text, code=ROW_UNREADABLE_CODE))
+                else:
+                    rows = await file.fetch(
+                        lambda conn: conn.execute(
+                            "SELECT spec, ref, blob FROM counters ORDER BY spec, ref"
+                        ).fetchall()
+                    )
+
+                    for spec, ref, blob in rows:
+                        surface = (
+                            f"counters:{spec}" if isinstance(spec, str) else f"counters:{spec!r}"
+                        )
+                        ref_text = ref.hex() if isinstance(ref, bytes) else repr(ref)
+                        census.reader(surface, cipher)
+                        read += 1
+
+                        if (
+                            not isinstance(spec, str)
+                            or not isinstance(ref, bytes)
+                            or not isinstance(blob, bytes)
+                        ):
+                            unreadable.append(UnreadableItem(id=ref_text, code=ROW_UNREADABLE_CODE))
+                            continue
+
+                        observation = classify(surface, blob)
+                        census.count(surface, observation)
+
+                        if observation == "plaintext":
+                            plaintext.append(
+                                UnreadableItem(id=ref_text, code=PLAINTEXT_REJECTED_CODE)
+                            )
+                            continue
+
+                        try:
+                            payload = await cipher.decrypt(
+                                blob,
+                                tenant=None,
+                                aad=file.aad("counter", spec, ref.hex()),
+                            )
+
+                        except CoreException as error:
+                            if not _row_unopenable(error):
+                                raise
+                            unreadable.append(
+                                UnreadableItem(
+                                    id=ref_text,
+                                    code=getattr(error, "code", ROW_UNREADABLE_CODE),
+                                )
+                            )
+                            continue
+
+                        try:
+                            _check_counter_payload(payload)
+
+                        except ValueError:
+                            unreadable.append(UnreadableItem(id=ref_text, code=ROW_UNREADABLE_CODE))
+
+    return VerifyReport(
+        suites=frozenset(suites),
+        key=key,
+        read=read,
+        unreadable_items=tuple(unreadable),
+        envelopes=census.envelopes,
+        plaintext=census.plaintext.total(),
+        plaintext_items=tuple(plaintext),
+        hooked=bool(census.surfaces),
+        synthetic=census.synthetic,
+    )
+
+
+@final
+@attrs.define(slots=True, kw_only=True)
+class SqliteStoreAdmin:
+    """App-supplied admin for a :class:`~forze_kits.aggregates.crypto_migration.SqliteSurface`."""
+
+    store: str = "state"
+
+    async def reseal(self, context: ExecutionContext) -> ResealReport:
+        """Re-seal the store's documents and counters files under the keyring's current key."""
+
+        return await reseal_sqlite_store(context, store=self.store)
+
+    async def verify(
+        self,
+        context: ExecutionContext,
+        *,
+        suites: Collection[SuiteId],
+        key: KeyRef,
+    ) -> VerifyReport:
+        """Verify the store's documents, counters and token keys under *suites* and *key*."""
+
+        return await verify_sqlite_store(context, store=self.store, suites=suites, key=key)
 
 
 # ....................... #

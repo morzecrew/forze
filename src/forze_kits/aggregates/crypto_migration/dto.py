@@ -120,7 +120,7 @@ class CryptoMigrationEnvelopeCountDTO(BaseDTO):
 class CryptoMigrationVerifySurfaceDTO(BaseDTO):
     name: str
     surface_class: Literal["rewrite", "expiry", "no_path"]
-    verifier: Literal["verify_documents", "verify_objects", "none"] = "none"
+    verifier: Literal["verify_documents", "verify_objects", "verify_sqlite", "none"] = "none"
     passed: bool
     failures: list[str] = Field(default_factory=list)
     envelopes: list[CryptoMigrationEnvelopeCountDTO] = Field(default_factory=list)

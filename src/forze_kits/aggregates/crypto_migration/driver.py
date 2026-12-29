@@ -85,6 +85,7 @@ from .surfaces import (
     NoPathSurface,
     ObjectSurface,
     SeriesSurface,
+    SqliteSurface,
     SurfaceClass,
 )
 
@@ -208,6 +209,8 @@ def _surface_config(surface: CryptoMigrationSurface) -> dict[str, Any]:
         )
     elif isinstance(surface, SeriesSurface):
         config.update(kind="series", chunk_size=surface.chunk_size)
+    elif isinstance(surface, SqliteSurface):
+        config.update(kind="sqlite")
     elif isinstance(surface, ExpirySurface):
         config.update(
             kind="expiry",
@@ -406,7 +409,7 @@ class CryptoMigrationDriver:
                     )
                 )
 
-            elif isinstance(surface, SeriesSurface):
+            elif isinstance(surface, (SeriesSurface, SqliteSurface)):
                 planned.append(
                     CryptoMigrationSurfacePlanDTO(
                         name=surface.name,
@@ -704,6 +707,56 @@ class CryptoMigrationDriver:
                         observed_at=now,
                         expires_at=expires_at,
                         limitation=True,
+                    )
+                )
+
+            elif isinstance(surface, SqliteSurface):
+                report = await retry(
+                    lambda surface=surface: surface.admin.verify(
+                        ctx, suites=self.suites, key=self.key
+                    )
+                )
+                pending_evidence.append(
+                    verify_evidence(
+                        surface.name,
+                        report,
+                        target_suite=target_suite,
+                        observed_at=now,
+                        expires_at=expires_at,
+                    )
+                )
+                results.append(
+                    CryptoMigrationVerifySurfaceDTO(
+                        name=surface.name,
+                        surface_class=SurfaceClass.REWRITE.value,
+                        verifier="verify_sqlite",
+                        passed=report.passed,
+                        failures=list(report.failures),
+                        envelopes=[
+                            CryptoMigrationEnvelopeCountDTO(
+                                suite=entry.suite,
+                                key_id=entry.key_id,
+                                key_version=entry.key_version,
+                                count=count,
+                            )
+                            for entry, count in report.envelopes.items()
+                        ],
+                        read=report.read,
+                        new=report.new,
+                        gone=report.gone,
+                        unread=list(report.unread),
+                        unreadable_items=[
+                            CryptoMigrationUnreadableDTO(id=item.id, code=item.code)
+                            for item in report.unreadable_items
+                        ],
+                        plaintext=report.plaintext,
+                        plaintext_items=[
+                            CryptoMigrationUnreadableDTO(id=item.id, code=item.code)
+                            for item in report.plaintext_items
+                        ],
+                        off_target=report.off_target,
+                        unobserved=report.unobserved,
+                        synthetic=report.synthetic,
                     )
                 )
 
@@ -1179,7 +1232,7 @@ class CryptoMigrationDriver:
         async def run_one(name: str, surface: CryptoMigrationSurface) -> None:
             nonlocal finished
             async with semaphore:
-                await self._execute_surface(store, migration_id, name, surface, retry)
+                await self._execute_surface(store, migration_id, name, surface, retry, ctx=ctx)
             finished += 1
             await self._safe_report(reporter, finished / total, name)
 
@@ -1300,6 +1353,8 @@ class CryptoMigrationDriver:
         name: str,
         surface: CryptoMigrationSurface,
         retry: Any,
+        *,
+        ctx: ExecutionContext | None = None,
     ) -> None:
         row = await store.find_migration(migration_id)
 
@@ -1353,6 +1408,7 @@ class CryptoMigrationDriver:
 
         report = None
         series_report = None
+        sqlite_report = None
 
         if isinstance(surface, DocumentSurface):
             if surface.command is None or surface.to_update is None:
@@ -1402,10 +1458,32 @@ class CryptoMigrationDriver:
 
             series_report = await retry(_series)
 
+        elif isinstance(surface, SqliteSurface):
+            sqlite_report = await retry(lambda: surface.admin.reseal(ctx))
+
         else:
             return
 
-        if is_series := isinstance(surface, SeriesSurface):
+        if isinstance(surface, SqliteSurface):
+            if sqlite_report is None:
+                raise exc.internal(
+                    f"SQLite surface {name!r} returned no report",
+                    code="crypto_migration.sqlite_report_missing",
+                )
+            checkpoint = state.checkpoint
+            rewritten = base.rewritten + sqlite_report.resealed
+            skipped = base.skipped_missing
+            contended = base.contended
+            unchanged = base.unchanged
+            superseded = base.superseded
+            unreadable = [
+                *base.unreadable_items,
+                *(
+                    UnreadableItemState(id=entry.ref_hex, code=entry.code)
+                    for entry in sqlite_report.unreadable
+                ),
+            ]
+        elif isinstance(surface, SeriesSurface):
             if series_report is None:
                 raise exc.internal(
                     f"Series surface {name!r} returned no report",
@@ -1443,7 +1521,6 @@ class CryptoMigrationDriver:
                     for entry in report.unreadable_items
                 ),
             ]
-        del is_series
 
         def finish(latest: CryptoMigrationRecord) -> dict[str, Any]:
             surfaces = []
