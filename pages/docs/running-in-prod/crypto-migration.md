@@ -113,8 +113,11 @@ portability import and offline clients — to the target before any write issues
 `min_reader_generation` to the lowest generation every reader can read; wiring refuses an issue
 suite above it (`core.crypto.reader_generation_low`) and refuses a build below it.
 
-The written generation is durable. With `floor_record=True`, the `crypto.reader_floor` startup
-step reads the `migration:deployment` record in the security-floor spec before the first issue:
+The written generation is durable. With `floor_record=True` and the `security_floor` spec
+catalogued in `build_runtime(specs=...)`, the `crypto.reader_floor` startup step reads the
+`migration:deployment` record in the security-floor spec before the first issue; without the
+catalogued spec the floor startup steps do not run, so nothing records or refuses ([Security
+floor](security-floor.md)):
 
 - when the highest generation of the configured whole and chunked issue suites is above the
   stored value, it raises the record with a rev-checked write (the first issue of generation
