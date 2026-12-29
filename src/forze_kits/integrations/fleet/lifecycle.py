@@ -28,7 +28,7 @@ from forze.base.crypto import CRYPTO_READER_GENERATION
 from forze.base.exceptions import exc
 from forze.base.primitives import StrKey, instance_id
 
-from .reader_generation import crypto_reader_generation_report
+from .reader_generation import _membership_capability, crypto_reader_generation_report
 
 if TYPE_CHECKING:
     from forze.application.execution import ExecutionContext
@@ -246,6 +246,7 @@ def fleet_membership_lifecycle_step(
             on_stop=on_stop,
             linger_for=linger_for,
         ),
+        provides=(_membership_capability(spec),),
         depends_on=depends_on,
         requires_long_running=True,
     )

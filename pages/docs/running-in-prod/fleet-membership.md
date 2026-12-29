@@ -34,8 +34,10 @@ on its first beat: raise `report_max_bytes` or pass `reader_generation=None` to 
 publishing. The key is never dropped implicitly. The check beside it,
 `crypto_reader_generation_lifecycle_step`, judges the fleet's
 reported reader generations against a minimum at startup and reports `pass`, `fail` naming a
-member below it, or `unknown` where no fleet is wired; under an enforcing crypto policy a
-production posture refuses those findings unless an `Exempt` names the target
+member below it, or `unknown` where no fleet is wired or its view has no members to judge yet;
+when both steps are wired the check runs after the membership step's first beat. Under an
+enforcing crypto policy a production posture refuses those findings unless an `Exempt` names
+the target
 ([Reader rollout](crypto-migration.md#reader-rollout-and-the-minimum-generation)).
 
 ## Join the fleet

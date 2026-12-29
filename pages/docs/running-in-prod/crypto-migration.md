@@ -127,6 +127,10 @@ step reads the `migration:deployment` record in the security-floor spec before t
 - a stored `migration:deployment` epoch that is not a JSON integer of at least 1 — a bool,
   numeric string, float, null, object or array — refuses startup
   (`core.crypto.reader_floor_invalid`) instead of being coerced.
+- the keyring and the deterministic cipher refuse to issue before the step records the floor
+  (`core.crypto.reader_floor_pending`). An issue-capable startup hook waits for the gate with
+  `after=("crypto.reader_floor",)`, while required backend initialization still runs
+  before it; a hook that does not wait fails startup before issuing any value.
 
 The record lives beside the security epoch in the same tenant-global floor store, but is its own
 `migration:` record: the operator-only raise rule governs `security_epoch` alone.
@@ -136,11 +140,13 @@ Each replica publishes its reader generation in its fleet report under `crypto_r
 `crypto_reader_generation_report`). Beside the membership step, run the lifecycle check
 `crypto_reader_generation_lifecycle_step(spec, minimum=...)`: it reports a `CryptoFinding`
 (`pass` when every serving member is at or above the minimum, `fail` naming any member below it
-or whose report is missing or malformed, `unknown` where no fleet is wired). Under a
-`CryptoPolicy` in `enforce` mode a production posture refuses a failing or unknown finding unless
-an `Exempt` names its target: `crypto:reader_generation` for the unknown fleet, or
-`crypto:reader_generation:<member_id>` for a named member. Readers outside any fleet are covered
-by an `Exempt` with a reason, never assumed.
+or whose report is missing or malformed, `unknown` where no fleet is wired or its view has no
+members to judge yet). When both the membership step and this check are wired, the check runs
+after the membership step's first beat. Under a `CryptoPolicy` in `enforce` mode a production
+posture refuses a failing or unknown finding unless an `Exempt` names its target:
+`crypto:reader_generation` for the unknown fleet, or `crypto:reader_generation:<member_id>` for
+a named member. Readers outside any fleet are covered by an `Exempt` with a reason, never
+assumed.
 
 ## Dual read, single write
 

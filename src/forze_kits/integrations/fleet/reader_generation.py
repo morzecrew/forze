@@ -5,8 +5,9 @@ its fleet report under :data:`CRYPTO_READER_GENERATION_KEY`. Beside the membersh
 lifecycle check judges the fleet view against the deployment's minimum reader generation: it
 passes when every serving member reports a generation at or above the minimum, fails naming
 each member below it (or whose report is missing or malformed), and is unknown when no fleet
-is wired. Under an enforcing :class:`~forze.application.contracts.crypto.CryptoPolicy` the
-findings escalate like other crypto findings, so a production posture refuses them unless an
+is wired or its view has no members to judge. Under an enforcing
+:class:`~forze.application.contracts.crypto.CryptoPolicy` the findings escalate like other
+crypto findings, so a production posture refuses them unless an
 :class:`~forze.application.execution.posture.Exempt` names their target.
 """
 
@@ -50,6 +51,10 @@ CRYPTO_READER_GENERATION_STEP: Final = "crypto_reader_generation"
 
 def _positive_generation(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _membership_capability(spec: FleetSpec) -> str:
+    return f"fleet.membership:{spec.name}"
 
 
 def crypto_reader_generation_target(member_id: str | None = None) -> str:
@@ -102,12 +107,13 @@ def crypto_reader_generation_findings(
 ) -> tuple[CryptoFinding, ...]:
     """Judge *view* against *minimum* and return the findings.
 
-    A ``None`` view (no fleet wired) yields one ``unknown`` finding (``no_reporter``). Otherwise
-    every serving member is judged (the view's members when none is serving): a member whose
-    report lacks a positive integer ``crypto_reader_generation``, or reports one below
-    *minimum*, yields one ``fail`` finding naming that member in :attr:`CryptoFinding.component`
-    with reason ``parameter_mismatch``. When every judged member is at or above *minimum* the
-    result is one ``pass`` finding (``satisfied``) with no component.
+    A ``None`` view (no fleet wired) or an empty view (no member to judge yet) yields one
+    ``unknown`` finding (``no_reporter``). Otherwise every serving member is judged (the view's
+    members when none is serving): a member whose report lacks a positive integer
+    ``crypto_reader_generation``, or reports one below *minimum*, yields one ``fail`` finding
+    naming that member in :attr:`CryptoFinding.component` with reason ``parameter_mismatch``.
+    When every judged member is at or above *minimum* the result is one ``pass`` finding
+    (``satisfied``) with no component.
 
     :param view: The fleet view, or ``None`` when no fleet is wired.
     :param minimum: The lowest reader generation the deployment requires.
@@ -133,6 +139,17 @@ def crypto_reader_generation_findings(
 
     serving = [member for member in view.members if member.state == "serving"]
     judged = serving if serving else list(view.members)
+
+    if not judged:
+        return (
+            CryptoFinding(
+                requirement=requirement,
+                status="unknown",
+                reason="no_reporter",
+                component=None,
+            ),
+        )
+
     failures: list[CryptoFinding] = []
 
     for member in judged:
@@ -248,11 +265,13 @@ def crypto_reader_generation_lifecycle_step(
     At startup the step reads the fleet *spec* names (no view when no fleet is wired) and
     reports a :class:`~forze.application.contracts.crypto.CryptoFinding`: ``pass`` when every
     serving member is at or above *minimum*, ``fail`` naming each member below it (or whose
-    report is missing or malformed), and ``unknown`` when no fleet is wired. Under a
-    :class:`~forze.application.contracts.crypto.CryptoPolicy` in ``enforce`` mode the failing
-    and unknown findings become wiring findings and a production *posture* refuses them unless
-    an :class:`~forze.application.execution.posture.Exempt` names their target (see
-    :func:`crypto_reader_generation_target`); without a posture they are refused directly.
+    report is missing or malformed), and ``unknown`` when no fleet is wired or its view has no
+    members to judge. When the fleet membership step is wired too, this step runs after its
+    first beat. Under a :class:`~forze.application.contracts.crypto.CryptoPolicy` in
+    ``enforce`` mode the failing and unknown findings become wiring findings and a production
+    *posture* refuses them unless an :class:`~forze.application.execution.posture.Exempt` names
+    their target (see :func:`crypto_reader_generation_target`); without a posture they are
+    refused directly.
 
     :param spec: The fleet whose members' reports are judged.
     :param minimum: The lowest reader generation the deployment requires; the value configured
@@ -274,4 +293,5 @@ def crypto_reader_generation_lifecycle_step(
         id=step_id,
         startup=_ReaderGenerationStartup(spec=spec, minimum=minimum, posture=posture),
         depends_on=depends_on,
+        after=(_membership_capability(spec),),
     )

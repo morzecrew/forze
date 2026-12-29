@@ -69,6 +69,9 @@ SECURITY_FLOOR_REFRESH_STEP: Final = "crypto.security_floor_refresh"
 READER_FLOOR_STEP: Final = "crypto.reader_floor"
 """The startup step recording the deployment's written reader generation."""
 
+READER_FLOOR_CAPABILITY: Final = "crypto.reader_floor"
+"""The capability that lets issue-capable startup hooks wait for the reader-floor step."""
+
 READER_FLOOR_NAME: Final = migration_floor_name("deployment")
 """The migration floor record guarding the deployment's readers."""
 
@@ -742,12 +745,14 @@ class _FloorStartup(LifecycleHook):
     state: SecurityFloorState
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
+        self.state._reset_reader_floor()
         self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
 
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class _ReaderFloorStartup(LifecycleHook):
+    state: SecurityFloorState
     min_reader_generation: int
     issue_reader_generation: int
 
@@ -757,6 +762,7 @@ class _ReaderFloorStartup(LifecycleHook):
             min_reader_generation=self.min_reader_generation,
             issue_reader_generation=self.issue_reader_generation,
         )
+        self.state._record_reader_floor()
 
 
 @final
@@ -823,8 +829,17 @@ class ContributedSecurityFloor(SecurityFloorState):
             return ()
 
         # After every client the plan starts, so the store the record lives in is up even when
-        # waves run concurrently; the floor step provides nothing, so this adds no cycle.
-        provided = {cap for step in plan.graph.steps.values() for cap in step.provides}
+        # waves run concurrently. A step that already waits for the reader-floor gate is not
+        # a prerequisite of the floor: excluding it avoids a cycle when an issue-capable hook
+        # names the gate.
+        provided = {
+            cap
+            for step in plan.graph.steps.values()
+            if READER_FLOOR_STEP not in step.depends_on
+            and READER_FLOOR_CAPABILITY not in step.after
+            for cap in step.provides
+        }
+        self._require_reader_floor()
         steps = [
             LifecycleStep(
                 id=SECURITY_FLOOR_STEP,
@@ -835,9 +850,11 @@ class ContributedSecurityFloor(SecurityFloorState):
             LifecycleStep(
                 id=READER_FLOOR_STEP,
                 startup=_ReaderFloorStartup(
+                    state=self,
                     min_reader_generation=self.min_reader_generation,
                     issue_reader_generation=self.issue_reader_generation,
                 ),
+                provides=(READER_FLOOR_CAPABILITY,),
                 depends_on=(SECURITY_FLOOR_STEP,),
             ),
         ]

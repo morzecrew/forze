@@ -13,6 +13,7 @@ from forze.application.contracts.crypto import (
     AesGcmAead,
     CryptoPolicy,
     KeyRef,
+    KeyringDepKey,
     StaticKeyDirectory,
     migration_floor_name,
 )
@@ -20,6 +21,7 @@ from forze.application.contracts.crypto.floor import (
     floor_record_id,
     security_floor_contributions,
 )
+from forze.application.contracts.execution import LifecycleStep
 from forze.application.execution import (
     CryptoDepsModule,
     DeploymentProfile,
@@ -67,6 +69,7 @@ def _runtime(
     min_reader_generation: int = 1,
     floor_record: bool = True,
     specs: bool = True,
+    lifecycle_steps: tuple[LifecycleStep, ...] = (),
 ) -> ExecutionRuntime:
     return build_runtime(
         (
@@ -82,6 +85,7 @@ def _runtime(
         ),
         specs=security_floor_contributions() if specs else None,
         deployment=DeploymentProfile.SERVERLESS,
+        lifecycle_steps=lifecycle_steps,
     )
 
 
@@ -284,6 +288,57 @@ class TestWriteGate:
 
         record = await _stored(state)
         assert record is not None and (record.epoch, record.rev) == (2, 2)
+
+
+class TestStartupOrder:
+    async def test_an_issue_before_the_reader_floor_gate_is_refused(self, state: MockState) -> None:
+        issued: list[bytes] = []
+
+        async def issue_early(ctx: Any) -> None:
+            ring = ctx.deps.provide(KeyringDepKey)
+            issued.append(await ring.encrypt(b"x", tenant=None))
+
+        step = LifecycleStep(id="seed", startup=issue_early, provides=("seed.capability",))
+        runtime = _runtime(
+            state,
+            v2=True,
+            min_reader_generation=2,
+            lifecycle_steps=(step,),
+        )
+
+        with pytest.raises(CoreException) as caught:
+            async with _run(runtime) as _:
+                pass
+
+        assert _code(caught) == "core.crypto.reader_floor_pending"
+        assert issued == []
+        assert await _stored(state) is None
+
+    async def test_an_issue_capable_hook_waits_for_the_reader_floor_gate(
+        self, state: MockState
+    ) -> None:
+        issued: list[bytes] = []
+
+        async def issue_after_floor(ctx: Any) -> None:
+            ring = ctx.deps.provide(KeyringDepKey)
+            issued.append(await ring.encrypt(b"x", tenant=None))
+
+        step = LifecycleStep(
+            id="seed",
+            startup=issue_after_floor,
+            provides=("seed.capability",),
+            after=(READER_FLOOR_STEP,),
+        )
+        runtime = _runtime(
+            state,
+            v2=True,
+            min_reader_generation=2,
+            lifecycle_steps=(step,),
+        )
+
+        async with _run(runtime) as ctx:
+            assert len(issued) == 1
+            assert await read_named_floor(ctx, _DEPLOYMENT) == 2
 
 
 class TestBootRefusal:
