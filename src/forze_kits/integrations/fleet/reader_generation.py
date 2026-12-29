@@ -189,7 +189,7 @@ class _ReaderGenerationStartup(LifecycleHook):
     async def __call__(self, ctx: ExecutionContext) -> None:
         route = str(self.spec.name)
 
-        if ctx.deps.exists(FleetDepKey) and ctx.deps.resolvable(FleetDepKey, route=route):
+        if ctx.deps.resolvable(FleetDepKey, route=route):
             view = await ctx.fleet(self.spec).view()
         else:
             view = None

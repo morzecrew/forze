@@ -87,11 +87,12 @@ def _runtime(
     policy: CryptoPolicy | None = None,
     posture: ProductionPosture | None = None,
     fleet_wired: bool = True,
+    routed_fleet: bool = False,
     step_posture: bool = True,
 ):
     deps: dict[Any, Any] = {}
 
-    if fleet_wired:
+    if fleet_wired and not routed_fleet:
         deps[FleetDepKey] = lambda _ctx, spec: MockFleetAdapter(
             spec=spec, state=state, namespace=str(spec.name)
         )
@@ -99,8 +100,23 @@ def _runtime(
     if policy is not None:
         deps[CryptoPolicyDepKey] = policy
 
+    registration = Deps.plain(deps)
+
+    if fleet_wired and routed_fleet:
+        registration = registration.merge(
+            Deps.routed(
+                {
+                    FleetDepKey: {
+                        str(SPEC.name): lambda _ctx, spec: MockFleetAdapter(
+                            spec=spec, state=state, namespace=str(spec.name)
+                        )
+                    }
+                }
+            )
+        )
+
     return build_runtime(
-        deps=Deps.plain(deps),
+        deps=registration,
         posture=posture,
         lifecycle_steps=(
             crypto_reader_generation_lifecycle_step(
@@ -257,6 +273,33 @@ class TestReport:
 
         assert me.report[KEY] == CRYPTO_READER_GENERATION
 
+    def test_the_membership_step_can_omit_the_reader_generation(self) -> None:
+        import asyncio
+
+        state = MockState()
+        runtime = build_runtime(
+            deps=Deps.plain(
+                {
+                    FleetDepKey: lambda _ctx, spec: MockFleetAdapter(
+                        spec=spec, state=state, namespace=str(spec.name)
+                    )
+                }
+            ),
+            lifecycle_steps=fleet_membership_lifecycle_step(
+                SPEC, every=EVERY, member_id="me", reader_generation=None
+            ),
+            drain_timeout=timedelta(0),
+        )
+
+        async def hold() -> FleetView:
+            async with runtime.scope():
+                return await _adapter(state).view()
+
+        view = asyncio.run(hold())
+        me = next(m for m in view.members if m.id == "me")
+
+        assert KEY not in me.report
+
     def test_a_malformed_generation_is_refused(self) -> None:
         with pytest.raises(CoreException):
             crypto_reader_generation_report(generation=0)
@@ -279,6 +322,24 @@ class TestLifecycleCheck:
             state,
             policy=CryptoPolicy(name="app/1", mode="enforce"),
             posture=_posture(),
+        )
+
+        async with runtime.scope():
+            pass
+
+    async def test_a_routed_fleet_registration_is_read_and_passes_under_a_strict_policy(
+        self,
+    ) -> None:
+        state = MockState()
+        adapter = _adapter(state)
+        await adapter.beat("a", "serving", {KEY: 2})
+        await adapter.beat("b", "serving", {KEY: 2})
+
+        runtime = _runtime(
+            state,
+            policy=CryptoPolicy(name="app/1", mode="enforce"),
+            posture=_posture(),
+            routed_fleet=True,
         )
 
         async with runtime.scope():

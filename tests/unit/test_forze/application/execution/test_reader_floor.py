@@ -147,6 +147,43 @@ class TestWriteGate:
         assert record is not None
         assert (record.name, record.epoch) == (_DEPLOYMENT, 2)
 
+    async def test_a_higher_chunked_issue_generation_raises_the_floor(
+        self, state: MockState
+    ) -> None:
+        policy = CryptoPolicy(
+            name="app/mixed",
+            epoch=3,
+            suites={
+                "issue": frozenset({"fzev1/aes-256-gcm", "fzec2/aes-256-gcm"}),
+                "read": _V1_AES | _V2_AES,
+            },
+            mode="report",
+        )
+        runtime = build_runtime(
+            (
+                MockDepsModule(state=state),
+                CryptoDepsModule(
+                    kms=MockKeyManagement(),
+                    directory=StaticKeyDirectory(KeyRef(key_id="cmk")),
+                    aead=AesGcmAead(),
+                    required_crypto=policy,
+                    min_reader_generation=2,
+                    floor_record=True,
+                ),
+            ),
+            specs=security_floor_contributions(),
+            deployment=DeploymentProfile.SERVERLESS,
+        )
+
+        async with _run(runtime) as ctx:
+            assert await read_named_floor(ctx, _DEPLOYMENT) == 2
+
+        with pytest.raises(CoreException) as caught:
+            async with _run(_runtime(state, min_reader_generation=1)) as _:
+                pass
+
+        assert _code(caught) == "core.crypto.reader_generation_below_floor"
+
     async def test_first_v1_issue_records_generation_1(self, state: MockState) -> None:
         runtime = _runtime(state)
 
@@ -349,6 +386,33 @@ class TestFailedWrite:
 
         with pytest.raises(CoreException) as caught:
             async with _run(_runtime(state)) as _:
+                pass
+
+        assert _code(caught) == "core.crypto.reader_floor_write_failed"
+
+    async def test_a_failed_write_with_a_failed_recovery_read_still_refuses_with_write_failed(
+        self, state: MockState, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_project = MockDocumentAdapter.project
+        calls = 0
+
+        async def project_after_fail(self: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal calls
+            calls += 1
+
+            if calls > 1:
+                raise exc.infrastructure("floor store down")
+
+            return await real_project(self, *args, **kwargs)
+
+        async def refuse_create(self: Any, *args: Any, **kwargs: Any) -> Any:
+            raise exc.infrastructure("floor store down")
+
+        monkeypatch.setattr(MockDocumentAdapter, "project", project_after_fail)
+        monkeypatch.setattr(MockDocumentAdapter, "create", refuse_create)
+
+        with pytest.raises(CoreException) as caught:
+            async with _run(_runtime(state, v2=True, min_reader_generation=2)) as _:
                 pass
 
         assert _code(caught) == "core.crypto.reader_floor_write_failed"

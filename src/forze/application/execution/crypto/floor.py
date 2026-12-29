@@ -447,7 +447,14 @@ async def _sync_reader_floor(
 
     except Exception as error:
         # A concurrent writer may have reached our generation (or a higher one) first.
-        current = await _read_reader_floor(ctx)
+        try:
+            current = await _read_reader_floor(ctx)
+
+        except Exception as read_error:
+            if isinstance(read_error, CoreException) and read_error.code == _READER_INVALID_CODE:
+                raise read_error from error
+
+            raise _reader_write_failed() from error
 
         if current is not None:
             if build < current or min_reader_generation < current:
@@ -799,7 +806,7 @@ class ContributedSecurityFloor(SecurityFloorState):
     """The configured minimum reader generation."""
 
     issue_reader_generation: int = 1
-    """The reader generation of the configured issue suite."""
+    """The highest reader generation of the configured issue suites."""
 
     def lifecycle_steps(
         self,

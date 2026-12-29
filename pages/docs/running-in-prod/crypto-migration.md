@@ -116,9 +116,9 @@ suite above it (`core.crypto.reader_generation_low`) and refuses a build below i
 The written generation is durable. With `floor_record=True`, the `crypto.reader_floor` startup
 step reads the `migration:deployment` record in the security-floor spec before the first issue:
 
-- when the configured issue suite's generation is above the stored value, it raises the record
-  with a rev-checked write (the first issue of generation *N* records *N*); an equal or lower
-  generation is a no-op;
+- when the highest generation of the configured whole and chunked issue suites is above the
+  stored value, it raises the record with a rev-checked write (the first issue of generation
+  *N* records *N*); an equal or lower generation is a no-op;
 - a build whose `CRYPTO_READER_GENERATION`, or a configuration whose `min_reader_generation`, is
   below the stored value refuses startup (`core.crypto.reader_generation_below_floor`), so a
   binary rollback below the last written generation fails at boot rather than on a read;
