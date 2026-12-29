@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import attrs
@@ -44,9 +46,12 @@ from forze.application.execution.crypto.floor import (
     read_named_floor,
 )
 from forze.base.exceptions import CoreException, ExceptionKind, exc
+from forze_kms.local import LockableKeyManagement
 from forze_mock import MockDepsModule, MockKeyManagement
 from forze_mock.adapters.document import MockDocumentAdapter
 from forze_mock.state import MockState
+from forze_sqlite import SqliteClient, SqliteDepsModule
+from tests.support.sqlite_store import MASTER, sqlite_store
 
 pytestmark = pytest.mark.unit
 
@@ -312,6 +317,39 @@ def _runtime(
         deployment=deployment,
         lifecycle_steps=lifecycle_steps,
     )
+
+
+def _sealed_runtime(
+    directory: Path,
+    *,
+    v2: bool = False,
+    min_reader_generation: int = 1,
+) -> tuple[ExecutionRuntime, SqliteClient]:
+    client = SqliteClient(directory=directory)
+    kms = LockableKeyManagement()
+    kms.unlock(dict(MASTER))
+    runtime = build_runtime(
+        (
+            SqliteDepsModule(
+                client=client,
+                documents=["security_floor"],
+                store="floor",
+                tx=(),
+            ),
+            CryptoDepsModule(
+                kms=kms,
+                directory=StaticKeyDirectory(KeyRef(key_id="k1")),
+                aead=AesGcmAead(),
+                required_crypto=_policy(3, v2=v2),
+                min_reader_generation=min_reader_generation,
+                floor_record=True,
+            ),
+        ),
+        specs=security_floor_contributions(),
+        deployment=DeploymentProfile.SERVERLESS,
+    )
+
+    return runtime, client
 
 
 @asynccontextmanager
@@ -824,6 +862,64 @@ class TestMergedFloorOrdering:
         )
 
         _assert_ordered(runtime, "after.unknown", SECURITY_FLOOR_STEP, READER_FLOOR_STEP)
+
+
+class TestKeyringSealedFloorStore:
+    async def test_only_the_bootstrapping_task_bypasses_the_pending_gate(self) -> None:
+        floor = floor_exec.ContributedSecurityFloor(
+            policy_epoch=3,
+            min_reader_generation=2,
+            issue_reader_generation=2,
+        )
+        floor._require_reader_floor()  # pyright: ignore[reportPrivateUsage]
+
+        with pytest.raises(CoreException) as caught:
+            floor.admit("issue", "fzev1/aes-256-gcm")
+
+        assert _code(caught) == "core.crypto.reader_floor_pending"
+
+        async with floor_exec._bootstrapping(floor):  # pyright: ignore[reportPrivateUsage]
+            floor.admit("issue", "fzev1/aes-256-gcm")
+
+            async def issue_elsewhere() -> None:
+                floor.admit("issue", "fzev1/aes-256-gcm")
+
+            with pytest.raises(CoreException) as child:
+                await asyncio.create_task(issue_elsewhere())
+
+            assert _code(child) == "core.crypto.reader_floor_pending"
+
+    async def test_a_new_sealed_floor_store_bootstraps_and_records_the_floor(
+        self, tmp_path: Path
+    ) -> None:
+        runtime, client = _sealed_runtime(tmp_path)
+
+        try:
+            async with _run(runtime) as ctx:
+                assert await read_named_floor(ctx, _DEPLOYMENT) == 1
+
+        finally:
+            await client.close()
+
+    async def test_a_sealed_floor_store_raises_a_stored_floor_before_enforcing_it(
+        self, tmp_path: Path
+    ) -> None:
+        store = sqlite_store(tmp_path, documents=["security_floor"], store="floor", tx=())
+
+        try:
+            await raise_named_floor(store.ctx, _DEPLOYMENT, 1, reason="seed")
+
+        finally:
+            await store.close()
+
+        runtime, client = _sealed_runtime(tmp_path, v2=True, min_reader_generation=2)
+
+        try:
+            async with _run(runtime) as ctx:
+                assert await read_named_floor(ctx, _DEPLOYMENT) == 2
+
+        finally:
+            await client.close()
 
 
 class TestBootRefusal:

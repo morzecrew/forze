@@ -9,6 +9,7 @@ Nothing here raises a floor on its own. :func:`init_security_floor`,
 import asyncio
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, cast, final
 
@@ -23,6 +24,7 @@ from forze.application.contracts.audit import (
     AuditScalar,
     TxScopedAuditPort,
 )
+from forze.application.contracts.crypto.assurance import CryptoOperation
 from forze.application.contracts.crypto.floor import (
     SECURITY_EPOCH,
     SECURITY_FLOOR_SPEC_NAME,
@@ -37,6 +39,7 @@ from forze.application.contracts.crypto.floor import (
     check_reason,
     floor_record_id,
     migration_floor_name,
+    policy_below_floor,
     security_floor_spec,
     suite_mapping,
     suite_pairs,
@@ -80,6 +83,10 @@ _READER_WRITE_FAILED_CODE: Final = "core.crypto.reader_floor_write_failed"
 _READER_INVALID_CODE: Final = "core.crypto.reader_floor_invalid"
 
 _WHAT: Final = "The security floor"
+
+_BOOTSTRAPPING_FLOOR: ContextVar[tuple[SecurityFloorState, asyncio.Task[Any] | None] | None] = (
+    ContextVar("forze_reader_floor_bootstrap", default=None)
+)
 
 # ....................... #
 
@@ -745,8 +752,9 @@ class _FloorStartup(LifecycleHook):
     state: SecurityFloorState
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
-        self.state._reset_reader_floor()
-        self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
+        async with _bootstrapping(self.state):
+            self.state._reset_reader_floor()
+            self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
 
 
 @final
@@ -757,11 +765,12 @@ class _ReaderFloorStartup(LifecycleHook):
     issue_reader_generation: int
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
-        await _sync_reader_floor(
-            ctx,
-            min_reader_generation=self.min_reader_generation,
-            issue_reader_generation=self.issue_reader_generation,
-        )
+        async with _bootstrapping(self.state):
+            await _sync_reader_floor(
+                ctx,
+                min_reader_generation=self.min_reader_generation,
+                issue_reader_generation=self.issue_reader_generation,
+            )
         self.state._record_reader_floor()
 
 
@@ -800,6 +809,33 @@ class _RefreshShutdown(LifecycleHook):
 
 
 # ....................... #
+
+
+@asynccontextmanager
+async def _bootstrapping(state: SecurityFloorState) -> AsyncIterator[None]:
+    """Let *state*'s floor startup hooks use its own keyring-sealed store while issues stay
+    blocked everywhere else: the token is visible only in this task's context."""
+
+    token = _BOOTSTRAPPING_FLOOR.set((state, asyncio.current_task()))
+
+    try:
+        yield
+
+    finally:
+        _BOOTSTRAPPING_FLOOR.reset(token)
+
+
+def _is_bootstrapping(state: SecurityFloorState) -> bool:
+    entry = _BOOTSTRAPPING_FLOOR.get()
+
+    if entry is None or entry[0] is not state:
+        return False
+
+    try:
+        return entry[1] is asyncio.current_task()
+
+    except RuntimeError:
+        return False
 
 
 def settle_security_floor_after(
@@ -898,6 +934,36 @@ class ContributedSecurityFloor(SecurityFloorState):
 
     issue_reader_generation: int = 1
     """The highest reader generation of the configured issue suites."""
+
+    def admit(
+        self,
+        operation: CryptoOperation,
+        suite: str | None,
+        *,
+        expire: bool = True,
+    ) -> None:
+        """As :meth:`SecurityFloorState.admit`, except the floor's own startup hooks may
+        seal and open its keyring-sealed store before the reader floor is recorded — the
+        pending gate would otherwise block the write that records it."""
+
+        if (
+            operation == "issue"
+            and _is_bootstrapping(self)
+            and self._reader_floor_required
+            and not self._reader_floor_recorded
+        ):
+            if expire:
+                self.drop_expired()
+
+            if self.below:
+                raise policy_below_floor(self.policy_epoch, self.epoch)
+
+            if suite is not None and (operation, suite) in self._denied:
+                raise exc.validation("Crypto suite not permitted", code="core.crypto.policy_denied")
+
+            return
+
+        super().admit(operation, suite, expire=expire)
 
     def lifecycle_steps(
         self,

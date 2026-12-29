@@ -124,6 +124,9 @@ step reads the `migration:deployment` record in the security-floor spec before t
   binary rollback below the last written generation fails at boot rather than on a read;
 - a failed write refuses startup (`core.crypto.reader_floor_write_failed`): no request path
   writes the record, and no build issues a generation the record lacks.
+- a floor store that seals its records with the keyring still records the floor: the floor's
+  own startup read and write may seal through the keyring while application issues remain
+  blocked until it finishes.
 - a stored `migration:deployment` epoch that is not a JSON integer of at least 1 — a bool,
   numeric string, float, null, object or array — refuses startup
   (`core.crypto.reader_floor_invalid`) instead of being coerced.
