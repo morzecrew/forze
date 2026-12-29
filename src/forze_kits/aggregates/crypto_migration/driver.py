@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
+import _thread
 import asyncio
+import inspect
 import json
+import socket
+import sqlite3
+import threading
+import types
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from enum import Enum
-from typing import Any, Final, final
+from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
+from pathlib import PurePath
+from types import MappingProxyType
+from typing import Any, Final, NoReturn, final
+from uuid import UUID
 
 import attrs
 from pydantic import BaseModel
+from pydantic_core import Url
 
 from forze.application.contracts.crypto import (
     CryptoEvidence,
@@ -186,23 +198,337 @@ def _canonical(value: Any) -> Any:
     return f"{type(value).__module__}.{type(value).__qualname__}:{value!r}"
 
 
-def _admin_identity(admin: Any) -> dict[str, Any]:
-    """The declared fields of an admin object; never a runtime handle's repr."""
+_ADMIN_IDENTITY_CODE: Final = "crypto_migration.admin_identity_unrenderable"
+_ADMIN_IDENTITY_HOOK: Final = "crypto_migration_target_identity"
+_MISSING: Final = object()
+_UNSET: Final = object()
+_HARD_RUNTIME_TYPES: Final = (
+    type,
+    types.ModuleType,
+    types.FunctionType,
+    types.MethodType,
+    types.BuiltinFunctionType,
+    types.BuiltinMethodType,
+    types.CodeType,
+    types.FrameType,
+    types.TracebackType,
+    types.CoroutineType,
+    types.GeneratorType,
+    types.AsyncGeneratorType,
+)
+_RUNTIME_TYPES: Final = (
+    *_HARD_RUNTIME_TYPES,
+    asyncio.Future,
+    asyncio.Task,
+    asyncio.AbstractEventLoop,
+    asyncio.Lock,
+    asyncio.Event,
+    asyncio.Condition,
+    asyncio.Semaphore,
+    asyncio.BoundedSemaphore,
+    asyncio.Queue,
+    _thread.LockType,
+    _thread.RLock,
+    threading.Condition,
+    threading.Event,
+    threading.Semaphore,
+    threading.BoundedSemaphore,
+    threading.Thread,
+    sqlite3.Connection,
+    sqlite3.Cursor,
+    socket.socket,
+)
+_SIMPLE_CONTAINERS: Final = (list, tuple, set, frozenset, dict, MappingProxyType)
+_STRINGABLE_LEAVES: Final = (
+    UUID,
+    Decimal,
+    PurePath,
+    IPv4Address,
+    IPv6Address,
+    IPv4Network,
+    IPv6Network,
+    Url,
+)
 
-    admin_type = type(admin)
-    type_name = f"{admin_type.__module__}.{admin_type.__qualname__}"
-    if attrs.has(admin_type):
-        return {"type": type_name, "fields": _canonical(admin)}
+
+def _qualified_type_name(value_type: type[Any]) -> str:
+    return f"{value_type.__module__}.{value_type.__qualname__}"
+
+
+def _admin_refuse(path: str, value: Any, reason: str) -> NoReturn:
+    raise exc.configuration(
+        f"SQLite admin identity cannot be rendered at {path}: {reason} "
+        f"(type {_qualified_type_name(type(value))})",
+        code=_ADMIN_IDENTITY_CODE,
+    )
+
+
+def _is_leaf_value(value: Any) -> bool:
+    return value is None or isinstance(
+        value,
+        (
+            bool,
+            int,
+            float,
+            str,
+            Enum,
+            datetime,
+            date,
+            time,
+            timedelta,
+            *_STRINGABLE_LEAVES,
+        ),
+    )
+
+
+def _scalar_rendering(value: Any) -> str:
+    if isinstance(value, Enum):
+        return _scalar_rendering(value.value)
+    return str(value)
+
+
+def _admin_text(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _slot_names(value_type: type[Any]) -> tuple[str, ...]:
+    names: list[str] = []
+    for cls in value_type.__mro__:
+        raw = cls.__dict__.get("__slots__")
+        if raw is None:
+            continue
+        slots = (raw,) if isinstance(raw, str) else raw
+        for slot in slots:
+            if slot in {"__dict__", "__weakref__"}:
+                continue
+            name = slot
+            if name.startswith("__") and not name.endswith("__"):
+                name = f"_{cls.__name__.lstrip('_')}{name}"
+            if name not in names:
+                names.append(name)
+    return tuple(names)
+
+
+def _admin_hook(value: Any) -> tuple[bool, Any]:
+    value_type = type(value)
+    class_attr = inspect.getattr_static(value_type, _ADMIN_IDENTITY_HOOK, _MISSING)
+    instance_attr: Any = _MISSING
 
     try:
-        fields = dict(vars(admin))
-    except TypeError:
-        slots = getattr(admin_type, "__slots__", ())
-        if isinstance(slots, str):
-            slots = (slots,)
-        fields = {slot: getattr(admin, slot) for slot in slots if hasattr(admin_type, slot)}
+        instance_dict = object.__getattribute__(value, "__dict__")
+    except AttributeError:
+        instance_dict = None
+    if isinstance(instance_dict, dict) and _ADMIN_IDENTITY_HOOK in instance_dict:
+        instance_attr = instance_dict[_ADMIN_IDENTITY_HOOK]
 
-    return {"type": type_name, "fields": _canonical(fields)}
+    if instance_attr is not _MISSING:
+        if callable(instance_attr):
+            return True, instance_attr()
+        return True, instance_attr
+    if class_attr is _MISSING:
+        return False, None
+    if isinstance(class_attr, property):
+        return True, class_attr.__get__(value, value_type)
+
+    if callable(getattr(type(class_attr), "__get__", None)):
+        bound = class_attr.__get__(value, value_type)
+    else:
+        bound = class_attr
+    if callable(bound):
+        return True, bound()
+    return True, bound
+
+
+def _has_declared_type_state(value: Any) -> bool:
+    return attrs.has(type(value)) or isinstance(value, BaseModel)
+
+
+def _declared_fields(value: Any) -> tuple[dict[str, Any], bool]:
+    value_type = type(value)
+    if attrs.has(value_type):
+        return {
+            field.name: _safe_field(value, field.name) for field in attrs.fields(value_type)
+        }, True
+    if isinstance(value, BaseModel):
+        return {name: _safe_field(value, name) for name in value_type.model_fields}, True
+
+    fields: dict[str, Any] = {}
+    try:
+        raw_vars = vars(value)
+    except TypeError:
+        raw_vars = None
+    if isinstance(raw_vars, dict):
+        fields.update(raw_vars)
+    for name in _slot_names(value_type):
+        fields[name] = _safe_field(value, name)
+    return fields, bool(fields)
+
+
+def _safe_field(value: Any, name: str) -> Any:
+    try:
+        return object.__getattribute__(value, name)
+    except AttributeError:
+        return _UNSET
+
+
+def _encode_fields(fields: Mapping[str, Any], path: str, active: set[int]) -> dict[str, Any]:
+    return {
+        name: (
+            ["unset"] if value is _UNSET else _encode_admin_value(value, f"{path}.{name}", active)
+        )
+        for name, value in sorted(fields.items())
+    }
+
+
+def _encode_mapping(value: Mapping[Any, Any], path: str, active: set[int]) -> list[Any]:
+    pairs: list[tuple[str, list[Any]]] = []
+    seen_encoded: set[str] = set()
+    seen_scalar: set[str] = set()
+
+    for key, item in value.items():
+        encoded_key = _encode_admin_value(key, f"{path}[map key]", active)
+        encoded_item = _encode_admin_value(item, f"{path}[map value]", active)
+        key_text = _admin_text(encoded_key)
+        if key_text in seen_encoded:
+            _admin_refuse(path, value, "two mapping keys render alike")
+        seen_encoded.add(key_text)
+        if _is_leaf_value(key):
+            scalar_text = _scalar_rendering(key)
+            if scalar_text in seen_scalar:
+                _admin_refuse(path, value, "two mapping keys render alike")
+            seen_scalar.add(scalar_text)
+        pairs.append((key_text, [encoded_key, encoded_item]))
+
+    pairs.sort(key=lambda pair: pair[0])
+    return ["map", [pair for _, pair in pairs]]
+
+
+def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Enum):
+        return _encode_admin_value(value.value, path, active)
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    if isinstance(value, _STRINGABLE_LEAVES):
+        return str(value)
+    if isinstance(value, _HARD_RUNTIME_TYPES):
+        _admin_refuse(path, value, "bare callable, module or type has no stable identity")
+
+    value_id = id(value)
+    if value_id in active:
+        _admin_refuse(path, value, "reference cycle")
+    active.add(value_id)
+    try:
+        value_type = type(value)
+        type_name = _qualified_type_name(value_type)
+        if value_type not in _SIMPLE_CONTAINERS:
+            found, hook_result = _admin_hook(value)
+            if found:
+                return [
+                    "object",
+                    type_name,
+                    {"identity": _encode_admin_value(hook_result, f"{path}.identity", active)},
+                ]
+        if isinstance(value, _RUNTIME_TYPES) and not _has_declared_type_state(value):
+            _admin_refuse(path, value, "runtime handle has no stable declared fields")
+
+        if isinstance(value, (list, tuple)):
+            items = [
+                "list",
+                [
+                    _encode_admin_value(item, f"{path}[{index}]", active)
+                    for index, item in enumerate(value)
+                ],
+            ]
+            if value_type in (list, tuple):
+                return items
+            fields, declared = _declared_fields(value)
+            attributes = _encode_fields(fields, path, active) if declared else {}
+            return [
+                "object",
+                type_name,
+                {"items": items, "attributes": attributes},
+            ]
+        if isinstance(value, (set, frozenset)):
+            rendered = [_encode_admin_value(item, f"{path}[set item]", active) for item in value]
+            items = ["set", sorted(rendered, key=_admin_text)]
+            if value_type in (set, frozenset):
+                return items
+            fields, declared = _declared_fields(value)
+            attributes = _encode_fields(fields, path, active) if declared else {}
+            return [
+                "object",
+                type_name,
+                {"items": items, "attributes": attributes},
+            ]
+        if isinstance(value, Mapping):
+            entries = _encode_mapping(value, path, active)
+            if value_type is dict:
+                return entries
+            fields, declared = _declared_fields(value)
+            attributes = _encode_fields(fields, path, active) if declared else {}
+            return [
+                "object",
+                type_name,
+                {"entries": entries, "attributes": attributes},
+            ]
+
+        fields, declared = _declared_fields(value)
+        if not declared:
+            reason = (
+                "callable has no stable declared fields"
+                if callable(value)
+                else "object has no stable declared fields"
+            )
+            _admin_refuse(path, value, reason)
+        return ["object", type_name, _encode_fields(fields, path, active)]
+    finally:
+        active.discard(value_id)
+
+
+def _admin_identity(admin: Any) -> dict[str, Any]:
+    """Strict, fail-closed identity of one SQLite admin object."""
+
+    if admin is None or _is_leaf_value(admin):
+        _admin_refuse("admin", admin, "admin must be a declared object")
+    if isinstance(admin, _HARD_RUNTIME_TYPES):
+        _admin_refuse("admin", admin, "bare callable, module or type has no stable identity")
+
+    value_id = id(admin)
+    active = {value_id}
+    try:
+        type_name = _qualified_type_name(type(admin))
+        found, hook_result = _admin_hook(admin)
+        if found:
+            return {
+                "type": type_name,
+                "identity": _encode_admin_value(hook_result, "admin.identity", active),
+            }
+        if isinstance(admin, _RUNTIME_TYPES) and not _has_declared_type_state(admin):
+            _admin_refuse("admin", admin, "runtime handle has no stable declared fields")
+        if isinstance(admin, Mapping):
+            entries = _encode_mapping(admin, "admin", active)
+            fields, declared = _declared_fields(admin)
+            attributes = _encode_fields(fields, "admin", active) if declared else {}
+            return {
+                "type": type_name,
+                "fields": {"entries": entries, "attributes": attributes},
+            }
+
+        fields, declared = _declared_fields(admin)
+        if not declared:
+            reason = (
+                "callable has no stable declared fields"
+                if callable(admin)
+                else "object has no stable declared fields"
+            )
+            _admin_refuse("admin", admin, reason)
+        return {"type": type_name, "fields": _encode_fields(fields, "admin", active)}
+    finally:
+        active.discard(value_id)
 
 
 def _surface_config(surface: CryptoMigrationSurface) -> dict[str, Any]:

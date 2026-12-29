@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import attrs
 import pytest
 
 from forze.application.contracts.counter import CounterSpec
@@ -49,6 +51,57 @@ K2 = bytes(range(2, 34))
 OLD = KeyRef(key_id="k1")
 NEW = KeyRef(key_id="k2")
 RECORD_SPEC = crypto_migration_record_spec()
+SQLITE_STORE_FINGERPRINT_PIN = (
+    "sha256-c1:14c0ded4e76bb36fd7d8edcb115f348b4978cd15230f64726053a03868452974"
+)
+
+
+@attrs.define(slots=True)
+class _AdminWithNestedAttrs:
+    value: Any
+
+
+@attrs.define(slots=True)
+class _NestedAttrsA:
+    x: int = 1
+
+
+@attrs.define(slots=True)
+class _NestedAttrsB:
+    x: int = 1
+
+
+class _DictAdmin(dict):
+    pass
+
+
+class _BaseSlotsAdmin:
+    __slots__ = ("store",)
+
+    def __init__(self, store: str) -> None:
+        self.store = store
+
+
+class _InheritedSlotsAdmin(_BaseSlotsAdmin):
+    __slots__ = ()
+
+
+class _LockHandleAdmin:
+    __slots__ = ("lock", "store")
+
+    def __init__(self, store: str) -> None:
+        self.lock = threading.Lock()
+        self.store = store
+
+
+class _HookedLockHandleAdmin(_LockHandleAdmin):
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"store": self.store}
+
+
+def _admin_fingerprint(admin: Any, *, name: str = "store") -> str:
+    return _driver([SqliteSurface(name=name, admin=admin)])._target_fingerprint()
 
 
 class ThingCreate(CreateDocumentCmd):
@@ -192,10 +245,16 @@ async def test_plan_classifies_a_registered_sqlite_surface_without_touching_its_
 
 
 async def test_sqlite_surface_config_is_part_of_the_target_fingerprint(tmp_path: Path) -> None:
-    base = _driver([SqliteSurface(name="store", admin=object())])._target_fingerprint()
-    renamed = _driver([SqliteSurface(name="other", admin=object())])._target_fingerprint()
+    base = _admin_fingerprint(SqliteStoreAdmin(store="state"))
+    renamed = _admin_fingerprint(SqliteStoreAdmin(store="state"), name="other")
     owned = _driver(
-        [SqliteSurface(name="store", admin=object(), owner="sre")]
+        [
+            SqliteSurface(
+                name="store",
+                admin=SqliteStoreAdmin(store="state"),
+                owner="sre",
+            )
+        ]
     )._target_fingerprint()
 
     assert base != renamed
@@ -223,6 +282,51 @@ async def test_sqlite_store_identity_is_part_of_the_target_fingerprint(tmp_path:
         await store_b.start(harness.ctx, CryptoMigrationStartRequestDTO(migration_id="approved-a"))
     assert start_refused.value.code == "crypto_migration.resume_target_mismatch"
     await harness.close()
+
+
+async def test_sqlite_store_admin_fingerprint_stays_byte_identical() -> None:
+    driver = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="state"))])
+
+    assert driver._target_fingerprint() == SQLITE_STORE_FINGERPRINT_PIN
+
+
+async def test_sqlite_admin_identity_covers_declared_nested_state() -> None:
+    assert _admin_fingerprint(_DictAdmin(store="state")) != _admin_fingerprint(
+        _DictAdmin(store="other")
+    )
+    assert _admin_fingerprint(_InheritedSlotsAdmin("state")) != _admin_fingerprint(
+        _InheritedSlotsAdmin("other")
+    )
+    assert _admin_fingerprint(_AdminWithNestedAttrs(value=_NestedAttrsA())) != _admin_fingerprint(
+        _AdminWithNestedAttrs(value=_NestedAttrsB())
+    )
+    assert _admin_fingerprint({1: "a"}) != _admin_fingerprint({"1": "a"})
+
+
+async def test_sqlite_admin_identity_refuses_unstable_or_ambiguous_state() -> None:
+    with pytest.raises(CoreException) as duplicate:
+        _admin_fingerprint({1: "a", "1": "b"})
+    assert duplicate.value.code == "crypto_migration.admin_identity_unrenderable"
+
+    for admin in (
+        lambda: "state",
+        None,
+        object(),
+        threading.Lock(),
+        _LockHandleAdmin("state"),
+    ):
+        with pytest.raises(CoreException) as refused:
+            _admin_fingerprint(admin)
+        assert refused.value.code == "crypto_migration.admin_identity_unrenderable"
+        assert "admin" in str(refused.value)
+        assert "0x" not in str(refused.value)
+
+    assert _admin_fingerprint(_HookedLockHandleAdmin("state")) != _admin_fingerprint(
+        _HookedLockHandleAdmin("other")
+    )
+    assert _admin_fingerprint(_HookedLockHandleAdmin("state")) == _admin_fingerprint(
+        _HookedLockHandleAdmin("state")
+    )
 
 
 # ....................... #
@@ -348,7 +452,10 @@ async def test_partial_failure_between_the_two_files_leaves_the_surface_open_for
     await only_new.close()
 
 
+@attrs.define(slots=True)
 class _NoneAdmin:
+    store: str = "state"
+
     async def reseal(self, ctx: Any) -> Any:
         return None
 
