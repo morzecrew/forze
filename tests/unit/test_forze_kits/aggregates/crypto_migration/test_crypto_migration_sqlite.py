@@ -291,24 +291,19 @@ async def test_sqlite_store_admin_fingerprint_stays_byte_identical() -> None:
 
 
 async def test_sqlite_admin_identity_covers_declared_nested_state() -> None:
-    assert _admin_fingerprint(_DictAdmin(store="state")) != _admin_fingerprint(
-        _DictAdmin(store="other")
-    )
-    assert _admin_fingerprint(_InheritedSlotsAdmin("state")) != _admin_fingerprint(
-        _InheritedSlotsAdmin("other")
-    )
     assert _admin_fingerprint(_AdminWithNestedAttrs(value=_NestedAttrsA())) != _admin_fingerprint(
         _AdminWithNestedAttrs(value=_NestedAttrsB())
     )
-    assert _admin_fingerprint({1: "a"}) != _admin_fingerprint({"1": "a"})
+
+    with pytest.raises(CoreException) as duplicate:
+        _admin_fingerprint(_AdminWithNestedAttrs(value={1: "a", "1": "b"}))
+    assert duplicate.value.code == "crypto_migration.admin_identity_unrenderable"
 
 
 async def test_sqlite_admin_identity_refuses_unstable_or_ambiguous_state() -> None:
-    with pytest.raises(CoreException) as duplicate:
-        _admin_fingerprint({1: "a", "1": "b"})
-    assert duplicate.value.code == "crypto_migration.admin_identity_unrenderable"
-
     for admin in (
+        _DictAdmin(store="state"),
+        _InheritedSlotsAdmin("state"),
         lambda: "state",
         None,
         object(),
@@ -321,6 +316,9 @@ async def test_sqlite_admin_identity_refuses_unstable_or_ambiguous_state() -> No
         assert "admin" in str(refused.value)
         assert "0x" not in str(refused.value)
 
+    assert _admin_fingerprint(_AdminWithNestedAttrs(value={1: "a"})) != _admin_fingerprint(
+        _AdminWithNestedAttrs(value={"1": "a"})
+    )
     assert _admin_fingerprint(_HookedLockHandleAdmin("state")) != _admin_fingerprint(
         _HookedLockHandleAdmin("other")
     )

@@ -1,4 +1,4 @@
-"""A12: SQLite admin target identity is a pure function of declared state."""
+"""A13: SQLite admin identity is an allowlist of attrs or hook-bearing admins."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import os
 import subprocess
 import sys
 import threading
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from ipaddress import IPv4Address
@@ -20,7 +21,7 @@ from uuid import UUID
 
 import attrs
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from pydantic import BaseModel, ConfigDict
 from pydantic_core import Url
@@ -29,6 +30,11 @@ from forze.application.contracts.crypto import KeyRef
 from forze.base.exceptions import CoreException
 from forze_kits.aggregates.crypto_migration import (
     CryptoMigrationDriver,
+    DocumentSurface,
+    ExpirySurface,
+    NoPathSurface,
+    ObjectSurface,
+    SeriesSurface,
     SqliteSurface,
     crypto_migration_record_spec,
 )
@@ -40,10 +46,17 @@ from tests.support.crypto_migration_conformance import WHOLE
 RECORD_SPEC = crypto_migration_record_spec()
 NEW = KeyRef(key_id="k2")
 UNRENDERABLE = "crypto_migration.admin_identity_unrenderable"
+UID = UUID("12345678-1234-5678-1234-567812345678")
+WHEN = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
 class _Color(Enum):
     RED = "red"
+    BLUE = "blue"
+
+
+class _StrSub(str):
+    pass
 
 
 @attrs.define(slots=True)
@@ -56,70 +69,6 @@ class _AttrsSlotted:
 class _AttrsPlain:
     shape: str
     payload: Any
-
-
-class _PlainDict:
-    def __init__(self, shape: str, payload: Any) -> None:
-        self.shape = shape
-        self.payload = payload
-
-
-class _OwnSlots:
-    __slots__ = ("payload", "shape", "unset_slot")
-
-    def __init__(self, shape: str, payload: Any) -> None:
-        self.shape = shape
-        self.payload = payload
-
-
-class _BaseSlots:
-    __slots__ = ("shape",)
-
-
-class _InheritedSlots(_BaseSlots):
-    __slots__ = ("payload", "unset_slot")
-
-    def __init__(self, shape: str, payload: Any) -> None:
-        self.shape = shape
-        self.payload = payload
-
-
-class _DictSubclass(dict):
-    pass
-
-
-class _MappingBacked(Mapping):
-    __slots__ = ("_data", "label", "shape")
-
-    def __init__(self, shape: str, payload: Any) -> None:
-        self.shape = shape
-        self.label = "mapping"
-        self._data = {"payload": payload}
-
-    def __getitem__(self, key: str) -> Any:
-        return self._data[key]
-
-    def __iter__(self) -> Any:
-        return iter(self._data)
-
-    def __len__(self) -> int:
-        return len(self._data)
-
-
-class _PydanticAdmin(BaseModel):
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    shape: str
-    payload: Any
-
-
-@attrs.define(slots=True)
-class _CallableAdmin:
-    shape: str
-    payload: Any
-
-    def __call__(self) -> str:
-        return self.shape
 
 
 @attrs.define(slots=True)
@@ -139,6 +88,15 @@ class _HolderWithNestedAttrs:
 
 
 @attrs.define(slots=True)
+class _NestedHook:
+    value: Any
+
+    @property
+    def crypto_migration_target_identity(self) -> Any:
+        return {"nested": self.value}
+
+
+@attrs.define(slots=True)
 class _HookedPropertyAdmin:
     shape: str
     payload: Any
@@ -148,16 +106,91 @@ class _HookedPropertyAdmin:
         return {"shape": self.shape, "payload": self.payload}
 
 
-@attrs.define(slots=True)
 class _HookedMethodAdmin:
-    shape: str
-    payload: Any
+    __slots__ = ("payload", "shape")
+
+    def __init__(self, shape: str, payload: Any) -> None:
+        self.shape = shape
+        self.payload = payload
 
     def crypto_migration_target_identity(self) -> Any:
         return ["hook", self.shape, self.payload]
 
 
+class _HookedInstanceAdmin:
+    __slots__ = ("crypto_migration_target_identity", "payload", "shape")
+
+    def __init__(self, shape: str, payload: Any) -> None:
+        self.shape = shape
+        self.payload = payload
+        self.crypto_migration_target_identity = {"shape": shape, "payload": payload}
+
+
+class _PlainDict:
+    def __init__(self, shape: str, payload: Any) -> None:
+        self.shape = shape
+        self.payload = payload
+
+
+class _OwnSlots:
+    __slots__ = ("payload", "shape")
+
+    def __init__(self, shape: str, payload: Any) -> None:
+        self.shape = shape
+        self.payload = payload
+
+
+class _BaseSlots:
+    __slots__ = ("shape",)
+
+
+class _InheritedSlots(_BaseSlots):
+    __slots__ = ("payload",)
+
+    def __init__(self, shape: str, payload: Any) -> None:
+        self.shape = shape
+        self.payload = payload
+
+
+class _DictSubclass(dict):
+    pass
+
+
+class _ListSubclass(list):
+    pass
+
+
+class _SetSubclass(set):
+    pass
+
+
+class _MappingBacked(Mapping):
+    __slots__ = ("_data", "shape")
+
+    def __init__(self, shape: str, payload: Any) -> None:
+        self.shape = shape
+        self._data = {"payload": payload}
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    def __iter__(self) -> Any:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+
+class _PydanticAdmin(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    shape: str
+    payload: Any
+
+
 class _BareCallable:
+    __slots__ = ()
+
     def __call__(self) -> int:
         return 1
 
@@ -184,13 +217,115 @@ class _RuntimeWithHook:
         return {"shape": self.shape, "payload": self.payload}
 
 
+class _GetattrBoom:
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"identity probed {name}")
+
+
+class _RootHookDict(dict):
+    crypto_migration_target_identity = "dict-hook"
+
+
+class _HookedBadResult:
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    @property
+    def crypto_migration_target_identity(self) -> Any:
+        return self.value
+
+
+class _HookedSelf:
+    __slots__ = ()
+
+    @property
+    def crypto_migration_target_identity(self) -> Any:
+        return self
+
+
+class _InstanceCallableHook:
+    __slots__ = ("crypto_migration_target_identity",)
+
+    def __init__(self) -> None:
+        self.crypto_migration_target_identity = lambda: {"callable": "instance"}
+
+
+class _InstanceDictHook:
+    def __init__(self, value: Any) -> None:
+        self.crypto_migration_target_identity = {"value": value}
+
+
+class _InstanceDictCallableHook:
+    def __init__(self, value: Any) -> None:
+        self.crypto_migration_target_identity = lambda: {"value": value}
+
+
+class _UnsetSlotHook:
+    __slots__ = ("crypto_migration_target_identity",)
+
+
+class _PlainValueHook:
+    __slots__ = ()
+    crypto_migration_target_identity = "class-value"
+
+
+class _ZeroArgIdentity:
+    def __call__(self) -> dict[str, str]:
+        return {"hook": "callable"}
+
+
+class _CallableClassValueHook:
+    __slots__ = ()
+    crypto_migration_target_identity = _ZeroArgIdentity()
+
+
+class _StaticMethodHook:
+    __slots__ = ()
+
+    @staticmethod
+    def crypto_migration_target_identity() -> dict[str, str]:
+        return {"kind": "staticmethod"}
+
+
+class _ClassMethodHook:
+    __slots__ = ()
+
+    @classmethod
+    def crypto_migration_target_identity(cls) -> dict[str, str]:
+        return {"kind": cls.__name__}
+
+
 def _bare_function() -> int:
     return 1
+
+
+@attrs.define(slots=True)
+class _BaseAttrsAdmin:
+    store: str = "state"
+
+
+@attrs.define(slots=True)
+class _ChildAttrsAdmin(_BaseAttrsAdmin):
+    extra: str = "a"
 
 
 def _fingerprint(admin: Any, *, name: str = "store") -> str:
     driver = CryptoMigrationDriver(
         surfaces=(SqliteSurface(name=name, admin=admin),),
+        suites=frozenset({WHOLE}),
+        key=NEW,
+        record_spec=RECORD_SPEC,
+    )
+    return driver._target_fingerprint()
+
+
+def _surface_fingerprint(surface: Any) -> str:
+    driver = CryptoMigrationDriver(
+        surfaces=(surface,),
         suites=frozenset({WHOLE}),
         key=NEW,
         record_spec=RECORD_SPEC,
@@ -208,40 +343,26 @@ def _surface_sequence_fingerprint(surfaces: list[SqliteSurface]) -> str:
     return driver._target_fingerprint()
 
 
+def _assert_refused(admin: Any, *, path: str = "admin") -> None:
+    with pytest.raises(CoreException) as refused:
+        _fingerprint(admin)
+    assert refused.value.code == UNRENDERABLE
+    message = str(refused.value)
+    assert f"at {path}:" in message
+    assert "0x" not in message
+
+
 # ----------------------- #
 
-_SHAPES = (
+_ALLOWED_SHAPES = (
     "attrs_slotted",
     "attrs_plain",
-    "plain_dict",
-    "own_slots",
-    "inherited_slots",
-    "dict_subclass",
-    "mapping_backed",
-    "mapping_proxy",
-    "pydantic",
-    "callable_instance",
-    "nested_attrs_a",
-    "nested_attrs_b",
     "hook_property",
     "hook_method",
-    "runtime_no_hook",
-    "runtime_with_hook",
-    "bare_callable",
-    "bare_function",
-    "lambda",
-    "none",
-    "bytes",
-)
-_REFUSED_SHAPES = frozenset(
-    {
-        "runtime_no_hook",
-        "bare_callable",
-        "bare_function",
-        "lambda",
-        "none",
-        "bytes",
-    }
+    "hook_instance",
+    "nested_attrs_a",
+    "nested_attrs_b",
+    "nested_hook",
 )
 
 
@@ -251,59 +372,87 @@ class _AdminSpec:
     payload: Any
 
 
-_LEAF_SPECS = st.one_of(
-    st.tuples(st.just("none"), st.just(None)),
-    st.tuples(st.just("int"), st.integers(-10, 10)),
-    st.tuples(st.just("str"), st.text("abcXYZ", max_size=4)),
-    st.sampled_from(
-        [
-            ("enum", _Color.RED),
-            ("uuid", UUID("12345678-1234-5678-1234-567812345678")),
-            ("datetime", datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)),
-            ("timedelta", timedelta(seconds=7)),
-            ("decimal", Decimal("1.5")),
-            ("path", Path("alpha/beta")),
-            ("ip", IPv4Address("127.0.0.1")),
-            ("url", Url("https://example.com/a")),
-        ]
-    ),
+_SPECIAL_LEAF_SPECS = (
+    ("enum", _Color.RED),
+    ("enum", _Color.BLUE),
+    ("uuid", UID),
+    ("datetime", WHEN),
+    ("date", date(2026, 1, 2)),
+    ("time", time(3, 4, 5)),
+    ("timedelta", timedelta(seconds=7)),
+    ("decimal", Decimal("1.5")),
+    ("path", Path("alpha/beta")),
+    ("ip", IPv4Address("127.0.0.1")),
+    ("url", Url("https://example.com/a")),
+    ("str_sub", _StrSub("abc")),
 )
-_SET_LEAF_SPECS = st.one_of(
-    st.tuples(st.just("none"), st.just(None)),
-    st.tuples(st.just("int"), st.integers(-10, 10)),
-    st.tuples(st.just("str"), st.text("abcXYZ", max_size=3)),
+
+_LEAF_SPECS = st.one_of(
+    st.just(("none", None)),
+    st.booleans().map(lambda value: ("bool", value)),
+    st.integers(-10, 10).map(lambda value: ("int", value)),
+    st.floats(min_value=-10, max_value=10, allow_nan=False, allow_infinity=False, width=32).map(
+        lambda value: ("float", value)
+    ),
+    st.text("abcXYZ", max_size=4).map(lambda value: ("str", value)),
+    st.sampled_from(_SPECIAL_LEAF_SPECS),
+)
+
+_SET_LEAF_SPECS = (
+    ("none", None),
+    ("int", -1),
+    ("int", 0),
+    ("int", 1),
+    ("str", ""),
+    ("str", "a"),
+    ("str", "b"),
 )
 
 
 def _sorted_pairs(items: Mapping[Any, Any]) -> tuple[tuple[Any, Any], ...]:
-    return tuple(sorted(items.items(), key=lambda pair: str(pair[0])))
+    return tuple(
+        sorted(
+            items.items(),
+            key=lambda pair: (type(pair[0]).__qualname__, str(pair[0])),
+        )
+    )
 
 
-_PAYLOADS = st.recursive(
+_MAP_DECIMAL_KEYS = st.sampled_from([Decimal("1.5"), Decimal("-2.25"), Decimal("0")])
+_MAP_UUID_KEYS = st.sampled_from([UID, UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")])
+
+
+def _map_spec(kind: str, keys: Any, children: Any) -> Any:
+    return st.dictionaries(keys, children, min_size=1, max_size=2).map(
+        lambda mapping: (kind, _sorted_pairs(mapping))
+    )
+
+
+_PAYLOADS: Any = st.recursive(
     _LEAF_SPECS,
     lambda children: st.one_of(
         st.lists(children, max_size=3).map(lambda items: ("list", tuple(items))),
-        st.lists(_SET_LEAF_SPECS, max_size=3)
-        .map(lambda items: frozenset(items))
-        .map(lambda items: ("set", items)),
-        st.dictionaries(st.integers(-3, 3), children, min_size=1, max_size=3).map(
-            lambda mapping: ("map_int", _sorted_pairs(mapping))
+        st.lists(children, max_size=3).map(lambda items: ("tuple", tuple(items))),
+        st.sets(st.sampled_from(_SET_LEAF_SPECS), max_size=3).map(
+            lambda items: ("set", frozenset(items))
         ),
-        st.dictionaries(st.text("abcXYZ", max_size=3), children, min_size=1, max_size=3).map(
-            lambda mapping: ("map_str", _sorted_pairs(mapping))
+        st.sets(st.sampled_from(_SET_LEAF_SPECS), max_size=3).map(
+            lambda items: ("frozenset", frozenset(items))
         ),
-        st.dictionaries(st.text("abcXYZ", max_size=3), children, min_size=1, max_size=3).map(
-            lambda mapping: ("mapping_proxy", _sorted_pairs(mapping))
-        ),
+        _map_spec("map_int", st.integers(-3, 3), children),
+        _map_spec("map_str", st.text("abcXYZ", max_size=3), children),
+        _map_spec("map_decimal", _MAP_DECIMAL_KEYS, children),
+        _map_spec("map_uuid", _MAP_UUID_KEYS, children),
         children.map(lambda child: ("nested_attrs_a", child)),
         children.map(lambda child: ("nested_attrs_b", child)),
+        children.map(lambda child: ("nested_hook", child)),
     ),
-    max_leaves=5,
+    max_leaves=4,
 )
 
 _ADMIN_SPECS = st.builds(
     _AdminSpec,
-    shape=st.sampled_from(_SHAPES),
+    shape=st.sampled_from(_ALLOWED_SHAPES),
     payload=_PAYLOADS,
 )
 
@@ -314,113 +463,98 @@ def _leaf_value(spec: tuple[str, Any]) -> Any:
 
 def _payload_value(spec: Any, *, reverse: bool = False) -> Any:
     kind, content = spec
-    if kind in {
-        "none",
-        "int",
-        "str",
-        "enum",
-        "uuid",
-        "datetime",
-        "timedelta",
-        "decimal",
-        "path",
-        "ip",
-        "url",
+    if kind not in {
+        "list",
+        "tuple",
+        "set",
+        "frozenset",
+        "map_int",
+        "map_str",
+        "map_decimal",
+        "map_uuid",
+        "nested_attrs_a",
+        "nested_attrs_b",
+        "nested_hook",
     }:
-        return _leaf_value(spec)
+        return content
     if kind == "list":
         return [_payload_value(item, reverse=reverse) for item in content]
-    if kind == "set":
-        return {_leaf_value(item) for item in content}
-    if kind in {"map_int", "map_str", "mapping_proxy"}:
+    if kind == "tuple":
+        return tuple(_payload_value(item, reverse=reverse) for item in content)
+    if kind in {"set", "frozenset"}:
+        values = {_leaf_value(item) for item in content}
+        return values if kind == "set" else frozenset(values)
+    if kind in {"map_int", "map_str", "map_decimal", "map_uuid"}:
         items = [(key, _payload_value(value, reverse=reverse)) for key, value in content]
         if reverse:
             items.reverse()
-        mapping = dict(items)
-        if kind == "mapping_proxy":
-            return MappingProxyType(mapping)
-        return mapping
+        return dict(items)
     if kind == "nested_attrs_a":
         return _NestedAttrsA(_payload_value(content, reverse=reverse))
     if kind == "nested_attrs_b":
         return _NestedAttrsB(_payload_value(content, reverse=reverse))
+    if kind == "nested_hook":
+        return _NestedHook(_payload_value(content, reverse=reverse))
     raise AssertionError(kind)
 
 
-def _admin_object(spec: _AdminSpec, *, reverse: bool = False) -> Any:
-    shape = spec.shape
-    payload = _payload_value(spec.payload, reverse=reverse)
+def _make_admin(shape: str, payload: Any) -> Any:
     if shape == "attrs_slotted":
         return _AttrsSlotted(shape=shape, payload=payload)
     if shape == "attrs_plain":
         return _AttrsPlain(shape=shape, payload=payload)
-    if shape == "plain_dict":
-        return _PlainDict(shape, payload)
-    if shape == "own_slots":
-        return _OwnSlots(shape, payload)
-    if shape == "inherited_slots":
-        return _InheritedSlots(shape, payload)
-    if shape == "dict_subclass":
-        admin = _DictSubclass({"shape": shape, "payload": payload})
-        admin.tags = ["schema", "config"]  # type: ignore[attr-defined]
-        return admin
-    if shape == "mapping_backed":
-        return _MappingBacked(shape, payload)
-    if shape == "mapping_proxy":
-        return MappingProxyType({"shape": shape, "payload": payload})
-    if shape == "pydantic":
-        return _PydanticAdmin(shape=shape, payload=payload)
-    if shape == "callable_instance":
-        return _CallableAdmin(shape=shape, payload=payload)
-    if shape == "nested_attrs_a":
-        return _HolderWithNestedAttrs(shape=shape, payload=_NestedAttrsA(payload))
-    if shape == "nested_attrs_b":
-        return _HolderWithNestedAttrs(shape=shape, payload=_NestedAttrsB(payload))
     if shape == "hook_property":
         return _HookedPropertyAdmin(shape=shape, payload=payload)
     if shape == "hook_method":
         return _HookedMethodAdmin(shape=shape, payload=payload)
-    if shape == "runtime_no_hook":
-        return _RuntimeWithoutHook(shape, payload)
-    if shape == "runtime_with_hook":
-        return _RuntimeWithHook(shape, payload)
-    if shape == "bare_callable":
-        return _BareCallable()
-    if shape == "bare_function":
-        return _bare_function
-    if shape == "lambda":
-        return lambda: 1
-    if shape == "none":
-        return None
-    if shape == "bytes":
-        return b"bytes"
+    if shape == "hook_instance":
+        return _HookedInstanceAdmin(shape=shape, payload=payload)
+    if shape == "nested_attrs_a":
+        return _HolderWithNestedAttrs(shape=shape, payload=_NestedAttrsA(payload))
+    if shape == "nested_attrs_b":
+        return _HolderWithNestedAttrs(shape=shape, payload=_NestedAttrsB(payload))
+    if shape == "nested_hook":
+        return _HolderWithNestedAttrs(shape=shape, payload=_NestedHook(payload))
     raise AssertionError(shape)
 
 
-def _assert_refused(admin: Any) -> None:
-    with pytest.raises(CoreException) as refused:
-        _fingerprint(admin)
-    assert refused.value.code == UNRENDERABLE
-    assert "admin" in str(refused.value)
-    assert "0x" not in str(refused.value)
+def _admin_object(spec: _AdminSpec, *, reverse: bool = False) -> Any:
+    return _make_admin(spec.shape, _payload_value(spec.payload, reverse=reverse))
 
+
+# Reviewer collision probes: each pair is distinct declared state whose naive rendering collides.
+_COLLISION_PROBES = (
+    (Decimal("1.5"), "1.5"),
+    (WHEN, WHEN.isoformat()),
+    (date(2026, 1, 2), date(2026, 1, 2).isoformat()),
+    (time(3, 4, 5), time(3, 4, 5).isoformat()),
+    (timedelta(seconds=7), 7.0),
+    (UID, str(UID)),
+    (Path("alpha/beta"), "alpha/beta"),
+    (IPv4Address("127.0.0.1"), "127.0.0.1"),
+    (Url("https://example.com/a"), "https://example.com/a"),
+    (_Color.RED, "red"),
+    (_StrSub("abc"), "abc"),
+    ((1, 2), [1, 2]),
+    (frozenset({1, 2}), {1, 2}),
+    ({Decimal("1.5"): "x"}, {"1.5": "x"}),
+    ({1: "a"}, {"1": "a"}),
+)
 
 # ----------------------- #
 
 
 @settings(max_examples=2000, deadline=None)
+@example(spec=_AdminSpec(shape="attrs_slotted", payload=("decimal", Decimal("1.5"))))
+@example(spec=_AdminSpec(shape="hook_property", payload=("datetime", WHEN)))
 @given(spec=_ADMIN_SPECS)
-def test_admin_identity_is_stable_and_never_renders_addresses(spec: _AdminSpec) -> None:
+def test_allowlisted_admin_identity_is_stable_and_never_renders_addresses(
+    spec: _AdminSpec,
+) -> None:
     first = _admin_object(spec)
     second = _admin_object(spec)
 
-    if spec.shape in _REFUSED_SHAPES:
-        _assert_refused(first)
-        _assert_refused(second)
-        return
-
-    first_fingerprint = _fingerprint(first)
-    assert first_fingerprint == _fingerprint(second)
+    assert _fingerprint(first) == _fingerprint(second)
 
     config = _surface_config(SqliteSurface(name="store", admin=first))
     encoded = json.dumps(config, sort_keys=True)
@@ -430,10 +564,6 @@ def test_admin_identity_is_stable_and_never_renders_addresses(spec: _AdminSpec) 
 @settings(max_examples=2000, deadline=None)
 @given(spec=_ADMIN_SPECS)
 def test_admin_identity_ignores_mapping_and_set_insertion_order(spec: _AdminSpec) -> None:
-    if spec.shape in _REFUSED_SHAPES:
-        _assert_refused(_admin_object(spec))
-        return
-
     forward = _fingerprint(_admin_object(spec))
     reverse = _fingerprint(_admin_object(spec, reverse=True))
     assert forward == reverse
@@ -441,21 +571,39 @@ def test_admin_identity_ignores_mapping_and_set_insertion_order(spec: _AdminSpec
 
 @settings(max_examples=2000, deadline=None)
 @given(spec=_ADMIN_SPECS, other=_ADMIN_SPECS)
-def test_distinct_admin_identity_means_distinct_fingerprint(
+def test_distinct_allowlisted_admin_identity_means_distinct_fingerprint(
     spec: _AdminSpec, other: _AdminSpec
 ) -> None:
     if spec == other:
         return
-
-    spec_refused = spec.shape in _REFUSED_SHAPES
-    other_refused = other.shape in _REFUSED_SHAPES
-    if spec_refused or other_refused:
-        if spec_refused and other_refused:
-            _assert_refused(_admin_object(spec))
-            _assert_refused(_admin_object(other))
-        return
-
     assert _fingerprint(_admin_object(spec)) != _fingerprint(_admin_object(other))
+
+
+@settings(max_examples=2000, deadline=None)
+@example(shape="attrs_slotted", pairs=[(Decimal("1.5"), "1.5")])
+@example(shape="attrs_slotted", pairs=[(WHEN, WHEN.isoformat())])
+@example(shape="hook_property", pairs=[(timedelta(seconds=7), 7.0)])
+@example(shape="attrs_plain", pairs=[(_Color.RED, "red")])
+@example(shape="attrs_slotted", pairs=[(_StrSub("abc"), "abc")])
+@example(shape="hook_instance", pairs=[({Decimal("1.5"): "x"}, {"1.5": "x"})])
+@given(
+    shape=st.sampled_from(_ALLOWED_SHAPES),
+    pairs=st.lists(st.sampled_from(_COLLISION_PROBES), min_size=1, max_size=4),
+)
+def test_adversarial_collision_pairs_never_render_identically(
+    shape: str, pairs: list[tuple[Any, Any]]
+) -> None:
+    left = _make_admin(shape, tuple(left for left, _ in pairs))
+    right = _make_admin(shape, tuple(right for _, right in pairs))
+
+    left_fingerprint = _fingerprint(left)
+    right_fingerprint = _fingerprint(right)
+    assert left_fingerprint != right_fingerprint
+
+    left_config = json.dumps(_surface_config(SqliteSurface(name="store", admin=left)))
+    right_config = json.dumps(_surface_config(SqliteSurface(name="store", admin=right)))
+    assert " at 0x" not in left_config
+    assert " at 0x" not in right_config
 
 
 @settings(max_examples=2000, deadline=None)
@@ -467,13 +615,6 @@ def test_surface_sequences_are_stable_across_surface_list_permutations(
         SqliteSurface(name=f"store-{index}", admin=_admin_object(spec))
         for index, spec in enumerate(specs)
     ]
-    refused = [spec for spec in specs if spec.shape in _REFUSED_SHAPES]
-    if refused:
-        with pytest.raises(CoreException) as caught:
-            _surface_sequence_fingerprint(surfaces)
-        assert caught.value.code == UNRENDERABLE
-        return
-
     forward = _surface_sequence_fingerprint(surfaces)
     reverse = _surface_sequence_fingerprint(list(reversed(surfaces)))
     fresh = _surface_sequence_fingerprint(
@@ -493,10 +634,10 @@ from decimal import Decimal
 from enum import Enum
 from ipaddress import IPv4Address
 from pathlib import PurePath
-from types import MappingProxyType
 from uuid import UUID
 
 import attrs
+from pydantic_core import Url
 
 from forze.application.contracts.crypto import KeyRef
 from forze_kits.aggregates.crypto_migration import (
@@ -512,6 +653,10 @@ class Color(Enum):
     RED = "red"
 
 
+class StrSub(str):
+    pass
+
+
 @attrs.define(slots=True)
 class Nested:
     value: object
@@ -520,15 +665,15 @@ class Nested:
 @attrs.define(slots=True)
 class Admin:
     store: str
-    tags: set
-    mapping: MappingProxyType
+    tags: frozenset
+    mapping: dict
     nested: Nested
 
 
 admin = Admin(
     store="state",
-    tags={"alpha", "beta", "gamma", "delta"},
-    mapping=MappingProxyType({"z": 1, "a": 2, "m": 3}),
+    tags=frozenset({"alpha", "beta", "gamma", "delta"}),
+    mapping={"z": 1, "a": 2, "m": 3},
     nested=Nested(
         {
             "when": datetime(2026, 1, 1, tzinfo=UTC),
@@ -537,7 +682,9 @@ admin = Admin(
             "path": PurePath("one/two"),
             "uuid": UUID("12345678-1234-5678-1234-567812345678"),
             "ip": IPv4Address("10.0.0.1"),
+            "url": Url("https://example.com/a"),
             "color": Color.RED,
+            "text": StrSub("x"),
         }
     ),
 )
@@ -569,87 +716,198 @@ print(json.dumps(_surface_config(driver.surfaces[0]), sort_keys=True))
     assert len(set(outputs)) == 1
 
 
-class _Box:
-    __slots__ = ("value",)
-
-    def __init__(self, value: Any) -> None:
-        self.value = value
+# ----------------------- #
 
 
-class _PrivateSlots:
-    __slots__ = ("__first", "__second")
-
-    def __init__(self, first: int) -> None:
-        self.__first = first
-
-
-class _InstanceHook:
-    def __init__(self, value: Any) -> None:
-        self.crypto_migration_target_identity = value
-
-
-class _SlotHook:
-    __slots__ = ("crypto_migration_target_identity",)
-
-    def __init__(self, value: Any) -> None:
-        self.crypto_migration_target_identity = value
-
-
-class _ZeroArgIdentity:
-    def __call__(self) -> dict[str, str]:
-        return {"hook": "callable"}
-
-
-class _PlainValueHook:
-    crypto_migration_target_identity = "class-value"
-
-
-class _CallableClassValueHook:
-    crypto_migration_target_identity = _ZeroArgIdentity()
-
-
-class _ListSubclass(list):
-    pass
-
-
-class _SetSubclass(set):
-    pass
+def test_refusal_matrix_refuses_every_non_allowlist_shape() -> None:
+    refused = [
+        None,
+        True,
+        1,
+        1.5,
+        "state",
+        b"bytes",
+        object(),
+        [1],
+        (1,),
+        {1},
+        frozenset({1}),
+        {"store": "state"},
+        MappingProxyType({"store": "state"}),
+        _DictSubclass(store="state"),
+        _ListSubclass([1]),
+        _SetSubclass({1}),
+        _PlainDict("state", 1),
+        _OwnSlots("state", 1),
+        _InheritedSlots("state", 1),
+        _MappingBacked("state", 1),
+        _PydanticAdmin(shape="state", payload=1),
+        _BareCallable(),
+        _RuntimeWithoutHook("state", 1),
+        _UnsetSlotHook(),
+        threading.Lock(),
+        _GetattrBoom(),
+        _RootHookDict(store="state"),
+        _bare_function,
+        lambda: 1,
+    ]
+    for admin in refused:
+        _assert_refused(admin)
 
 
-def test_admin_identity_covers_hooks_slots_cycles_and_container_subclasses() -> None:
-    assert _fingerprint({_Color.RED: "a"})
-    assert _fingerprint({(1, 2): "a"})
-    assert _fingerprint(_Box(_PrivateSlots(1))) != _fingerprint(_Box(_PrivateSlots(2)))
-
-    assert _fingerprint(_InstanceHook(lambda: {"instance": "hook"}))
-    assert _fingerprint(_InstanceHook("instance-value"))
-    assert _fingerprint(_SlotHook({"slot": "value"}))
-    assert _fingerprint(_PlainValueHook())
-    assert _fingerprint(_CallableClassValueHook())
-    assert _fingerprint(_Box(_HookedPropertyAdmin(shape="nested", payload=1)))
-
-    tagged_list = _ListSubclass([1, 2])
-    tagged_list.tag = "alpha"  # type: ignore[attr-defined]
-    plain_list = _ListSubclass([1, 2])
-    assert _fingerprint(_Box(tagged_list)) != _fingerprint(_Box(plain_list))
-
-    tagged_set = _SetSubclass({1, 2})
-    tagged_set.tag = "alpha"  # type: ignore[attr-defined]
-    plain_set = _SetSubclass({1, 2})
-    assert _fingerprint(_Box(tagged_set)) != _fingerprint(_Box(plain_set))
-
-    uid = UUID("12345678-1234-5678-1234-567812345678")
-    with pytest.raises(CoreException) as duplicate:
-        _fingerprint({uid: "a", str(uid): "b"})
-    assert duplicate.value.code == UNRENDERABLE
-
+def test_refusal_matrix_refuses_unsupported_nested_values_by_field_path() -> None:
     cycle: list[Any] = []
     cycle.append(cycle)
-    with pytest.raises(CoreException) as cyclic:
-        _fingerprint({"cycle": cycle})
-    assert cyclic.value.code == UNRENDERABLE
 
-    for bad in (object(), _BareCallable(), lambda: 1):
+    nested = [
+        (_AttrsSlotted(shape="x", payload=_PlainDict("state", 1)), "admin.payload"),
+        (
+            _AttrsSlotted(shape="x", payload=_PydanticAdmin(shape="state", payload=1)),
+            "admin.payload",
+        ),
+        (_AttrsSlotted(shape="x", payload=_DictSubclass(store="state")), "admin.payload"),
+        (
+            _AttrsSlotted(shape="x", payload=defaultdict(lambda: "a")),
+            "admin.payload",
+        ),
+        (
+            _AttrsSlotted(shape="x", payload=MappingProxyType({"store": "state"})),
+            "admin.payload",
+        ),
+        (_AttrsSlotted(shape="x", payload=object()), "admin.payload"),
+        (_AttrsSlotted(shape="x", payload=[object()]), "admin.payload[0]"),
+        (_AttrsSlotted(shape="x", payload=cycle), "admin.payload[0]"),
+    ]
+    for admin, path in nested:
+        _assert_refused(admin, path=path)
+
+    for hook_bad in (
+        _HookedBadResult(object()),
+        _HookedSelf(),
+    ):
         with pytest.raises(CoreException) as refused:
-            _fingerprint(_Box(bad))
+            _fingerprint(hook_bad)
         assert refused.value.code == UNRENDERABLE
+        assert "at admin.identity:" in str(refused.value)
+
+
+def test_type_tagged_leaves_and_typed_mapping_keys_never_collide() -> None:
+    for left, right in _COLLISION_PROBES:
+        left_admin = _AttrsSlotted(shape="x", payload=left)
+        right_admin = _AttrsSlotted(shape="x", payload=right)
+        assert _fingerprint(left_admin) != _fingerprint(right_admin)
+
+    assert _fingerprint(_AttrsSlotted(shape="x", payload={(1, 2): "a"})) != _fingerprint(
+        _AttrsSlotted(shape="x", payload={(1, 2): "b"})
+    )
+    with pytest.raises(CoreException) as duplicate_nan:
+        _fingerprint(_AttrsSlotted(shape="x", payload={float("nan"): "a", float("nan"): "b"}))
+    assert duplicate_nan.value.code == UNRENDERABLE
+    with pytest.raises(CoreException) as duplicate_enum_key:
+        _fingerprint(_AttrsSlotted(shape="x", payload={_Color.RED: "a", "red": "b"}))
+    assert duplicate_enum_key.value.code == UNRENDERABLE
+
+
+def test_hooks_are_static_zero_arg_and_use_the_strict_encoder() -> None:
+    assert _fingerprint(_HookedInstanceAdmin("x", 1)) == _fingerprint(_HookedInstanceAdmin("x", 1))
+    assert _fingerprint(_HookedInstanceAdmin("x", 1)) != _fingerprint(_HookedInstanceAdmin("x", 2))
+    assert _fingerprint(_HookedMethodAdmin("x", 1)) == _fingerprint(_HookedMethodAdmin("x", 1))
+    assert _fingerprint(_InstanceCallableHook()) == _fingerprint(_InstanceCallableHook())
+    assert _fingerprint(_InstanceDictHook(1)) == _fingerprint(_InstanceDictHook(1))
+    assert _fingerprint(_InstanceDictHook(1)) != _fingerprint(_InstanceDictHook(2))
+    assert _fingerprint(_InstanceDictCallableHook(1)) == _fingerprint(_InstanceDictCallableHook(1))
+    assert _fingerprint(_InstanceDictCallableHook(1)) != _fingerprint(_InstanceDictCallableHook(2))
+    assert _fingerprint(_PlainValueHook()) == _fingerprint(_PlainValueHook())
+    assert _fingerprint(_CallableClassValueHook()) == _fingerprint(_CallableClassValueHook())
+    assert _fingerprint(_StaticMethodHook()) == _fingerprint(_StaticMethodHook())
+    assert _fingerprint(_ClassMethodHook()) == _fingerprint(_ClassMethodHook())
+    assert _fingerprint(_RuntimeWithHook("state", 1)) != _fingerprint(_RuntimeWithHook("state", 2))
+    assert _fingerprint(_RuntimeWithHook("state", 1)) == _fingerprint(_RuntimeWithHook("state", 1))
+
+    config = _surface_config(
+        SqliteSurface(
+            name="store",
+            admin=_HookedPropertyAdmin(shape="x", payload=Decimal("1.5")),
+        )
+    )
+    admin_config = config["admin"]
+    assert set(admin_config) == {"type", "identity"}
+    assert admin_config["type"] == (
+        f"{_HookedPropertyAdmin.__module__}.{_HookedPropertyAdmin.__qualname__}"
+    )
+
+    decimal_config = _surface_config(
+        SqliteSurface(
+            name="store",
+            admin=_HookedPropertyAdmin(shape="x", payload=Decimal("1.5")),
+        )
+    )
+    string_config = _surface_config(
+        SqliteSurface(
+            name="store",
+            admin=_HookedPropertyAdmin(shape="x", payload="1.5"),
+        )
+    )
+    assert json.dumps(decimal_config, sort_keys=True) != json.dumps(string_config, sort_keys=True)
+
+
+def test_allowlisted_attrs_includes_inherited_fields_and_nested_hooks() -> None:
+    base_config = _surface_config(SqliteSurface(name="store", admin=_BaseAttrsAdmin()))
+    child_config = _surface_config(
+        SqliteSurface(name="store", admin=_ChildAttrsAdmin(store="state", extra="b"))
+    )
+    assert set(base_config["admin"]["fields"]) == {"store"}
+    assert set(child_config["admin"]["fields"]) == {"extra", "store"}
+    assert _fingerprint(_ChildAttrsAdmin(store="state", extra="a")) != _fingerprint(
+        _ChildAttrsAdmin(store="state", extra="b")
+    )
+    assert _fingerprint(_AttrsSlotted(shape="x", payload=_NestedHook(1))) != _fingerprint(
+        _AttrsSlotted(shape="x", payload=_NestedHook(2))
+    )
+
+
+# Byte-compat pins captured before replacing the A12 walker; existing surfaces are unedited.
+DOCUMENT_SURFACE_PIN = "sha256-c1:98345aa06245f8fa809ae8309704be14c4c8d028062e9ee882e7fc8e586b1b48"
+OBJECT_SURFACE_PIN = "sha256-c1:246516430d4ed501cb21e8ed1fc9b0689e8c311986005b1e08ff67a3db9e2a51"
+SERIES_SURFACE_PIN = "sha256-c1:eddf87942d96f5e5ea6e6a84bec9eec662ef5f2719291244932bc2ab3f4d8114"
+EXPIRY_SURFACE_PIN = "sha256-c1:48bb8ffec1efe2cc4dba25249adab1e86594bcb53936f8769aba9e9b46c4e3ca"
+NOPATH_SURFACE_PIN = "sha256-c1:3f1d35b975b10665e51c36e7035035b6fad782681bf9cc123fbb4ffa4ce0c75c"
+
+
+def test_existing_non_sqlite_surface_fingerprints_stay_byte_identical() -> None:
+    cases = [
+        (
+            DocumentSurface(
+                name="docs",
+                query=object(),
+                filters={
+                    "when": WHEN,
+                    "delta": timedelta(seconds=7),
+                    "color": _Color.RED,
+                    "keys": {3, 1, 2},
+                },
+            ),
+            DOCUMENT_SURFACE_PIN,
+        ),
+        (
+            ObjectSurface(name="objects", query=object(), prefix="a/b", page_size=50),
+            OBJECT_SURFACE_PIN,
+        ),
+        (SeriesSurface(name="series", admin=object(), chunk_size=25), SERIES_SURFACE_PIN),
+        (
+            ExpirySurface(
+                name="expiry",
+                owner="sre",
+                retention=timedelta(days=30),
+                last_value_at=WHEN,
+                old_suite_used=False,
+            ),
+            EXPIRY_SURFACE_PIN,
+        ),
+        (
+            NoPathSurface(name="nopath", owner="sre", old_suite_used=True),
+            NOPATH_SURFACE_PIN,
+        ),
+    ]
+    for surface, pin in cases:
+        assert _surface_fingerprint(surface) == pin

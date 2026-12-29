@@ -122,6 +122,13 @@ def test_a_payload_it_did_not_write_is_refused(payload: bytes) -> None:
         decode_payload(payload)
 
 
+def test_a_deeply_nested_payload_is_refused_as_malformed() -> None:
+    payload = b'{"a":' + b"[" * 5000 + b"0" + b"]" * 5000 + b"}"
+
+    with pytest.raises(ValueError):
+        decode_payload(payload)
+
+
 def test_an_empty_container_tag_still_decodes() -> None:
     mapping = {"tp": (), "s": set(), "fs": frozenset(), "m": {1: "a"}, "e": {}}
 
