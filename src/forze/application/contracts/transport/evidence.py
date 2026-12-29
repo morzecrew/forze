@@ -205,6 +205,8 @@ class _Source:
     host: str = ""
     port: int = 0
     probing: bool = False
+    placeholder: bool = False
+    """Whether it intentionally holds no observation, as a strict alternative with no handshake."""
     enforced: bool = False
     """Whether :attr:`context` is the one the leg's driver runs on, held to its groups."""
     passed_at: datetime | None = None
@@ -406,6 +408,7 @@ class TransportEvidence:
                 probe, driver_context = settled
 
             elif key in target.sources:
+                self._probe_missing(leg.target, key, target.sources[key], target)
                 return True
 
             elif not self._room(leg.target, target, origin):
@@ -453,6 +456,7 @@ class TransportEvidence:
                 # as the admission's place, which a build and its pool read.
                 if alternative and not observation.handshake:
                     probe.observation = probe.passed_at = None
+                    probe.placeholder = True
 
                     if all(each.observation is None for each in entry.sources.values()):
                         self._set_lapses_at(leg.target, entry, None)
@@ -1089,6 +1093,9 @@ class TransportEvidence:
             self._resolve_field(journal, "lapses_at", facts.generation, None),
         )
 
+        for key, source in list(target.sources.items()):
+            self._probe_missing(name, key, source, target)
+
     @staticmethod
     def _records(tail: _JournalRecord | None) -> list[_JournalRecord]:
         records: list[_JournalRecord] = []
@@ -1367,6 +1374,8 @@ class TransportEvidence:
     def reprobe_due(self) -> timedelta | None:
         """Renew each deployment leg observed more than half the evidence TTL ago: a probed one
         by probing it again, any other by recording it again. A tenant's leg is not renewed.
+        A restored probe-capable source that lacks an observation has its probe started, unless
+        it is on a tenant-routed target or is a strict-alternative placeholder.
 
         A record that lapsed while its target still holds sources is folded again, so a source
         that expired reads as not verified instead of its target vanishing.
@@ -1382,14 +1391,19 @@ class TransportEvidence:
                 renewed = False
 
                 for key, source in list(target.sources.items()):
+                    if key[1] != "leg":
+                        continue
+
+                    if target.routed:
+                        continue
+
                     observation = source.observation
 
-                    if (
-                        target.routed
-                        or key[1] != "leg"
-                        or observation is None
-                        or now - observation.observed_at < half
-                    ):
+                    if observation is None:
+                        self._probe_missing(name, key, source, target)
+                        continue
+
+                    if now - observation.observed_at < half:
                         continue
 
                     if source.build is None:
@@ -1495,6 +1509,19 @@ class TransportEvidence:
             self._threads.discard(thread)
             source.probing = False
             self._unsettle(target, source)
+
+    def _probe_missing(self, name: str, key: _SourceKey, source: _Source, target: _Target) -> None:
+        """Start a restored source's dropped probe; a tenant-routed target settles on its own
+        client, and a strict-alternative placeholder holds no observation to renew."""
+
+        if (
+            source.observation is None
+            and not source.placeholder
+            and not target.routed
+            and source.build is not None
+            and not source.probing
+        ):
+            self._probe(name, key, source)
 
     def _unsettle(self, name: str, source: _Source) -> None:
         source.observation = _unsettled()
