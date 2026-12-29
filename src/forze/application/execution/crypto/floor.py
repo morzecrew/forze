@@ -370,6 +370,37 @@ def _reader_invalid(summary: str) -> CoreException:
     return exc.validation(summary, code=_READER_INVALID_CODE)
 
 
+async def _read_reader_floor(ctx: "ExecutionContext") -> int | None:
+    """The persisted ``migration:deployment`` epoch as stored, before the record model reads it.
+
+    The record schema's ``int`` epoch would coerce a persisted ``true``, ``"2"`` or ``2.0`` to
+    an int, so the gate reads the raw JSON value instead and accepts only an integer of at
+    least 1.
+
+    :raises CoreException: ``configuration`` (``tenant_global_required``) for a tenant-aware
+        route; ``validation`` (``core.crypto.reader_floor_invalid``) for a stored epoch that is
+        not an integer of at least 1.
+    """
+
+    port = ctx.doc.query(security_floor_spec())
+    require_tenant_global(port, what=_WHAT)
+
+    projected = await port.project(
+        {"$values": {"id": {"$eq": floor_record_id(READER_FLOOR_NAME)}}},
+        ["epoch"],
+    )
+
+    if projected is None:
+        return None
+
+    epoch = projected.get("epoch")
+
+    if not _positive_generation(epoch):
+        raise _reader_invalid("The stored reader floor is not an int of at least 1")
+
+    return cast(int, epoch)
+
+
 async def _sync_reader_floor(
     ctx: "ExecutionContext",
     *,
@@ -398,10 +429,7 @@ async def _sync_reader_floor(
     ):
         raise _reader_invalid("Reader generations are ints of at least 1")
 
-    stored = await read_named_floor(ctx, READER_FLOOR_NAME)
-
-    if stored is not None and not _positive_generation(stored):
-        raise _reader_invalid("The stored reader floor is not an int of at least 1")
+    stored = await _read_reader_floor(ctx)
 
     if stored is not None and (build < stored or min_reader_generation < stored):
         raise _reader_below_floor(stored, build=build, minimum=min_reader_generation)
@@ -419,14 +447,9 @@ async def _sync_reader_floor(
 
     except Exception as error:
         # A concurrent writer may have reached our generation (or a higher one) first.
-        current = await read_named_floor(ctx, READER_FLOOR_NAME)
+        current = await _read_reader_floor(ctx)
 
         if current is not None:
-            if not _positive_generation(current):
-                raise _reader_invalid(
-                    "The stored reader floor is not an int of at least 1"
-                ) from error
-
             if build < current or min_reader_generation < current:
                 raise _reader_below_floor(
                     current, build=build, minimum=min_reader_generation
@@ -710,18 +733,9 @@ async def _write(
 @attrs.define(slots=True, frozen=True, kw_only=True)
 class _FloorStartup(LifecycleHook):
     state: SecurityFloorState
-    min_reader_generation: int = 1
-    issue_reader_generation: int = 1
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
         self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
-
-        if self.issue_reader_generation <= 1:
-            await _sync_reader_floor(
-                ctx,
-                min_reader_generation=self.min_reader_generation,
-                issue_reader_generation=self.issue_reader_generation,
-            )
 
 
 @final
@@ -778,8 +792,8 @@ class _RefreshShutdown(LifecycleHook):
 @attrs.define(slots=True, kw_only=True, eq=False)
 class ContributedSecurityFloor(SecurityFloorState):
     """The floor as ``CryptoDepsModule(floor_record=True)`` registers it: it also contributes
-    the startup step that reads the record, the reader-floor step when the issue suite can
-    raise the written reader generation, and the refresh loop when one is configured."""
+    the startup step that reads the record, the reader-floor step that records the deployment's
+    written reader generation, and the refresh loop when one is configured."""
 
     min_reader_generation: int = 1
     """The configured minimum reader generation."""
@@ -794,9 +808,9 @@ class ContributedSecurityFloor(SecurityFloorState):
         framework: FrozenSpecRegistry,
     ) -> tuple[LifecycleStep, ...]:
         """The startup step, covering ``security_floor``, when *specs* catalogues the floor
-        spec (so a route binds it), run after every capability *plan* provides; the refresh
-        loop beside it when configured. *framework* is not read: the application's catalogue
-        decides whether a route binds the floor spec."""
+        spec (so a route binds it), run after every capability *plan* provides; the reader-floor
+        step after it, and the refresh loop when configured. *framework* is not read: the
+        application's catalogue decides whether a route binds the floor spec."""
 
         if specs is None or specs.find(SpecPlane.DOCUMENT, SECURITY_FLOOR_SPEC_NAME) is None:
             return ()
@@ -807,27 +821,19 @@ class ContributedSecurityFloor(SecurityFloorState):
         steps = [
             LifecycleStep(
                 id=SECURITY_FLOOR_STEP,
-                startup=_FloorStartup(
-                    state=self,
+                startup=_FloorStartup(state=self),
+                after=tuple(sorted(provided)),
+                covers=frozenset({SECURITY_FLOOR_TARGET}),
+            ),
+            LifecycleStep(
+                id=READER_FLOOR_STEP,
+                startup=_ReaderFloorStartup(
                     min_reader_generation=self.min_reader_generation,
                     issue_reader_generation=self.issue_reader_generation,
                 ),
-                after=tuple(sorted(provided)),
-                covers=frozenset({SECURITY_FLOOR_TARGET}),
-            )
+                depends_on=(SECURITY_FLOOR_STEP,),
+            ),
         ]
-
-        if self.issue_reader_generation > 1:
-            steps.append(
-                LifecycleStep(
-                    id=READER_FLOOR_STEP,
-                    startup=_ReaderFloorStartup(
-                        min_reader_generation=self.min_reader_generation,
-                        issue_reader_generation=self.issue_reader_generation,
-                    ),
-                    depends_on=(SECURITY_FLOOR_STEP,),
-                )
-            )
 
         if self.refresh is not None:
             control = BackgroundLoopControl(name=SECURITY_FLOOR_REFRESH_STEP)

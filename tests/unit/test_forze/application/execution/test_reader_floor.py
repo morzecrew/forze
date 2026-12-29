@@ -16,7 +16,10 @@ from forze.application.contracts.crypto import (
     StaticKeyDirectory,
     migration_floor_name,
 )
-from forze.application.contracts.crypto.floor import security_floor_contributions
+from forze.application.contracts.crypto.floor import (
+    floor_record_id,
+    security_floor_contributions,
+)
 from forze.application.execution import (
     CryptoDepsModule,
     DeploymentProfile,
@@ -100,6 +103,23 @@ async def _stored(state: MockState) -> Any:
         return await read_floor_record(ctx, _DEPLOYMENT)
 
 
+def _set_raw_epoch(state: MockState, raw: Any) -> None:
+    """Write *raw* as the stored JSON epoch of the deployment floor record, as a tampered or
+    foreign writer in the real store could leave it."""
+
+    row = state.documents["security_floor"][floor_record_id(_DEPLOYMENT)]
+    row["epoch"] = raw
+
+
+async def _plant_raw_epoch(state: MockState, raw: Any) -> None:
+    """Create the floor record through a real boot, then overwrite its stored epoch with *raw*."""
+
+    async with _run(_runtime(state)) as _:
+        pass
+
+    _set_raw_epoch(state, raw)
+
+
 def _code(info: pytest.ExceptionInfo[CoreException]) -> str | None:
     return info.value.code
 
@@ -128,7 +148,11 @@ class TestWriteGate:
         assert (record.name, record.epoch) == (_DEPLOYMENT, 2)
 
     async def test_first_v1_issue_records_generation_1(self, state: MockState) -> None:
-        async with _run(_runtime(state)) as ctx:
+        runtime = _runtime(state)
+
+        assert READER_FLOOR_STEP in runtime.lifecycle.graph.steps
+
+        async with _run(runtime) as ctx:
             assert await read_named_floor(ctx, _DEPLOYMENT) == 1
 
     async def test_raising_is_a_rev_checked_update_and_an_equal_or_lower_floor_is_a_noop(
@@ -181,18 +205,12 @@ class TestWriteGate:
         after: Any,
         code: str,
     ) -> None:
-        calls = 0
-        real = floor_exec.read_named_floor
-
-        async def first_then_after(ctx: Any, name: str) -> Any:
-            nonlocal calls
-            calls += 1
-            return 1 if calls == 1 else after
+        await _plant_raw_epoch(state, 1)
 
         async def fail_raise(*args: Any, **kwargs: Any) -> Any:
+            _set_raw_epoch(state, after)
             raise exc.infrastructure("store down")
 
-        monkeypatch.setattr(floor_exec, "read_named_floor", first_then_after)
         monkeypatch.setattr(floor_exec, "raise_named_floor", fail_raise)
 
         with pytest.raises(CoreException) as caught:
@@ -200,7 +218,6 @@ class TestWriteGate:
                 pass
 
         assert _code(caught) == code
-        assert real is not None
 
     async def test_a_non_positive_build_generation_is_refused(
         self, state: MockState, monkeypatch: pytest.MonkeyPatch
@@ -216,26 +233,20 @@ class TestWriteGate:
     async def test_a_concurrent_raise_that_won_first_is_a_noop(
         self, state: MockState, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        await _seed(state, 2)
-        real = floor_exec.read_named_floor
-        calls = 0
+        await _plant_raw_epoch(state, 1)
+        real = floor_exec.raise_named_floor
 
-        async def stale_then_real(ctx: Any, name: str) -> Any:
-            nonlocal calls
-            calls += 1
+        async def won_then_conflicted(ctx: Any, name: str, epoch: int, *, reason: str) -> Any:
+            await real(ctx, name, epoch, reason=reason)
+            raise exc.precondition("Revision mismatch", code="revision_mismatch")
 
-            if calls == 1:
-                return 1
-
-            return await real(ctx, name)
-
-        monkeypatch.setattr(floor_exec, "read_named_floor", stale_then_real)
+        monkeypatch.setattr(floor_exec, "raise_named_floor", won_then_conflicted)
 
         async with _run(_runtime(state, v2=True, min_reader_generation=2)) as _:
             pass
 
         record = await _stored(state)
-        assert record is not None and record.epoch == 2
+        assert record is not None and (record.epoch, record.rev) == (2, 2)
 
 
 class TestBootRefusal:
@@ -263,16 +274,48 @@ class TestBootRefusal:
         assert _code(caught) == "core.crypto.reader_generation_below_floor"
         assert CRYPTO_READER_GENERATION == 2
 
-    @pytest.mark.parametrize(
-        "stored", [0, -1, True, "2", 2.5], ids=["zero", "negative", "bool", "text", "float"]
-    )
-    async def test_a_malformed_stored_floor_refuses_startup(
-        self, state: MockState, monkeypatch: pytest.MonkeyPatch, stored: Any
+    async def test_a_persisted_true_floor_refuses_startup_rather_than_coercing_to_1(
+        self, state: MockState
     ) -> None:
-        async def malformed(ctx: Any, name: str) -> Any:
-            return stored
+        await _plant_raw_epoch(state, True)
 
-        monkeypatch.setattr(floor_exec, "read_named_floor", malformed)
+        with pytest.raises(CoreException) as caught:
+            async with _run(_runtime(state, v2=True, min_reader_generation=2)) as _:
+                pass
+
+        assert _code(caught) == "core.crypto.reader_floor_invalid"
+
+    async def test_a_persisted_2_point_0_floor_refuses_startup_rather_than_coercing_to_2(
+        self, state: MockState
+    ) -> None:
+        await _plant_raw_epoch(state, 2.0)
+
+        with pytest.raises(CoreException) as caught:
+            async with _run(_runtime(state, v2=True, min_reader_generation=2)) as _:
+                pass
+
+        assert _code(caught) == "core.crypto.reader_floor_invalid"
+
+    @pytest.mark.parametrize(
+        "stored",
+        [False, True, 2.0, "2", None, {}, [], 0, -1, 2.5],
+        ids=[
+            "bool-false",
+            "bool-true",
+            "integral-float",
+            "numeric-string",
+            "null",
+            "object",
+            "array",
+            "zero",
+            "negative",
+            "fractional-float",
+        ],
+    )
+    async def test_every_non_int_persisted_epoch_refuses_startup(
+        self, state: MockState, stored: Any
+    ) -> None:
+        await _plant_raw_epoch(state, stored)
 
         with pytest.raises(CoreException) as caught:
             async with _run(_runtime(state)) as _:

@@ -63,6 +63,7 @@ from forze.application.execution import (
 from forze.application.execution.background.probes import evaluate_readiness
 from forze.application.execution.crypto import floor as floor_exec
 from forze.application.execution.crypto.floor import (
+    READER_FLOOR_STEP,
     SECURITY_FLOOR_REFRESH_STEP,
     SECURITY_FLOOR_STEP,
     grant_recovery,
@@ -332,7 +333,11 @@ class TestTheStartupStep:
 
         runtime = _runtime(state, lifecycle_steps=(pool,))
 
-        assert runtime.lifecycle.graph.waves == (("pool",), (SECURITY_FLOOR_STEP,))
+        assert runtime.lifecycle.graph.waves == (
+            ("pool",),
+            (SECURITY_FLOOR_STEP,),
+            (READER_FLOOR_STEP,),
+        )
 
     def test_with_no_catalogued_spec_no_step_reads_the_floor_and_the_posture_says_so(
         self, state: MockState
