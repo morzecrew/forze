@@ -872,22 +872,129 @@ class TestKeyringSealedFloorStore:
             issue_reader_generation=2,
         )
         floor._require_reader_floor()  # pyright: ignore[reportPrivateUsage]
+        suite = "fzev1/aes-256-gcm"
 
         with pytest.raises(CoreException) as caught:
-            floor.admit("issue", "fzev1/aes-256-gcm")
+            floor.admit("issue", suite)
 
         assert _code(caught) == "core.crypto.reader_floor_pending"
 
-        async with floor_exec._bootstrapping(floor):  # pyright: ignore[reportPrivateUsage]
-            floor.admit("issue", "fzev1/aes-256-gcm")
+        async with floor_exec._bootstrapping(  # pyright: ignore[reportPrivateUsage]
+            floor, frozenset({suite})
+        ):
+            floor.admit("issue", suite)
 
             async def issue_elsewhere() -> None:
-                floor.admit("issue", "fzev1/aes-256-gcm")
+                floor.admit("issue", suite)
 
             with pytest.raises(CoreException) as child:
                 await asyncio.create_task(issue_elsewhere())
 
             assert _code(child) == "core.crypto.reader_floor_pending"
+
+            with pytest.raises(CoreException) as worker:
+                await asyncio.to_thread(floor.admit, "issue", suite)
+
+            assert _code(worker) == "core.crypto.reader_floor_pending"
+
+    async def test_a_foreign_suite_never_bypasses_the_pending_gate_during_bootstrap(
+        self,
+    ) -> None:
+        floor = floor_exec.ContributedSecurityFloor(
+            policy_epoch=3,
+            min_reader_generation=2,
+            issue_reader_generation=2,
+        )
+        floor._require_reader_floor()  # pyright: ignore[reportPrivateUsage]
+        suite = "fzev1/aes-256-gcm"
+
+        async with floor_exec._bootstrapping(  # pyright: ignore[reportPrivateUsage]
+            floor, frozenset({suite})
+        ):
+            floor.admit("issue", suite)
+
+            with pytest.raises(CoreException) as caught:
+                floor.admit("issue", "foreign/other-suite")
+
+        assert _code(caught) == "core.crypto.reader_floor_pending"
+
+    async def test_another_floor_does_not_share_the_bootstrap_token(self) -> None:
+        floor = floor_exec.ContributedSecurityFloor(
+            policy_epoch=3,
+            min_reader_generation=2,
+            issue_reader_generation=2,
+        )
+        other = floor_exec.ContributedSecurityFloor(
+            policy_epoch=3,
+            min_reader_generation=2,
+            issue_reader_generation=2,
+        )
+        floor._require_reader_floor()  # pyright: ignore[reportPrivateUsage]
+        other._require_reader_floor()  # pyright: ignore[reportPrivateUsage]
+        suite = "fzev1/aes-256-gcm"
+
+        async with floor_exec._bootstrapping(  # pyright: ignore[reportPrivateUsage]
+            floor, frozenset({suite})
+        ):
+            assert (
+                floor_exec._bootstrap_issue_suites(other)  # pyright: ignore[reportPrivateUsage]
+                == frozenset()
+            )
+
+            with pytest.raises(CoreException) as caught:
+                other.admit("issue", suite)
+
+        assert _code(caught) == "core.crypto.reader_floor_pending"
+
+    async def test_bootstrap_issue_without_expiring_is_admitted(self) -> None:
+        floor = floor_exec.ContributedSecurityFloor(
+            policy_epoch=3,
+            min_reader_generation=2,
+            issue_reader_generation=2,
+        )
+        floor._require_reader_floor()  # pyright: ignore[reportPrivateUsage]
+        suite = "fzev1/aes-256-gcm"
+
+        async with floor_exec._bootstrapping(  # pyright: ignore[reportPrivateUsage]
+            floor, frozenset({suite})
+        ):
+            floor.admit("issue", suite, expire=False)
+
+    async def test_bootstrap_still_refuses_a_policy_below_the_floor(self) -> None:
+        floor = floor_exec.ContributedSecurityFloor(
+            policy_epoch=3,
+            min_reader_generation=2,
+            issue_reader_generation=2,
+        )
+        floor._require_reader_floor()  # pyright: ignore[reportPrivateUsage]
+        floor.below = True
+        suite = "fzev1/aes-256-gcm"
+
+        async with floor_exec._bootstrapping(  # pyright: ignore[reportPrivateUsage]
+            floor, frozenset({suite})
+        ):
+            with pytest.raises(CoreException) as caught:
+                floor.admit("issue", suite)
+
+        assert _code(caught) == "core.crypto.policy_below_floor"
+
+    async def test_bootstrap_still_refuses_a_withdrawn_suite(self) -> None:
+        floor = floor_exec.ContributedSecurityFloor(
+            policy_epoch=3,
+            min_reader_generation=2,
+            issue_reader_generation=2,
+        )
+        floor._require_reader_floor()  # pyright: ignore[reportPrivateUsage]
+        suite = "fzev1/aes-256-gcm"
+        floor._denied = frozenset({("issue", suite)})  # pyright: ignore[reportPrivateUsage]
+
+        async with floor_exec._bootstrapping(  # pyright: ignore[reportPrivateUsage]
+            floor, frozenset({suite})
+        ):
+            with pytest.raises(CoreException) as caught:
+                floor.admit("issue", suite)
+
+        assert _code(caught) == "core.crypto.policy_denied"
 
     async def test_a_new_sealed_floor_store_bootstraps_and_records_the_floor(
         self, tmp_path: Path

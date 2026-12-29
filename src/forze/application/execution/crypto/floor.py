@@ -24,7 +24,9 @@ from forze.application.contracts.audit import (
     AuditScalar,
     TxScopedAuditPort,
 )
+from forze.application.contracts.crypto import CryptoPolicy, KeyringDepKey
 from forze.application.contracts.crypto.assurance import CryptoOperation
+from forze.application.contracts.crypto.cipher import SuiteDispatch
 from forze.application.contracts.crypto.floor import (
     SECURITY_EPOCH,
     SECURITY_FLOOR_SPEC_NAME,
@@ -49,7 +51,7 @@ from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.tenancy import require_tenant_global
 from forze.application.contracts.transaction import IsolationAware, TransactionallyEnlistable
-from forze.base.crypto import CRYPTO_READER_GENERATION
+from forze.base.crypto import CRYPTO_READER_GENERATION, Aead
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import StrKey, utcnow
 
@@ -84,9 +86,9 @@ _READER_INVALID_CODE: Final = "core.crypto.reader_floor_invalid"
 
 _WHAT: Final = "The security floor"
 
-_BOOTSTRAPPING_FLOOR: ContextVar[tuple[SecurityFloorState, asyncio.Task[Any] | None] | None] = (
-    ContextVar("forze_reader_floor_bootstrap", default=None)
-)
+_BOOTSTRAPPING_FLOOR: ContextVar[
+    tuple[SecurityFloorState, asyncio.Task[Any] | None, frozenset[str]] | None
+] = ContextVar("forze_reader_floor_bootstrap", default=None)
 
 # ....................... #
 
@@ -752,7 +754,7 @@ class _FloorStartup(LifecycleHook):
     state: SecurityFloorState
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
-        async with _bootstrapping(self.state):
+        async with _bootstrapping(self.state, _floor_store_issue_suites(ctx)):
             self.state._reset_reader_floor()
             self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
 
@@ -765,7 +767,7 @@ class _ReaderFloorStartup(LifecycleHook):
     issue_reader_generation: int
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
-        async with _bootstrapping(self.state):
+        async with _bootstrapping(self.state, _floor_store_issue_suites(ctx)):
             await _sync_reader_floor(
                 ctx,
                 min_reader_generation=self.min_reader_generation,
@@ -811,12 +813,35 @@ class _RefreshShutdown(LifecycleHook):
 # ....................... #
 
 
-@asynccontextmanager
-async def _bootstrapping(state: SecurityFloorState) -> AsyncIterator[None]:
-    """Let *state*'s floor startup hooks use its own keyring-sealed store while issues stay
-    blocked everywhere else: the token is visible only in this task's context."""
+def _floor_store_issue_suites(ctx: "ExecutionContext") -> frozenset[str]:
+    """The issue suites the keyring-sealed floor store seals its rows under; none when the
+    floor store is not sealed by the keyring."""
 
-    token = _BOOTSTRAPPING_FLOOR.set((state, asyncio.current_task()))
+    port = ctx.doc.query(security_floor_spec())
+
+    if not implements(port, KeyringSealedStore):
+        return frozenset()
+
+    keyring = ctx.deps.provide(KeyringDepKey)
+    dispatch = SuiteDispatch(
+        cast(Aead, getattr(keyring, "aead", None)),
+        cast(CryptoPolicy | None, getattr(keyring, "policy", None)),
+        int(getattr(keyring, "min_reader_generation", 1)),
+        require_chunked_issue=False,
+    )
+
+    return frozenset({dispatch.issue_whole.id})
+
+
+@asynccontextmanager
+async def _bootstrapping(
+    state: SecurityFloorState, issue_suites: frozenset[str]
+) -> AsyncIterator[None]:
+    """Let *state*'s floor startup hooks seal and open its keyring-sealed store under that
+    store's own issue suites while issues stay blocked elsewhere: the token is visible only in
+    this task's context."""
+
+    token = _BOOTSTRAPPING_FLOOR.set((state, asyncio.current_task(), issue_suites))
 
     try:
         yield
@@ -825,17 +850,23 @@ async def _bootstrapping(state: SecurityFloorState) -> AsyncIterator[None]:
         _BOOTSTRAPPING_FLOOR.reset(token)
 
 
-def _is_bootstrapping(state: SecurityFloorState) -> bool:
+def _bootstrap_issue_suites(state: SecurityFloorState) -> frozenset[str]:
     entry = _BOOTSTRAPPING_FLOOR.get()
 
-    if entry is None or entry[0] is not state:
-        return False
+    if entry is None:
+        return frozenset()
+
+    if entry[0] is not state:
+        return frozenset()
 
     try:
-        return entry[1] is asyncio.current_task()
+        if entry[1] is not asyncio.current_task():
+            return frozenset()
 
     except RuntimeError:
-        return False
+        return frozenset()
+
+    return entry[2]
 
 
 def settle_security_floor_after(
@@ -943,14 +974,15 @@ class ContributedSecurityFloor(SecurityFloorState):
         expire: bool = True,
     ) -> None:
         """As :meth:`SecurityFloorState.admit`, except the floor's own startup hooks may
-        seal and open its keyring-sealed store before the reader floor is recorded — the
-        pending gate would otherwise block the write that records it."""
+        issue under its keyring-sealed store's own suite before the reader floor is recorded —
+        the pending gate would otherwise block the write that records it. Any other suite, and
+        every other task, still refuses as pending."""
 
         if (
             operation == "issue"
-            and _is_bootstrapping(self)
             and self._reader_floor_required
             and not self._reader_floor_recorded
+            and suite in _bootstrap_issue_suites(self)
         ):
             if expire:
                 self.drop_expired()
