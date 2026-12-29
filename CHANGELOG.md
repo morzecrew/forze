@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Transport-evidence completion cleanup discards a dead journal left by a rollback dormant-write interleaving.** A rollback or commit retry drops a journal whose target is absent and whose chains hold only committed ownerless records, and invalidates its stale ledger record when the epoch did not change (#1306).
+
 - **Transport evidence forget scans stay bounded.** Forget scans live targets and their generations; a dead journal of committed ownerless records is discarded when a target drop settles (forget, commit, expiry, overflow), while active transactions and recoverable rollbacks keep theirs. Evidence is unchanged (#1302).
 
 - **A sealed SQLite store sealed under a key the key directory does not name is refused as `sqlite_store_unopenable`.** The store probe maps the keyring's key-id refusal to the store's own unopenable error and leaves the file untouched (#1248).

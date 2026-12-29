@@ -1349,6 +1349,8 @@ class TransportEvidence:
                     finally:
                         self._deriving = False
 
+        self._discard_dead_journals(touched | set(txn.dirty), txn.start_epochs)
+
     def _commit(self, txn: _Transaction) -> None:
         if self._txn_stack():
             for _, record in txn.records:
@@ -1393,6 +1395,27 @@ class TransportEvidence:
 
             else:
                 self._refold(name, target)
+
+        self._discard_dead_journals(
+            {name for name, _ in txn.records} | set(txn.dirty), txn.start_epochs
+        )
+
+    def _discard_dead_journals(self, names: set[str], start_epochs: dict[str, int]) -> None:
+        for name in names:
+            if name in self._targets:
+                continue
+
+            journal = self._journals.get(name)
+
+            if journal is None:
+                continue
+
+            self._discard_dead_journal(name, journal)
+
+            if name not in self._journals and self._ledger_epochs.get(name, 0) == start_epochs.get(
+                name, 0
+            ):
+                self._ledger_invalidate(name)
 
     # ....................... #
 
