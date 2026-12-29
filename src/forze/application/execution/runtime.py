@@ -53,6 +53,7 @@ from forze.base.validators import require_bool_flags
 from .context import ExecutionContext
 from .context.lifecycle import scope_readiness
 from .context.transaction import AfterCommitErrorHandler
+from .crypto.floor import settle_security_floor_after
 from .deps import FrozenDepsRegistry
 from .deps.shared_secrets import SHARED_REUSE_CODE, shared_crypto_secret_reuse
 from .lifecycle import FrozenLifecyclePlan
@@ -525,15 +526,15 @@ class ExecutionRuntime:
 
     def _contributed_plan(self) -> FrozenLifecyclePlan:
         """The plan passed, with each contributing deps module's steps added, and the step that
-        renews key-exchange evidence where the runtime's guard records it."""
+        renews key-exchange evidence where the runtime's guard records it. The security floor is
+        ordered after every merged step outside the reader-floor gate."""
 
         reprobe = (
             (transport_reprobe_lifecycle_step(),)
             if self.posture is not None and self.deps.store.exists(CryptoEvidenceDepKey)
             else ()
         )
-
-        return self._lifecycle.with_steps(
+        contributed = (
             *(
                 step
                 for contributor in self.deps.lifecycle_contributors
@@ -543,6 +544,12 @@ class ExecutionRuntime:
             ),
             *reprobe,
         )
+        ordered = settle_security_floor_after(
+            self._lifecycle.graph.steps.values(),
+            contributed,
+        )
+
+        return self._lifecycle.with_steps(*ordered)
 
     def _unmet_expectations(self) -> tuple[WiringFinding, ...]:
         """Each contributing module's findings for the plan with every contributed step."""

@@ -68,6 +68,7 @@ _KINDS: Final = ("keyset:", "migration:")
 
 _INPUT_INVALID_CODE: Final = "core.crypto.floor_input_invalid"
 _BELOW_FLOOR_CODE: Final = "core.crypto.policy_below_floor"
+_READER_FLOOR_PENDING_CODE: Final = "core.crypto.reader_floor_pending"
 
 # ....................... #
 
@@ -82,6 +83,18 @@ def policy_below_floor(epoch: int, floor: int) -> CoreException:
     return exc.configuration(
         f"Crypto policy epoch {epoch} is below the security floor {floor}",
         code=_BELOW_FLOOR_CODE,
+    )
+
+
+def reader_floor_pending() -> CoreException:
+    """``configuration`` (``core.crypto.reader_floor_pending``) for an issue before the
+    ``crypto.reader_floor`` startup step has recorded ``migration:deployment``."""
+
+    return exc.configuration(
+        "Crypto issue attempted before the crypto.reader_floor startup step recorded "
+        "migration:deployment; order issue-capable startup hooks with "
+        "after=('crypto.reader_floor',)",
+        code=_READER_FLOOR_PENDING_CODE,
     )
 
 
@@ -335,7 +348,9 @@ class SecurityFloorState:
     I/O.
 
     :raises CoreException: from :meth:`admit`: ``configuration``
-        (``core.crypto.policy_below_floor``) while the policy is below the floor with no grant,
+        (``core.crypto.policy_below_floor``) while the policy is below the floor with no
+        grant or (``core.crypto.reader_floor_pending``) for an issue before the
+        ``crypto.reader_floor`` startup step recorded ``migration:deployment``;
         ``validation`` (``core.crypto.policy_denied``) for a withdrawn suite.
     """
 
@@ -370,7 +385,7 @@ class SecurityFloorState:
 
     restricting: bool = attrs.field(init=False, default=False)
     """Whether :meth:`admit` can refuse anything: the fast path of every cipher reads this
-    alone."""
+    alone. Set while the reader-floor startup step is still pending."""
 
     below: bool = attrs.field(init=False, default=False)
     """The policy is below the floor and no grant admits it: every operation refuses."""
@@ -380,6 +395,8 @@ class SecurityFloorState:
     _revocable: "weakref.WeakSet[Revocable]" = attrs.field(init=False, factory=weakref.WeakSet)
     _lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False)
     _logged: set[str] = attrs.field(init=False, factory=set[str], repr=False)
+    _reader_floor_required: bool = attrs.field(init=False, default=False)
+    _reader_floor_recorded: bool = attrs.field(init=False, default=False)
 
     # ....................... #
 
@@ -392,6 +409,44 @@ class SecurityFloorState:
         """Have every raise and new withdrawal revoke *revocable*; held weakly."""
 
         self._revocable.add(revocable)
+
+    # ....................... #
+
+    def _require_reader_floor(self) -> None:
+        """Require the reader-floor startup step to record before any issue."""
+
+        with self._lock:
+            self._reader_floor_required = True
+            self._reader_floor_recorded = False
+            self.restricting = True
+
+    # ....................... #
+
+    def _reset_reader_floor(self) -> None:
+        """Mark the reader floor unrecorded for another startup scope."""
+
+        with self._lock:
+            self._reader_floor_recorded = False
+            self.restricting = self._refusals_active()
+
+    # ....................... #
+
+    def _record_reader_floor(self) -> None:
+        """Let issues proceed after the reader-floor startup step recorded the floor."""
+
+        with self._lock:
+            self._reader_floor_recorded = True
+            self.restricting = self._refusals_active()
+
+    # ....................... #
+
+    def _refusals_active(self) -> bool:
+        return (
+            self.below
+            or bool(self._denied)
+            or self._deadline is not None
+            or (self._reader_floor_required and not self._reader_floor_recorded)
+        )
 
     # ....................... #
 
@@ -515,6 +570,9 @@ class SecurityFloorState:
         if expire:
             self.drop_expired()
 
+        if operation == "issue" and self._reader_floor_required and not self._reader_floor_recorded:
+            raise reader_floor_pending()
+
         if self.below:
             raise policy_below_floor(self.policy_epoch, self.epoch)
 
@@ -575,7 +633,7 @@ class SecurityFloorState:
             if applied
             else None
         )
-        self.restricting = self.below or bool(self._denied) or self._deadline is not None
+        self.restricting = self._refusals_active()
 
         return (self.below and not below) or bool(self._denied - denied)
 

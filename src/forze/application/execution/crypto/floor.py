@@ -9,6 +9,7 @@ Nothing here raises a floor on its own. :func:`init_security_floor`,
 import asyncio
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, cast, final
 
@@ -23,6 +24,9 @@ from forze.application.contracts.audit import (
     AuditScalar,
     TxScopedAuditPort,
 )
+from forze.application.contracts.crypto import CryptoPolicy, KeyringDepKey
+from forze.application.contracts.crypto.assurance import CryptoOperation
+from forze.application.contracts.crypto.cipher import SuiteDispatch
 from forze.application.contracts.crypto.floor import (
     SECURITY_EPOCH,
     SECURITY_FLOOR_SPEC_NAME,
@@ -36,6 +40,8 @@ from forze.application.contracts.crypto.floor import (
     check_floor_name,
     check_reason,
     floor_record_id,
+    migration_floor_name,
+    policy_below_floor,
     security_floor_spec,
     suite_mapping,
     suite_pairs,
@@ -45,6 +51,7 @@ from forze.application.contracts.execution import LifecycleHook, LifecycleStep
 from forze.application.contracts.inventory import FrozenSpecRegistry, SpecPlane
 from forze.application.contracts.tenancy import require_tenant_global
 from forze.application.contracts.transaction import IsolationAware, TransactionallyEnlistable
+from forze.base.crypto import CRYPTO_READER_GENERATION, Aead
 from forze.base.exceptions import CoreException, ExceptionKind, exc
 from forze.base.primitives import StrKey, utcnow
 
@@ -64,7 +71,24 @@ SECURITY_FLOOR_STEP: Final = "crypto.security_floor"
 SECURITY_FLOOR_REFRESH_STEP: Final = "crypto.security_floor_refresh"
 """The step running the refresh loop, with ``CryptoDepsModule(floor_refresh=...)``."""
 
+READER_FLOOR_STEP: Final = "crypto.reader_floor"
+"""The startup step recording the deployment's written reader generation."""
+
+READER_FLOOR_CAPABILITY: Final = "crypto.reader_floor"
+"""The capability that lets issue-capable startup hooks wait for the reader-floor step."""
+
+READER_FLOOR_NAME: Final = migration_floor_name("deployment")
+"""The migration floor record guarding the deployment's readers."""
+
+_READER_BELOW_CODE: Final = "core.crypto.reader_generation_below_floor"
+_READER_WRITE_FAILED_CODE: Final = "core.crypto.reader_floor_write_failed"
+_READER_INVALID_CODE: Final = "core.crypto.reader_floor_invalid"
+
 _WHAT: Final = "The security floor"
+
+_BOOTSTRAPPING_FLOOR: ContextVar[
+    tuple[SecurityFloorState, asyncio.Task[Any] | None, frozenset[str]] | None
+] = ContextVar("forze_reader_floor_bootstrap", default=None)
 
 # ....................... #
 
@@ -333,6 +357,127 @@ async def grant_recovery(
 
 
 # ....................... #
+
+
+def _positive_generation(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _reader_below_floor(stored: int, *, build: int, minimum: int) -> CoreException:
+    return exc.configuration(
+        f"This build reads reader generation {build} and is configured for a minimum of "
+        f"{minimum}, below the stored reader floor {stored}",
+        code=_READER_BELOW_CODE,
+    )
+
+
+def _reader_write_failed() -> CoreException:
+    return exc.infrastructure(
+        "The reader generation floor could not be written; startup refuses",
+        code=_READER_WRITE_FAILED_CODE,
+    )
+
+
+def _reader_invalid(summary: str) -> CoreException:
+    return exc.validation(summary, code=_READER_INVALID_CODE)
+
+
+async def _read_reader_floor(ctx: "ExecutionContext") -> int | None:
+    """The persisted ``migration:deployment`` epoch as stored, before the record model reads it.
+
+    The record schema's ``int`` epoch would coerce a persisted ``true``, ``"2"`` or ``2.0`` to
+    an int, so the gate reads the raw JSON value instead and accepts only an integer of at
+    least 1.
+
+    :raises CoreException: ``configuration`` (``tenant_global_required``) for a tenant-aware
+        route; ``validation`` (``core.crypto.reader_floor_invalid``) for a stored epoch that is
+        not an integer of at least 1.
+    """
+
+    port = ctx.doc.query(security_floor_spec())
+    require_tenant_global(port, what=_WHAT)
+
+    projected = await port.project(
+        {"$values": {"id": {"$eq": floor_record_id(READER_FLOOR_NAME)}}},
+        ["epoch"],
+    )
+
+    if projected is None:
+        return None
+
+    epoch = projected.get("epoch")
+
+    if not _positive_generation(epoch):
+        raise _reader_invalid("The stored reader floor is not an int of at least 1")
+
+    return cast(int, epoch)
+
+
+async def _sync_reader_floor(
+    ctx: "ExecutionContext",
+    *,
+    min_reader_generation: int,
+    issue_reader_generation: int,
+) -> None:
+    """Check the stored ``migration:deployment`` floor and raise it before the first issue.
+
+    A build or a configured minimum below the stored floor refuses startup, and so does a
+    failed write. A stored value at or above the issue suite's generation is a no-op; an
+    absent record is written at the issue suite's generation.
+
+    :raises CoreException: ``configuration`` (``core.crypto.reader_generation_below_floor``)
+        for a build or minimum below the stored floor; ``infrastructure``
+        (``core.crypto.reader_floor_write_failed``) when the write fails;
+        ``validation`` (``core.crypto.reader_floor_invalid``) for a malformed floor or
+        configured generation.
+    """
+
+    build = CRYPTO_READER_GENERATION
+
+    if (
+        not _positive_generation(build)
+        or not _positive_generation(min_reader_generation)
+        or not _positive_generation(issue_reader_generation)
+    ):
+        raise _reader_invalid("Reader generations are ints of at least 1")
+
+    stored = await _read_reader_floor(ctx)
+
+    if stored is not None and (build < stored or min_reader_generation < stored):
+        raise _reader_below_floor(stored, build=build, minimum=min_reader_generation)
+
+    if stored is not None and issue_reader_generation <= stored:
+        return
+
+    try:
+        await raise_named_floor(
+            ctx,
+            READER_FLOOR_NAME,
+            issue_reader_generation,
+            reason=f"reader generation {issue_reader_generation} issued",
+        )
+
+    except Exception as error:
+        # A concurrent writer may have reached our generation (or a higher one) first.
+        try:
+            current = await _read_reader_floor(ctx)
+
+        except Exception as read_error:
+            if isinstance(read_error, CoreException) and read_error.code == _READER_INVALID_CODE:
+                raise read_error from error
+
+            raise _reader_write_failed() from error
+
+        if current is not None:
+            if build < current or min_reader_generation < current:
+                raise _reader_below_floor(
+                    current, build=build, minimum=min_reader_generation
+                ) from error
+
+            if current >= issue_reader_generation:
+                return
+
+        raise _reader_write_failed() from error
 
 
 def _regression(target: int, current: int) -> CoreException:
@@ -609,7 +754,26 @@ class _FloorStartup(LifecycleHook):
     state: SecurityFloorState
 
     async def __call__(self, ctx: "ExecutionContext") -> None:
-        self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
+        async with _bootstrapping(self.state, _floor_store_issue_suites(ctx)):
+            self.state._reset_reader_floor()
+            self.state.apply(await read_floor_record(ctx, SECURITY_EPOCH), now=utcnow())
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
+class _ReaderFloorStartup(LifecycleHook):
+    state: SecurityFloorState
+    min_reader_generation: int
+    issue_reader_generation: int
+
+    async def __call__(self, ctx: "ExecutionContext") -> None:
+        async with _bootstrapping(self.state, _floor_store_issue_suites(ctx)):
+            await _sync_reader_floor(
+                ctx,
+                min_reader_generation=self.min_reader_generation,
+                issue_reader_generation=self.issue_reader_generation,
+            )
+        self.state._record_reader_floor()
 
 
 @final
@@ -649,10 +813,197 @@ class _RefreshShutdown(LifecycleHook):
 # ....................... #
 
 
+def _floor_store_issue_suites(ctx: "ExecutionContext") -> frozenset[str]:
+    """The issue suites the keyring-sealed floor store seals its rows under; none when the
+    floor store is not sealed by the keyring, or its cipher exposes no concrete keyring
+    wiring to read an issue suite from."""
+
+    port = ctx.doc.query(security_floor_spec())
+
+    if not implements(port, KeyringSealedStore) or not ctx.deps.exists(KeyringDepKey):
+        return frozenset()
+
+    keyring = ctx.deps.provide(KeyringDepKey)
+    aead = getattr(keyring, "aead", None)
+
+    if not isinstance(aead, Aead):
+        return frozenset()
+
+    policy = getattr(keyring, "policy", None)
+    min_reader_generation = getattr(keyring, "min_reader_generation", 1)
+    dispatch = SuiteDispatch(
+        aead,
+        policy if isinstance(policy, CryptoPolicy) else None,
+        min_reader_generation if isinstance(min_reader_generation, int) else 1,
+        require_chunked_issue=False,
+    )
+
+    return frozenset({dispatch.issue_whole.id})
+
+
+@asynccontextmanager
+async def _bootstrapping(
+    state: SecurityFloorState, issue_suites: frozenset[str]
+) -> AsyncIterator[None]:
+    """Let *state*'s floor startup hooks seal and open its keyring-sealed store under that
+    store's own issue suites while issues stay blocked elsewhere: the token is visible only in
+    this task's context."""
+
+    token = _BOOTSTRAPPING_FLOOR.set((state, asyncio.current_task(), issue_suites))
+
+    try:
+        yield
+
+    finally:
+        _BOOTSTRAPPING_FLOOR.reset(token)
+
+
+def _bootstrap_issue_suites(state: SecurityFloorState) -> frozenset[str]:
+    entry = _BOOTSTRAPPING_FLOOR.get()
+
+    if entry is None:
+        return frozenset()
+
+    if entry[0] is not state:
+        return frozenset()
+
+    try:
+        if entry[1] is not asyncio.current_task():
+            return frozenset()
+
+    except RuntimeError:
+        return frozenset()
+
+    return entry[2]
+
+
+def settle_security_floor_after(
+    base_steps: Iterable[LifecycleStep],
+    contributed_steps: Iterable[LifecycleStep],
+) -> tuple[LifecycleStep, ...]:
+    """Order the security floor after every merged-plan step outside the reader-floor gate.
+
+    The security floor waits after the capabilities of every step the reader-floor gate does
+    not reach, directly or through any chain, over the merged plan: the base plan and every
+    contributed step, including the floor's own. Edges match the plan graph builder
+    (:func:`~forze.application.contracts.execution.builders.steps_graph_from_sequence`):
+    ``depends_on`` step IDs present, ``requires`` capability to its provider, ``after``
+    capability to its provider when present, self-provider capabilities ignored. Missing
+    references and self ``depends_on`` stay for the builder to refuse. The floor's ``after``
+    is replaced outright, never extended: a capability of a step downstream of the gate would
+    wait the floor on one of its own descendants and close a cycle.
+
+    When no contributed security-floor step exists, or step IDs or capability providers
+    repeat, *contributed_steps* is returned unchanged so the builder's existing refusals stand.
+    """
+
+    contributed = tuple(contributed_steps)
+    merged = (*tuple(base_steps), *contributed)
+    floor = next((step for step in contributed if step.id == SECURITY_FLOOR_STEP), None)
+
+    if floor is None:
+        return contributed
+
+    steps: dict[StrKey, LifecycleStep] = {}
+    providers: dict[StrKey, StrKey] = {}
+
+    for step in merged:
+        if step.id in steps:
+            return contributed
+
+        steps[step.id] = step
+
+        for capability in step.provides:
+            if capability in providers:
+                return contributed
+
+            providers[capability] = step.id
+
+    successors: dict[StrKey, set[StrKey]] = {step_id: set() for step_id in steps}
+
+    for step in merged:
+        for dependency in step.depends_on:
+            if dependency in steps:
+                successors[dependency].add(step.id)
+
+        for capability in step.requires:
+            provider = providers.get(capability)
+
+            if provider is not None and provider != step.id:
+                successors[provider].add(step.id)
+
+        for capability in step.after:
+            provider = providers.get(capability)
+
+            if provider is not None and provider != step.id:
+                successors[provider].add(step.id)
+
+    downstream = {floor.id}
+    pending = [floor.id]
+
+    while pending:
+        for successor in successors.get(pending.pop(), ()):
+            if successor not in downstream:
+                downstream.add(successor)
+                pending.append(successor)
+
+    after = tuple(
+        sorted(
+            {
+                capability
+                for step_id, step in steps.items()
+                if step_id not in downstream
+                for capability in step.provides
+            }
+        )
+    )
+    settled = attrs.evolve(floor, after=after)
+
+    return tuple(settled if step is floor else step for step in contributed)
+
+
 @attrs.define(slots=True, kw_only=True, eq=False)
 class ContributedSecurityFloor(SecurityFloorState):
     """The floor as ``CryptoDepsModule(floor_record=True)`` registers it: it also contributes
-    the startup step that reads the record, and the refresh loop when one is configured."""
+    the startup step that reads the record, the reader-floor step that records the deployment's
+    written reader generation, and the refresh loop when one is configured."""
+
+    min_reader_generation: int = 1
+    """The configured minimum reader generation."""
+
+    issue_reader_generation: int = 1
+    """The highest reader generation of the configured issue suites."""
+
+    def admit(
+        self,
+        operation: CryptoOperation,
+        suite: str | None,
+        *,
+        expire: bool = True,
+    ) -> None:
+        """As :meth:`SecurityFloorState.admit`, except the floor's own startup hooks may
+        issue under its keyring-sealed store's own suite before the reader floor is recorded —
+        the pending gate would otherwise block the write that records it. Any other suite, and
+        every other task, still refuses as pending."""
+
+        if (
+            operation == "issue"
+            and self._reader_floor_required
+            and not self._reader_floor_recorded
+            and suite in _bootstrap_issue_suites(self)
+        ):
+            if expire:
+                self.drop_expired()
+
+            if self.below:
+                raise policy_below_floor(self.policy_epoch, self.epoch)
+
+            if suite is not None and (operation, suite) in self._denied:
+                raise exc.validation("Crypto suite not permitted", code="core.crypto.policy_denied")
+
+            return
+
+        super().admit(operation, suite, expire=expire)
 
     def lifecycle_steps(
         self,
@@ -661,23 +1012,31 @@ class ContributedSecurityFloor(SecurityFloorState):
         framework: FrozenSpecRegistry,
     ) -> tuple[LifecycleStep, ...]:
         """The startup step, covering ``security_floor``, when *specs* catalogues the floor
-        spec (so a route binds it), run after every capability *plan* provides; the refresh
-        loop beside it when configured. *framework* is not read: the application's catalogue
-        decides whether a route binds the floor spec."""
+        spec (so a route binds it); the reader-floor step after it, and the refresh loop when
+        configured. The runtime orders the floor step after every step of the merged plan
+        outside the reader-floor gate (:func:`settle_security_floor_after`). *framework* is
+        not read: the application's catalogue decides whether a route binds the floor spec."""
 
         if specs is None or specs.find(SpecPlane.DOCUMENT, SECURITY_FLOOR_SPEC_NAME) is None:
             return ()
 
-        # After every client the plan starts, so the store the record lives in is up even when
-        # waves run concurrently; the floor step provides nothing, so this adds no cycle.
-        provided = {cap for step in plan.graph.steps.values() for cap in step.provides}
+        self._require_reader_floor()
         steps = [
             LifecycleStep(
                 id=SECURITY_FLOOR_STEP,
                 startup=_FloorStartup(state=self),
-                after=tuple(sorted(provided)),
                 covers=frozenset({SECURITY_FLOOR_TARGET}),
-            )
+            ),
+            LifecycleStep(
+                id=READER_FLOOR_STEP,
+                startup=_ReaderFloorStartup(
+                    state=self,
+                    min_reader_generation=self.min_reader_generation,
+                    issue_reader_generation=self.issue_reader_generation,
+                ),
+                provides=(READER_FLOOR_CAPABILITY,),
+                depends_on=(SECURITY_FLOOR_STEP,),
+            ),
         ]
 
         if self.refresh is not None:

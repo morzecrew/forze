@@ -109,6 +109,22 @@ def _lapsed(source: str) -> WiringFinding:
     )
 
 
+def _issue_reader_generation(dispatch: SuiteDispatch) -> int:
+    """The highest reader generation of the configured whole and chunked issue suites.
+
+    A policy may pair a generation-1 whole suite with a generation-2 chunked one; written
+    streams then need generation 2, so the floor must record the higher of the two. A missing
+    chunked issue suite counts as generation 1.
+    """
+
+    chunked = dispatch.issue_chunked
+
+    return max(
+        dispatch.issue_whole.reader_generation,
+        1 if chunked is None else chunked.reader_generation,
+    )
+
+
 # ....................... #
 
 
@@ -376,6 +392,15 @@ class CryptoDepsModule:
                 policy_epoch=0 if self.required_crypto is None else self.required_crypto.epoch,
                 max_grant=self.max_grant,
                 refresh=self.floor_refresh,
+                min_reader_generation=self.min_reader_generation,
+                issue_reader_generation=_issue_reader_generation(
+                    SuiteDispatch(
+                        self.aead,
+                        self.required_crypto,
+                        self.min_reader_generation,
+                        require_chunked_issue=False,
+                    )
+                ),
             )
             if self.floor_record
             else None

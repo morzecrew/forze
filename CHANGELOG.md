@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Crypto reader generations get a durable rollback floor and fleet evidence.** With `floor_record=True`, the `crypto.reader_floor` startup step raises the `migration:deployment` record before the first issue (rev-checked), refuses boot when this build's `CRYPTO_READER_GENERATION` or the configured `min_reader_generation` is below the stored floor, refuses startup when the write fails, and makes the keyring refuse an issue before the floor is recorded (order issue-capable startup hooks after `crypto.reader_floor`); fleet reports carry `crypto_reader_generation` (about 29 bytes per report, so raise `report_max_bytes` or pass `reader_generation=None` when near the cap) and `crypto_reader_generation_lifecycle_step` checks every serving member against the minimum, treating an empty wired view as unknown and running after the membership step when both are wired, with strict-policy refusals exemptable by target (#1249).
+
 - **Sealed SQLite documents and counters can be re-sealed under a new master key.** `forze_sqlite.reseal_sqlite_store(ctx, store="state")`, plus `reseal(cipher, lockable=None)` on `SqliteDocumentsFile` and `SqliteCountersFile`, re-encrypt the token key and every row under the current key in one transaction per file; rows that do not open are reported and left in place, and a missing file is not created (#1248).
 
 - **Envelope v2 adds an authenticated header and dispatch by suite.** The `fzev2` and `fzec2` reader/writer authenticate every header byte and dispatch by suite descriptor; v1 golden bytes are unchanged and v1 remains the default issue suite, with v2 issue gated on RFC 0105's minimum reader generation.

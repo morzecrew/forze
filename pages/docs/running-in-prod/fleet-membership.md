@@ -26,6 +26,20 @@ nesting — and its encoding is capped at `report_max_bytes`. A beat that breaks
 or carries a member id with a tab, a newline or a brace, is refused before anything is
 sent. Numbers read back exactly as they were reported.
 
+`fleet_membership_lifecycle_step` publishes `crypto_reader_generation` (this build's
+`CRYPTO_READER_GENERATION`) in every beat's report by default; pass `reader_generation=None`
+to omit it. The key adds about 28 encoded bytes to the report (29 beside an existing entry), so
+an application report already close to `report_max_bytes` can exceed the cap and refuse startup
+on its first beat: raise `report_max_bytes` or pass `reader_generation=None` to disable
+publishing. The key is never dropped implicitly. The check beside it,
+`crypto_reader_generation_lifecycle_step`, judges the fleet's
+reported reader generations against a minimum at startup and reports `pass`, `fail` naming a
+member below it, or `unknown` where no fleet is wired or its view has no members to judge yet;
+when both steps are wired the check runs after the membership step's first beat. Under an
+enforcing crypto policy a production posture refuses those findings unless an `Exempt` names
+the target
+([Reader rollout](crypto-migration.md#reader-rollout-and-the-minimum-generation)).
+
 ## Join the fleet
 
 Every replica runs `fleet_membership_lifecycle_step`, which keeps its entry current for as

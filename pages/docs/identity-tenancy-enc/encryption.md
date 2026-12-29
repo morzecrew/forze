@@ -91,7 +91,14 @@ Which suites a keyring opens and writes depends on its policy:
   with a policy whose `suites` is `None`) the keyring issues the wired AEAD's v1 pair, byte for
   byte as before. A v2 issue suite is refused while `min_reader_generation` is below its
   reader generation (`core.crypto.reader_generation_low`); raise `min_reader_generation=2` only
-  when every reader of the deployment's data is generation 2. v1 stays the default.
+  when every reader of the deployment's data is generation 2. v1 stays the default. A process
+  with `floor_record=True` whose runtime catalogues the `security_floor` spec also records the
+  written generation in the `migration:deployment` floor record at startup
+  (`crypto.reader_floor`) and refuses to boot below the stored value
+  (`core.crypto.reader_generation_below_floor`); without the catalogued spec the floor startup
+  step does not run ([security floor](../running-in-prod/security-floor.md)). Fleet evidence is
+  covered in the
+  [crypto migration runbook](../running-in-prod/crypto-migration.md#reader-rollout-and-the-minimum-generation).
 
 Version 2 authenticates every header byte, together with the length-framed caller AAD: a
 tampered header, key id, nonce, chunk size or frame flag fails the open. The header is

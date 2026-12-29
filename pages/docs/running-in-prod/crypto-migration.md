@@ -111,9 +111,50 @@ the old key until retired.
 Readers come before writers. Raise every reader — replicas, workers, the CLI, restore tooling,
 portability import and offline clients — to the target before any write issues it. Set
 `min_reader_generation` to the lowest generation every reader can read; wiring refuses an issue
-suite above it and refuses a build below it. Where a fleet is wired, its reported generation is
-the evidence; readers outside any fleet are covered by an `Exempt` with a reason, never assumed
-(reader-gate wiring and the fleet finding arrive with P3).
+suite above it (`core.crypto.reader_generation_low`) and refuses a build below it.
+
+The written generation is durable. With `floor_record=True` and the `security_floor` spec
+catalogued in `build_runtime(specs=...)`, the `crypto.reader_floor` startup step reads the
+`migration:deployment` record in the security-floor spec before the first issue; without the
+catalogued spec the floor startup steps do not run, so nothing records or refuses ([Security
+floor](security-floor.md)):
+
+- when the highest generation of the configured whole and chunked issue suites is above the
+  stored value, it raises the record with a rev-checked write (the first issue of generation
+  *N* records *N*); an equal or lower generation is a no-op;
+- a build whose `CRYPTO_READER_GENERATION`, or a configuration whose `min_reader_generation`, is
+  below the stored value refuses startup (`core.crypto.reader_generation_below_floor`), so a
+  binary rollback below the last written generation fails at boot rather than on a read;
+- a failed write refuses startup (`core.crypto.reader_floor_write_failed`): no request path
+  writes the record, and no build issues a generation the record lacks.
+- a floor store that seals its records with the keyring still records the floor: the floor's
+  own startup read and write may issue under that store's own keyring issue suite while every
+  other suite and task remains blocked until it finishes.
+- a stored `migration:deployment` epoch that is not a JSON integer of at least 1 — a bool,
+  numeric string, float, null, object or array — refuses startup
+  (`core.crypto.reader_floor_invalid`) instead of being coerced.
+- the keyring and the deterministic cipher refuse to issue before the step records the floor
+  (`core.crypto.reader_floor_pending`). An issue-capable startup hook waits for the gate with
+  `after=("crypto.reader_floor",)`, while required backend initialization still runs
+  before it; steps that depend on or require a capability of such a hook are ordered after the
+  gate too, and the ordering covers the full merged plan, including steps contributed by any
+  `LifecycleContributor`; a hook that does not wait fails startup before issuing any value.
+
+The record lives beside the security epoch in the same tenant-global floor store, but is its own
+`migration:` record: the operator-only raise rule governs `security_epoch` alone.
+
+Each replica publishes its reader generation in its fleet report under `crypto_reader_generation`
+(`fleet_membership_lifecycle_step` adds it by default, or wrap a custom report with
+`crypto_reader_generation_report`). Beside the membership step, run the lifecycle check
+`crypto_reader_generation_lifecycle_step(spec, minimum=...)`: it reports a `CryptoFinding`
+(`pass` when every serving member is at or above the minimum, `fail` naming any member below it
+or whose report is missing or malformed, `unknown` where no fleet is wired or its view has no
+members to judge yet). When both the membership step and this check are wired, the check runs
+after the membership step's first beat. Under a `CryptoPolicy` in `enforce` mode a production
+posture refuses a failing or unknown finding unless an `Exempt` names its target:
+`crypto:reader_generation` for the unknown fleet, or `crypto:reader_generation:<member_id>` for
+a named member. Readers outside any fleet are covered by an `Exempt` with a reason, never
+assumed.
 
 ## Dual read, single write
 
