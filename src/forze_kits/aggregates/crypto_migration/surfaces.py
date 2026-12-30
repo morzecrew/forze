@@ -80,12 +80,17 @@ class SeriesSurface:
 class SqliteSurface:
     """A sealed SQLite store re-sealed whole through an app-supplied admin object.
 
+    ``name`` and ``location`` are the app-declared store identity carried by the target
+    fingerprint; the kit never introspects ``admin`` for identity. ``admin`` supplies the
+    whole-store callables.
+
     ``admin.reseal(ctx)`` returns a report with ``resealed`` and ``unreadable`` entries ("ref_hex",
     "code"); ``admin.verify(ctx, suites=..., key=...)`` returns a verify report. The kit cannot
     import ``forze_sqlite``, so the app wires :class:`forze_sqlite.SqliteStoreAdmin` here.
     """
 
     name: str
+    location: str
     admin: Any
     owner: str = "deployment"
 

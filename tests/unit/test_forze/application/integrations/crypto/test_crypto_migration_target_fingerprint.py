@@ -248,6 +248,59 @@ def _driver_from(
     )
 
 
+class _PinColor(Enum):
+    RED = "red"
+
+
+WHEN = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+DOCUMENT_SURFACE_PIN = "sha256-c1:98345aa06245f8fa809ae8309704be14c4c8d028062e9ee882e7fc8e586b1b48"
+OBJECT_SURFACE_PIN = "sha256-c1:246516430d4ed501cb21e8ed1fc9b0689e8c311986005b1e08ff67a3db9e2a51"
+SERIES_SURFACE_PIN = "sha256-c1:eddf87942d96f5e5ea6e6a84bec9eec662ef5f2719291244932bc2ab3f4d8114"
+EXPIRY_SURFACE_PIN = "sha256-c1:48bb8ffec1efe2cc4dba25249adab1e86594bcb53936f8769aba9e9b46c4e3ca"
+NOPATH_SURFACE_PIN = "sha256-c1:3f1d35b975b10665e51c36e7035035b6fad782681bf9cc123fbb4ffa4ce0c75c"
+
+
+def test_existing_non_sqlite_surface_fingerprints_stay_byte_identical() -> None:
+    cases = [
+        (
+            DocumentSurface(
+                name="docs",
+                query=object(),
+                filters={
+                    "when": WHEN,
+                    "delta": timedelta(seconds=7),
+                    "color": _PinColor.RED,
+                    "keys": {3, 1, 2},
+                },
+            ),
+            DOCUMENT_SURFACE_PIN,
+        ),
+        (
+            ObjectSurface(name="objects", query=object(), prefix="a/b", page_size=50),
+            OBJECT_SURFACE_PIN,
+        ),
+        (SeriesSurface(name="series", admin=object(), chunk_size=25), SERIES_SURFACE_PIN),
+        (
+            ExpirySurface(
+                name="expiry",
+                owner="sre",
+                retention=timedelta(days=30),
+                last_value_at=WHEN,
+                old_suite_used=False,
+            ),
+            EXPIRY_SURFACE_PIN,
+        ),
+        (
+            NoPathSurface(name="nopath", owner="sre", old_suite_used=True),
+            NOPATH_SURFACE_PIN,
+        ),
+    ]
+    for surface, pin in cases:
+        assert (
+            _driver_from(surfaces=[surface], key=KeyRef(key_id="k2"))._target_fingerprint() == pin
+        )
+
+
 @pytest.mark.parametrize(
     ("label", "mutation"),
     _mutations(),

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
-import threading
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -51,57 +53,7 @@ K2 = bytes(range(2, 34))
 OLD = KeyRef(key_id="k1")
 NEW = KeyRef(key_id="k2")
 RECORD_SPEC = crypto_migration_record_spec()
-SQLITE_STORE_FINGERPRINT_PIN = (
-    "sha256-c1:14c0ded4e76bb36fd7d8edcb115f348b4978cd15230f64726053a03868452974"
-)
-
-
-@attrs.define(slots=True)
-class _AdminWithNestedAttrs:
-    value: Any
-
-
-@attrs.define(slots=True)
-class _NestedAttrsA:
-    x: int = 1
-
-
-@attrs.define(slots=True)
-class _NestedAttrsB:
-    x: int = 1
-
-
-class _DictAdmin(dict):
-    pass
-
-
-class _BaseSlotsAdmin:
-    __slots__ = ("store",)
-
-    def __init__(self, store: str) -> None:
-        self.store = store
-
-
-class _InheritedSlotsAdmin(_BaseSlotsAdmin):
-    __slots__ = ()
-
-
-class _LockHandleAdmin:
-    __slots__ = ("lock", "store")
-
-    def __init__(self, store: str) -> None:
-        self.lock = threading.Lock()
-        self.store = store
-
-
-class _HookedLockHandleAdmin(_LockHandleAdmin):
-    @property
-    def crypto_migration_target_identity(self) -> dict[str, str]:
-        return {"store": self.store}
-
-
-def _admin_fingerprint(admin: Any, *, name: str = "store") -> str:
-    return _driver([SqliteSurface(name=name, admin=admin)])._target_fingerprint()
+LOCATION = "state.db"
 
 
 class ThingCreate(CreateDocumentCmd):
@@ -232,7 +184,16 @@ async def test_plan_classifies_a_registered_sqlite_surface_without_touching_its_
     tmp_path: Path,
 ) -> None:
     harness = _harness(tmp_path, master={"k2": K2}, key_id="k2")
-    driver = _driver([SqliteSurface(name="store", admin=_BoomAdmin(), owner="platform")])
+    driver = _driver(
+        [
+            SqliteSurface(
+                name="store",
+                location=LOCATION,
+                admin=_BoomAdmin(),
+                owner="platform",
+            )
+        ]
+    )
 
     plan: CryptoMigrationPlanDTO = await driver.plan(harness.ctx, CryptoMigrationPlanRequestDTO())
 
@@ -240,32 +201,94 @@ async def test_plan_classifies_a_registered_sqlite_surface_without_touching_its_
     assert surface.surface_class == SurfaceClass.REWRITE.value
     assert surface.owner == "platform"
     assert surface.count is None
-    assert SqliteSurface(name="store", admin=object()).surface_class is SurfaceClass.REWRITE
+    assert (
+        SqliteSurface(name="store", location=LOCATION, admin=object()).surface_class
+        is SurfaceClass.REWRITE
+    )
     await harness.close()
 
 
-async def test_sqlite_surface_config_is_part_of_the_target_fingerprint(tmp_path: Path) -> None:
-    base = _admin_fingerprint(SqliteStoreAdmin(store="state"))
-    renamed = _admin_fingerprint(SqliteStoreAdmin(store="state"), name="other")
+def test_sqlite_declared_identity_drives_the_target_fingerprint() -> None:
+    base = _driver(
+        [SqliteSurface(name="store", location=LOCATION, admin=_BoomAdmin())]
+    )._target_fingerprint()
+    fresh = _driver(
+        [SqliteSurface(name="store", location=LOCATION, admin=object())]
+    )._target_fingerprint()
     owned = _driver(
+        [SqliteSurface(name="store", location=LOCATION, admin=object(), owner="sre")]
+    )._target_fingerprint()
+    renamed = _driver(
+        [SqliteSurface(name="other", location=LOCATION, admin=object())]
+    )._target_fingerprint()
+    relocated = _driver(
+        [SqliteSurface(name="store", location="other.db", admin=object())]
+    )._target_fingerprint()
+    forward = _driver(
         [
-            SqliteSurface(
-                name="store",
-                admin=SqliteStoreAdmin(store="state"),
-                owner="sre",
-            )
+            SqliteSurface(name="a", location="a.db", admin=object()),
+            SqliteSurface(name="b", location="b.db", admin=object()),
+        ]
+    )._target_fingerprint()
+    reverse = _driver(
+        [
+            SqliteSurface(name="b", location="b.db", admin=object()),
+            SqliteSurface(name="a", location="a.db", admin=object()),
         ]
     )._target_fingerprint()
 
+    assert base == fresh == owned
     assert base != renamed
-    assert base != owned
+    assert base != relocated
     assert base != _driver([])._target_fingerprint()
+    assert forward == reverse
 
 
-async def test_sqlite_store_identity_is_part_of_the_target_fingerprint(tmp_path: Path) -> None:
+def test_sqlite_declared_identity_is_stable_across_processes_and_hash_seeds() -> None:
+    script = """
+from forze.application.contracts.crypto import KeyRef
+from forze_kits.aggregates.crypto_migration import (
+    CryptoMigrationDriver,
+    SqliteSurface,
+    crypto_migration_record_spec,
+)
+from tests.support.crypto_migration_conformance import WHOLE
+
+driver = CryptoMigrationDriver(
+    surfaces=(SqliteSurface(name="store", location="state.db", admin=object()),),
+    suites=frozenset({WHOLE}),
+    key=KeyRef(key_id="k2"),
+    record_spec=crypto_migration_record_spec(),
+)
+print(driver._target_fingerprint())
+"""
+    root = Path(__file__).resolve().parents[5]
+    outputs = []
+    for seed in ("0", "1", "12345"):
+        env = dict(os.environ)
+        env["PYTHONHASHSEED"] = seed
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert " at 0x" not in completed.stdout
+        outputs.append(completed.stdout)
+
+    assert len(set(outputs)) == 1
+
+
+async def test_sqlite_declared_identity_change_refuses_resume(tmp_path: Path) -> None:
     harness = _harness(tmp_path, master={"k2": K2}, key_id="k2")
-    store_a = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="state"))])
-    store_b = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="other"))])
+    store_a = _driver(
+        [SqliteSurface(name="store", location="a.db", admin=SqliteStoreAdmin(store="state"))]
+    )
+    store_b = _driver(
+        [SqliteSurface(name="store", location="b.db", admin=SqliteStoreAdmin(store="state"))]
+    )
 
     assert store_a._target_fingerprint() != store_b._target_fingerprint()
 
@@ -284,49 +307,6 @@ async def test_sqlite_store_identity_is_part_of_the_target_fingerprint(tmp_path:
     await harness.close()
 
 
-async def test_sqlite_store_admin_fingerprint_stays_byte_identical() -> None:
-    driver = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="state"))])
-
-    assert driver._target_fingerprint() == SQLITE_STORE_FINGERPRINT_PIN
-
-
-async def test_sqlite_admin_identity_covers_declared_nested_state() -> None:
-    assert _admin_fingerprint(_AdminWithNestedAttrs(value=_NestedAttrsA())) != _admin_fingerprint(
-        _AdminWithNestedAttrs(value=_NestedAttrsB())
-    )
-
-    assert _admin_fingerprint(_AdminWithNestedAttrs(value={1: "a", "1": "b"})) == (
-        _admin_fingerprint(_AdminWithNestedAttrs(value={"1": "b", 1: "a"}))
-    )
-
-
-async def test_sqlite_admin_identity_refuses_unstable_or_ambiguous_state() -> None:
-    for admin in (
-        _DictAdmin(store="state"),
-        _InheritedSlotsAdmin("state"),
-        lambda: "state",
-        None,
-        object(),
-        threading.Lock(),
-        _LockHandleAdmin("state"),
-    ):
-        with pytest.raises(CoreException) as refused:
-            _admin_fingerprint(admin)
-        assert refused.value.code == "crypto_migration.admin_identity_unrenderable"
-        assert "admin" in str(refused.value)
-        assert "0x" not in str(refused.value)
-
-    assert _admin_fingerprint(_AdminWithNestedAttrs(value={1: "a"})) != _admin_fingerprint(
-        _AdminWithNestedAttrs(value={"1": "a"})
-    )
-    assert _admin_fingerprint(_HookedLockHandleAdmin("state")) != _admin_fingerprint(
-        _HookedLockHandleAdmin("other")
-    )
-    assert _admin_fingerprint(_HookedLockHandleAdmin("state")) == _admin_fingerprint(
-        _HookedLockHandleAdmin("state")
-    )
-
-
 # ....................... #
 
 
@@ -338,7 +318,9 @@ async def test_verify_proves_all_three_under_target_and_fails_under_the_old_key(
     await first.close()
 
     overlap = _harness(tmp_path, master={"k1": K1, "k2": K2}, key_id="k2", previous="k1")
-    driver = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="state"))])
+    driver = _driver(
+        [SqliteSurface(name="store", location=LOCATION, admin=SqliteStoreAdmin(store="state"))]
+    )
     before = await driver.verify(overlap.ctx, CryptoMigrationVerifyRequestDTO())
 
     assert not before.passed
@@ -384,7 +366,9 @@ async def test_execute_reseals_both_files_and_honest_unreadable_rows(tmp_path: P
         )
 
     overlap = _harness(tmp_path, master={"k1": K1, "k2": K2}, key_id="k2", previous="k1")
-    driver = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="state"))])
+    driver = _driver(
+        [SqliteSurface(name="store", location=LOCATION, admin=SqliteStoreAdmin(store="state"))]
+    )
     await _create_record(overlap.ctx, "hostile", fingerprint=driver._target_fingerprint())
     await driver.execute(overlap.ctx, "hostile")
 
@@ -423,7 +407,9 @@ async def test_partial_failure_between_the_two_files_leaves_the_surface_open_for
     await first.close()
 
     overlap = _harness(tmp_path, master={"k1": K1, "k2": K2}, key_id="k2", previous="k1")
-    driver = _driver([SqliteSurface(name="store", admin=SqliteStoreAdmin(store="state"))])
+    driver = _driver(
+        [SqliteSurface(name="store", location=LOCATION, admin=SqliteStoreAdmin(store="state"))]
+    )
     await _create_record(overlap.ctx, "partial", fingerprint=driver._target_fingerprint())
 
     lock_client = SqliteClient(directory=tmp_path)
@@ -462,7 +448,7 @@ async def test_execute_refuses_a_sqlite_admin_that_returns_no_report(tmp_path: P
     harness = _harness(tmp_path, master={"k2": K2}, key_id="k2")
     await _create_record(harness.ctx, "no-report")
     with pytest.raises(CoreException) as missing:
-        await _driver([SqliteSurface(name="store", admin=_NoneAdmin())]).execute(
+        await _driver([SqliteSurface(name="store", location=LOCATION, admin=_NoneAdmin())]).execute(
             harness.ctx, "no-report"
         )
     assert missing.value.code == "crypto_migration.sqlite_report_missing"

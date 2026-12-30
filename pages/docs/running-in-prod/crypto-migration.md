@@ -46,15 +46,20 @@ date.
 
 ### Sealed SQLite stores
 
-Register one `SqliteSurface` per store with an app-supplied admin object on an execution
-context holding the store's `SqliteClient` and keyring. The kit never imports `forze_sqlite`;
-the admin supplies the whole-store callables:
+Register one `SqliteSurface` per store with its app-declared `name` and `location` (the
+declared identity carried by the target fingerprint) and an app-supplied admin object on an
+execution context holding the store's `SqliteClient` and keyring. The kit never imports
+`forze_sqlite`; the admin supplies the whole-store reseal and verify callables:
 
 ```python
 from forze_kits.aggregates.crypto_migration import SqliteSurface
 from forze_sqlite import SqliteStoreAdmin
 
-surface = SqliteSurface(name="state", admin=SqliteStoreAdmin(store="state"))
+surface = SqliteSurface(
+    name="state",
+    location="var/lib/app/state.db",
+    admin=SqliteStoreAdmin(store="state"),
+)
 ```
 
 `execute` re-seals both files through `forze_sqlite.reseal_sqlite_store`, one transaction
