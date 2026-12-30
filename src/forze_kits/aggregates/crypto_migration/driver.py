@@ -235,12 +235,16 @@ def _qualified_type_name(value_type: type[Any]) -> str:
     return f"{value_type.__module__}.{value_type.__qualname__}"
 
 
+def _utf8_safe(text: str) -> str:
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _admin_refuse(path: str, value: Any, reason: str) -> NoReturn:
-    raise exc.configuration(
+    message = (
         f"SQLite admin identity cannot be rendered at {path}: {reason} "
-        f"(type {_qualified_type_name(type(value))})",
-        code=_ADMIN_IDENTITY_CODE,
+        f"(type {_qualified_type_name(type(value))})"
     )
+    raise exc.configuration(_utf8_safe(message), code=_ADMIN_IDENTITY_CODE)
 
 
 def _validate_utf8(
@@ -275,22 +279,52 @@ def _invoke_hook(hook_value: Any, value: Any, path: str) -> Any:
 def _mro_slots(value_type: type[Any]) -> list[tuple[str, str]]:
     slots: list[tuple[str, str]] = []
     for cls in value_type.__mro__:
-        raw = cls.__dict__.get("__slots__")
-        if raw is None:
+        if "__slots__" not in cls.__dict__:
             continue
+        raw = cls.__dict__["__slots__"]
+        if raw is None:
+            raise TypeError("invalid __slots__")
         if isinstance(raw, str):
             raw_slots: tuple[Any, ...] = (raw,)
-        elif isinstance(raw, (dict, tuple, list)):
-            raw_slots = tuple(raw)
+        elif isinstance(raw, Mapping):
+            raw_slots = tuple(raw.keys())
         else:
-            raise TypeError("invalid __slots__")
+            try:
+                raw_slots = tuple(raw)
+            except TypeError:
+                raise TypeError("invalid __slots__") from None
         for slot in raw_slots:
             if not isinstance(slot, str):
                 raise TypeError("invalid __slots__")
-            name = slot
-            if name.startswith("__") and not name.endswith("__"):
-                name = f"_{cls.__name__.lstrip('_')}{name}"
-            slots.append((slot, name))
+            if not slot.isidentifier():
+                raise TypeError("invalid __slots__")
+        # Iterable __slots__ may be exhausted after class creation; read descriptors too.
+        actual_members = [
+            name
+            for name, descriptor in cls.__dict__.items()
+            if isinstance(descriptor, types.MemberDescriptorType)
+        ]
+        seen: set[str] = set()
+        for raw_slot in raw_slots:
+            actual = raw_slot
+            if (
+                raw_slot not in ("__dict__", "__weakref__")
+                and raw_slot not in actual_members
+                and raw_slot.startswith("__")
+                and not raw_slot.endswith("__")
+            ):
+                matches = [member for member in actual_members if member.endswith(raw_slot)]
+                if len(matches) == 1:
+                    actual = matches[0]
+                else:
+                    owner = cls.__name__.lstrip("_")
+                    if owner:
+                        actual = f"_{owner}{raw_slot}"
+            slots.append((actual, actual))
+            seen.add(actual)
+        for member in actual_members:
+            if member not in seen:
+                slots.append((member, member))
     return slots
 
 

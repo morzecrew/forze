@@ -324,6 +324,86 @@ def _make_mixin_enum_members(
     return members[0], members[1]
 
 
+class _SlotNamesIterable:
+    def __init__(self, names: tuple[str, ...]) -> None:
+        self._names = names
+
+    def __iter__(self) -> Any:
+        return iter(self._names)
+
+
+_LEGAL_SLOTS_FORMS = (
+    "str",
+    "dict",
+    "mapping",
+    "list",
+    "tuple",
+    "set",
+    "frozenset",
+    "generator",
+    "iterable",
+)
+
+_SLOTS_FORM_BUILDERS: dict[str, Callable[[str], Any]] = {
+    "str": lambda name: name,
+    "dict": lambda name: {name: "slot doc"},
+    "mapping": lambda name: MappingProxyType({name: "slot doc"}),
+    "list": lambda name: [name],
+    "tuple": lambda name: (name,),
+    "set": lambda name: {name},
+    "frozenset": lambda name: frozenset({name}),
+    "generator": lambda name: (item for item in (name,)),
+    "iterable": lambda name: _SlotNamesIterable((name,)),
+}
+
+_CLASS_NAMES = ("Bad", "Admin", "_Hidden", "_", "__", "___")
+
+
+@dataclass(frozen=True)
+class _SlotsAdminSpec:
+    kind: str
+    slots_form: str
+    class_name: str
+
+
+def _make_slots_hook_leaf(slots_form: str, class_name: str) -> Any:
+    cls = type(
+        class_name,
+        (str,),
+        {
+            "__module__": __name__,
+            "__slots__": _SLOTS_FORM_BUILDERS[slots_form]("state"),
+        },
+    )
+
+    def identity(self: Any) -> Any:
+        return {"state": self.state}
+
+    cls.crypto_migration_target_identity = identity
+    instance = str.__new__(cls, "db")
+    instance.state = "state"
+    return instance
+
+
+def _make_slots_attrs_admin(class_name: str) -> Any:
+    field_name = "__state" if not class_name.strip("_") else "state"
+    cls = attrs.make_class(
+        class_name,
+        {field_name: attrs.field(default="state")},
+        slots=True,
+    )
+    cls.__module__ = __name__
+    return cls()
+
+
+def _make_slots_admin(spec: _SlotsAdminSpec) -> Any:
+    if spec.kind == "hook_leaf":
+        return _make_slots_hook_leaf(spec.slots_form, spec.class_name)
+    if spec.kind == "attrs":
+        return _make_slots_attrs_admin(spec.class_name)
+    raise AssertionError(spec.kind)
+
+
 class _HookedTz(tzinfo):
     def __init__(self, key: str) -> None:
         self.key = key
@@ -2763,6 +2843,110 @@ def test_enum_mixin_generator_covers_every_mixin_base() -> None:
     admitted = {base.__name__ for base in driver_module._ENUM_MIXIN_TYPES}
     assert admitted <= set(_ENUM_MIXIN_EQUAL_RENDER_STRATEGIES)
     assert set(_MIXIN_BASE_BUILDERS) == set(_D17_REFUSED_MIXIN_BASES)
+
+
+@settings(max_examples=200, deadline=None)
+@example(spec=_SlotsAdminSpec(kind="hook_leaf", slots_form="set", class_name="Bad"))
+@example(spec=_SlotsAdminSpec(kind="hook_leaf", slots_form="mapping", class_name="_"))
+@example(spec=_SlotsAdminSpec(kind="attrs", slots_form="tuple", class_name="___"))
+@given(
+    spec=st.builds(
+        _SlotsAdminSpec,
+        kind=st.sampled_from(("hook_leaf", "attrs")),
+        slots_form=st.sampled_from(_LEGAL_SLOTS_FORMS),
+        class_name=st.sampled_from(_CLASS_NAMES),
+    )
+)
+def test_slots_form_and_class_name_adversarial_admins_are_accepted(
+    spec: _SlotsAdminSpec,
+) -> None:
+    admin = _make_slots_admin(spec)
+    assert _fingerprint(admin) == _fingerprint(_make_slots_admin(spec))
+
+
+@pytest.mark.parametrize("slots_form", _LEGAL_SLOTS_FORMS)
+@pytest.mark.parametrize("class_name", _CLASS_NAMES)
+def test_every_legal_slots_form_and_class_name_admits_a_hook_leaf(
+    slots_form: str, class_name: str
+) -> None:
+    admin = _make_slots_hook_leaf(slots_form, class_name)
+    assert _fingerprint(admin) == _fingerprint(_make_slots_hook_leaf(slots_form, class_name))
+
+
+def test_slots_form_generator_covers_every_legal_slots_form() -> None:
+    assert set(_SLOTS_FORM_BUILDERS) == set(_LEGAL_SLOTS_FORMS)
+    for form, build in _SLOTS_FORM_BUILDERS.items():
+        cls = type(f"SlotsForm_{form}", (), {"__slots__": build("state")})
+        assert ("state", "state") in driver_module._mro_slots(cls)
+
+
+def test_all_underscore_class_private_slot_matches_cpython_mangling() -> None:
+    @attrs.define(slots=True)
+    class ___:
+        __state: str = "state"
+
+    first = ___()
+    second = ___("archive")
+    assert _fingerprint(first) == _fingerprint(___())
+    assert _fingerprint(first) != _fingerprint(second)
+    config = _surface_config(SqliteSurface(name="store", admin=first))["admin"]
+    assert set(config["fields"]) == {"__state"}
+
+
+def test_shadowed_private_slots_are_refused_using_stored_names() -> None:
+    class ShadowedPrivate:
+        __slots__ = ("__state",)
+
+    ShadowedPrivate._ShadowedPrivate__state = _RaisingFieldDescriptor(AttributeError)
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=ShadowedPrivate()),
+        path="admin.payload",
+    )
+
+    class ___:
+        __slots__ = ("__state",)
+
+    ___.__state = _RaisingFieldDescriptor(AttributeError)
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=___()),
+        path="admin.payload",
+    )
+
+
+def test_none_slots_declaration_is_refused() -> None:
+    class NoneSlots:
+        __slots__ = ()
+
+    NoneSlots.__slots__ = None
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=NoneSlots()),
+        path="admin.payload",
+    )
+
+    class InvalidNameSlots:
+        __slots__ = ()
+
+    InvalidNameSlots.__slots__ = ("not an identifier",)
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=InvalidNameSlots()),
+        path="admin.payload",
+    )
+
+
+def test_refusal_messages_are_utf8_encodable_with_surrogate_type_names() -> None:
+    SurrogateAdmin = type("SurrogateAdmin", (), {"__slots__": ()})
+    SurrogateAdmin.__qualname__ = "Surrogate\ud800"
+    for admin, path in (
+        (SurrogateAdmin(), "admin"),
+        (_AttrsSlotted(shape="x", payload=SurrogateAdmin()), "admin.payload"),
+    ):
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        message = str(refused.value)
+        assert refused.value.code == UNRENDERABLE
+        assert f"at {path}:" in message
+        assert message.encode("utf-8")
+        assert "\\ud800" in message
 
 
 def test_validate_utf8_rejects_non_string() -> None:
