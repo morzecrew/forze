@@ -206,7 +206,14 @@ def decode_payload(payload: bytes) -> JsonDict:
     # An unknown tag, or a value not shaped as its tag's, fails the shape check; one of the
     # right shape can still fail its decoder: a "n" word is no Decimal, a "td" day count
     # overflows.
-    except (KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as error:
+    except (
+        KeyError,
+        TypeError,
+        IndexError,
+        AttributeError,
+        ArithmeticError,
+        RecursionError,
+    ) as error:
         raise ValueError(f"malformed tag: {error}") from None
 
     if not isinstance(data, dict):

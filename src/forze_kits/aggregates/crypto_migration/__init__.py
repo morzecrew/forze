@@ -51,6 +51,7 @@ from .surfaces import (
     NoPathSurface,
     ObjectSurface,
     SeriesSurface,
+    SqliteSurface,
     SurfaceClass,
 )
 
@@ -90,6 +91,7 @@ __all__ = [
     "NoPathSurface",
     "ObjectSurface",
     "SeriesSurface",
+    "SqliteSurface",
     "PlanCryptoMigration",
     "RekeyConflict",
     "RekeyReport",

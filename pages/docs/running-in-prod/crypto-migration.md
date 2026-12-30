@@ -35,8 +35,7 @@ calls counts and listings only.
 | Document specs with encrypted fields | rewrite | `reencrypt_documents`; the application supplies `to_update` |
 | Storage specs with encryption | rewrite | `reencrypt_objects` per prefix |
 | Sealed series | rewrite | `SeriesAdminPort.reencrypt`; quarantined rows count as unreadable |
-| Sealed SQLite documents | no path | manual step: `forze_sqlite.reseal_sqlite_store` re-seals every row and the token key |
-| Sealed SQLite token key and counters | no path | manual step: the same helper re-seals the counters file |
+| Sealed SQLite store (documents, counters, token keys) | rewrite | `SqliteSurface` with `forze_sqlite.SqliteStoreAdmin`; one surface per store re-seals both files and verifies all three |
 | Outbox, broker messages, idempotency results, caches, snapshots, durable payloads | expiry | aged out under configured retention |
 | Temporal histories | expiry or no path | no path unless the deployment declares the retention |
 | Portability archives and backups | no path | operator-held copies |
@@ -45,25 +44,41 @@ A `no path` surface is a failing finding with a named owner, never a silent gap.
 retention is reclassified `no path`. An exception needs an owner and a `legacy allowed until`
 date.
 
-### Manual step: re-seal sealed SQLite stores
+### Sealed SQLite stores
 
-The crypto migration kit does not drive sealed SQLite files yet, so `plan` reports them as
-`no path`. Re-seal them by hand with `forze_sqlite.reseal_sqlite_store` on an execution
-context holding the store's `SqliteClient` and keyring, while the key directory names the
-old key as its previous key and the new key as current:
+Register one `SqliteSurface` per store with its app-declared `name` and `location` (the
+declared identity carried by the target fingerprint) and an app-supplied admin object on an
+execution context holding the store's `SqliteClient` and keyring. The kit never imports
+`forze_sqlite`; the admin supplies the whole-store reseal and verify callables:
+
+```python
+from forze_kits.aggregates.crypto_migration import SqliteSurface
+from forze_sqlite import SqliteStoreAdmin
+
+surface = SqliteSurface(
+    name="state",
+    location="var/lib/app/state.db",
+    admin=SqliteStoreAdmin(store="state"),
+)
+```
+
+`execute` re-seals both files through `forze_sqlite.reseal_sqlite_store`, one transaction
+per file (documents then counters): each file's token key and every document and counter row
+are re-encrypted under the current key, while refs, document ids and revisions, counter
+suffixes, values and expiries, and the token-key plaintext stay unchanged. A row that does
+not open is listed by its ref hex and error code and left in place; the surface is done only
+after both files, and a failure between the two file transactions leaves it unfinished for
+a safe rerun. `verify` uses the admin's read-only census (`forze_sqlite.verify_sqlite_store`,
+`verifier: "verify_sqlite"`) to prove the documents, counters and both token keys under the
+target suite and key; a store still under the old key fails. Drop the old key only after
+verify passes and the store opens under the new key alone. The same helper remains available
+as a manual step:
 
 ```python
 from forze_sqlite import reseal_sqlite_store
 
 report = await reseal_sqlite_store(ctx, store="state")
 ```
-
-Each existing file's token key and every document and counter row are re-encrypted under
-the current key in one transaction per file; refs, document ids and revisions, counter
-suffixes, values and expiries, and the token-key plaintext stay unchanged. A row that does
-not open is reported in `report.unreadable` (file, spec, ref hex and code) and left in
-place; a missing file is not created. Re-running is safe; drop the old key only after the
-report has no unreadable rows and the store opens under the new key alone.
 
 ## Plan, execute, verify
 

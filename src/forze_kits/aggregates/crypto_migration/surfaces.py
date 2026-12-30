@@ -77,6 +77,30 @@ class SeriesSurface:
 
 @final
 @attrs.define(slots=True, frozen=True, kw_only=True)
+class SqliteSurface:
+    """A sealed SQLite store re-sealed whole through an app-supplied admin object.
+
+    ``name`` and ``location`` are the app-declared store identity carried by the target
+    fingerprint; the kit never introspects ``admin`` for identity. ``admin`` supplies the
+    whole-store callables.
+
+    ``admin.reseal(ctx)`` returns a report with ``resealed`` and ``unreadable`` entries ("ref_hex",
+    "code"); ``admin.verify(ctx, suites=..., key=...)`` returns a verify report. The kit cannot
+    import ``forze_sqlite``, so the app wires :class:`forze_sqlite.SqliteStoreAdmin` here.
+    """
+
+    name: str
+    location: str
+    admin: Any
+    owner: str = "deployment"
+
+    @property
+    def surface_class(self) -> SurfaceClass:
+        return SurfaceClass.REWRITE
+
+
+@final
+@attrs.define(slots=True, frozen=True, kw_only=True)
 class ExpirySurface:
     """A surface rewritten by nothing and aged out under configured retention.
 
@@ -116,6 +140,6 @@ class NoPathSurface:
 
 
 type CryptoMigrationSurface = (
-    DocumentSurface | ObjectSurface | SeriesSurface | ExpirySurface | NoPathSurface
+    DocumentSurface | ObjectSurface | SeriesSurface | SqliteSurface | ExpirySurface | NoPathSurface
 )
 """Every surface kind the registry accepts."""
