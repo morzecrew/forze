@@ -10,7 +10,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
-from pathlib import Path, PurePath
+from pathlib import PosixPath, PurePath, PurePosixPath, PureWindowsPath, WindowsPath
 from typing import Any, Final, NoReturn, final
 from uuid import UUID
 
@@ -212,8 +212,23 @@ _LEAF_TYPES: Final = (
     IPv6Network,
     Url,
 )
-_LEAF_STATE_CLASSES: Final = frozenset((*_EXACT_SCALARS, *_LEAF_TYPES, Path))
-_ENUM_STATE_KEYS: Final = frozenset({"_value_", "_name_", "__objclass__", "_sort_order_"})
+_STABLE_LEAF_TYPES: Final = (
+    datetime,
+    date,
+    time,
+    timedelta,
+    UUID,
+    Decimal,
+    PurePosixPath,
+    PureWindowsPath,
+    PosixPath,
+    WindowsPath,
+    IPv4Address,
+    IPv6Address,
+    IPv4Network,
+    IPv6Network,
+    Url,
+)
 
 
 def _qualified_type_name(value_type: type[Any]) -> str:
@@ -285,39 +300,13 @@ def _admin_hook(value: Any, path: str) -> tuple[bool, Any]:
 
 
 def _is_leaf_key(value: Any) -> bool:
-    return value is None or isinstance(value, (_EXACT_SCALARS, *_LEAF_TYPES))
-
-
-def _leaf_has_unencoded_state(value: Any) -> bool:
-    try:
-        instance_dict = object.__getattribute__(value, "__dict__")
-    except AttributeError:
-        instance_dict = None
-    if (
-        isinstance(instance_dict, dict)
-        and instance_dict
-        and (
-            not isinstance(value, Enum) or any(key not in _ENUM_STATE_KEYS for key in instance_dict)
-        )
-    ):
-        return True
-
-    for cls in type(value).__mro__:
-        if cls in _LEAF_STATE_CLASSES:
-            continue
-        raw = cls.__dict__.get("__slots__")
-        if raw is None:
-            continue
-        slots = (raw,) if isinstance(raw, str) else raw
-        for slot in slots:
-            if slot in ("__dict__", "__weakref__"):
-                continue
-            try:
-                object.__getattribute__(value, slot)
-            except AttributeError:
-                continue
-            return True
-    return False
+    value_type = type(value)
+    return (
+        value is None
+        or value_type in _EXACT_SCALARS
+        or value_type in _STABLE_LEAF_TYPES
+        or isinstance(value, Enum)
+    )
 
 
 def _scalar_rendering(value: Any) -> str:
@@ -371,7 +360,7 @@ def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
 
     if value is None or value_type in _EXACT_SCALARS:
         return value
-    if isinstance(value, (*_EXACT_SCALARS, *_LEAF_TYPES)):
+    if isinstance(value, Enum) or value_type in _STABLE_LEAF_TYPES:
         value_id = id(value)
         if value_id in active:
             _admin_refuse(path, value, "reference cycle")
@@ -384,41 +373,27 @@ def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
                     type_name,
                     {"identity": _encode_admin_value(hook_result, f"{path}.identity", active)},
                 ]
-            if _leaf_has_unencoded_state(value):
-                _admin_refuse(path, value, "leaf subclass carries unencoded state")
+            if isinstance(value, Enum):
+                return ["enum", type_name, _encode_admin_value(value.value, path, active)]
+            if value_type is datetime:
+                return ["datetime", type_name, value.isoformat()]
+            if value_type is date:
+                return ["date", type_name, value.isoformat()]
+            if value_type is time:
+                return ["time", type_name, value.isoformat()]
+            if value_type is timedelta:
+                return ["timedelta", type_name, [value.days, value.seconds, value.microseconds]]
+            if value_type is UUID:
+                return ["uuid", type_name, str(value)]
+            if value_type is Decimal:
+                return ["decimal", type_name, str(value)]
+            if value_type in (PurePosixPath, PureWindowsPath, PosixPath, WindowsPath):
+                return ["path", type_name, str(value)]
+            if value_type in (IPv4Address, IPv6Address, IPv4Network, IPv6Network):
+                return ["ip", type_name, str(value)]
+            return ["url", type_name, str(value)]
         finally:
             active.discard(value_id)
-    if isinstance(value, Enum):
-        return ["enum", type_name, _encode_admin_value(value.value, path, active)]
-    if isinstance(value, datetime):
-        return ["datetime", type_name, value.isoformat()]
-    if isinstance(value, date):
-        return ["date", type_name, value.isoformat()]
-    if isinstance(value, time):
-        return ["time", type_name, value.isoformat()]
-    if isinstance(value, timedelta):
-        return ["timedelta", type_name, [value.days, value.seconds, value.microseconds]]
-    if isinstance(value, UUID):
-        return ["uuid", type_name, str(value)]
-    if isinstance(value, Decimal):
-        return ["decimal", type_name, str(value)]
-    if isinstance(value, PurePath):
-        return ["path", type_name, str(value)]
-    if isinstance(value, (IPv4Address, IPv6Address, IPv4Network, IPv6Network)):
-        return ["ip", type_name, str(value)]
-    if isinstance(value, Url):
-        return ["url", type_name, str(value)]
-    if isinstance(value, (bool, int, float, str)):
-        scalar: bool | int | float | str
-        if isinstance(value, bool):
-            scalar = bool(value)
-        elif isinstance(value, int):
-            scalar = int(value)
-        elif isinstance(value, float):
-            scalar = float(value)
-        else:
-            scalar = str(value)
-        return ["scalar", type_name, scalar]
 
     if value_type in (list, tuple, set, frozenset, dict):
         value_id = id(value)

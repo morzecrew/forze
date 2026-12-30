@@ -1,4 +1,4 @@
-"""A14: SQLite admin identity is an allowlist of exact attrs or hook-bearing admins."""
+"""A15: SQLite admin identity is an allowlist with exact-type leaves and hooks."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from ipaddress import IPv4Address
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any
 from uuid import UUID
@@ -55,7 +55,35 @@ class _Color(Enum):
     BLUE = "blue"
 
 
+class _HookedColor(Enum):
+    RED = "red"
+
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"hooked": self.value}
+
+
+class _HookedSelfEnum(Enum):
+    RED = "red"
+
+    @property
+    def crypto_migration_target_identity(self) -> Any:
+        return self
+
+
 class _StrSub(str):
+    pass
+
+
+class _IntSub(int):
+    pass
+
+
+class _FloatSub(float):
+    pass
+
+
+class _DecimalSub(Decimal):
     pass
 
 
@@ -77,6 +105,21 @@ class _StatefulDate(date):
         instance = super().__new__(cls, value.year, value.month, value.day)
         instance.store = store
         return instance
+
+
+class _StatefulMangledStr(str):
+    __slots__ = ("__store",)
+
+    def __new__(cls, value: str, store: str) -> _StatefulMangledStr:
+        instance = super().__new__(cls, value)
+        instance._StatefulMangledStr__store = store
+        return instance
+
+
+class _HookedSelfLeaf(str):
+    @property
+    def crypto_migration_target_identity(self) -> Any:
+        return self
 
 
 class _HookedStatefulDate(_StatefulDate):
@@ -482,6 +525,17 @@ def _assert_refused(admin: Any, *, path: str = "admin") -> None:
     assert "0x" not in message
 
 
+def _fingerprint_or_refusal(admin: Any) -> str | None:
+    try:
+        return _fingerprint(admin)
+    except CoreException as refused:
+        assert refused.code == UNRENDERABLE
+        message = str(refused)
+        assert "at admin" in message
+        assert "0x" not in message
+        return None
+
+
 # ----------------------- #
 
 _ALLOWED_SHAPES = (
@@ -510,6 +564,8 @@ _EDGE_REFUSAL_KINDS = (
     "nested_hook_property_attribute_error",
     "nested_hook_descriptor_attribute_error",
     "nested_stateful_leaf_subclass",
+    "nested_mangled_leaf_subclass",
+    "nested_dict_state_leaf_subclass",
 )
 
 
@@ -529,9 +585,10 @@ _SPECIAL_LEAF_SPECS = (
     ("timedelta", timedelta(seconds=7)),
     ("decimal", Decimal("1.5")),
     ("path", Path("alpha/beta")),
+    ("pure_posix_path", PurePosixPath("alpha/beta")),
+    ("pure_windows_path", PureWindowsPath("alpha\\beta")),
     ("ip", IPv4Address("127.0.0.1")),
     ("url", Url("https://example.com/a")),
-    ("str_sub", _StrSub("abc")),
     ("hooked_state_str_primary", _HookedStatefulStr("db", "primary")),
     ("hooked_state_str_archive", _HookedStatefulStr("db", "archive")),
     ("hooked_state_date_primary", _HookedStatefulDate(date(2026, 1, 2), "primary")),
@@ -704,6 +761,10 @@ def _edge_refusal_admin(kind: str, payload: Any) -> Any:
         return _AttrsSlotted(shape="x", payload=_HookedDescriptorRaisesAttrs(store="state"))
     if kind == "nested_stateful_leaf_subclass":
         return _AttrsSlotted(shape="x", payload=_StatefulStr("db", "primary"))
+    if kind == "nested_mangled_leaf_subclass":
+        return _AttrsSlotted(shape="x", payload=_StatefulMangledStr("db", "primary"))
+    if kind == "nested_dict_state_leaf_subclass":
+        return _AttrsSlotted(shape="x", payload=_StatefulStr("db", "archive"))
     raise AssertionError(kind)
 
 
@@ -720,6 +781,8 @@ _COLLISION_PROBES = (
     (Url("https://example.com/a"), "https://example.com/a"),
     (_Color.RED, "red"),
     (_StrSub("abc"), "abc"),
+    (_StatefulStr("db", "archive"), "db"),
+    (_StatefulMangledStr("db", "primary"), "db"),
     ((1, 2), [1, 2]),
     (frozenset({1, 2}), {1, 2}),
     ({Decimal("1.5"): "x"}, {"1.5": "x"}),
@@ -768,6 +831,8 @@ def test_distinct_allowlisted_admin_identity_means_distinct_fingerprint(
 @example(kind="non_decorated_attrs_subclass", payload=("str", "a"))
 @example(kind="hook_property_attribute_error", payload=("none", None))
 @example(kind="hook_descriptor_attribute_error", payload=("none", None))
+@example(kind="nested_mangled_leaf_subclass", payload=("none", None))
+@example(kind="nested_dict_state_leaf_subclass", payload=("none", None))
 @given(
     kind=st.sampled_from(_EDGE_REFUSAL_KINDS),
     payload=_PAYLOADS,
@@ -795,14 +860,14 @@ def test_adversarial_collision_pairs_never_render_identically(
     left = _make_admin(shape, tuple(left for left, _ in pairs))
     right = _make_admin(shape, tuple(right for _, right in pairs))
 
-    left_fingerprint = _fingerprint(left)
-    right_fingerprint = _fingerprint(right)
-    assert left_fingerprint != right_fingerprint
+    left_fingerprint = _fingerprint_or_refusal(left)
+    right_fingerprint = _fingerprint_or_refusal(right)
+    assert left_fingerprint is None or right_fingerprint is None or left_fingerprint != right_fingerprint
 
-    left_config = json.dumps(_surface_config(SqliteSurface(name="store", admin=left)))
-    right_config = json.dumps(_surface_config(SqliteSurface(name="store", admin=right)))
-    assert " at 0x" not in left_config
-    assert " at 0x" not in right_config
+    for admin, fingerprint in ((left, left_fingerprint), (right, right_fingerprint)):
+        if fingerprint is not None:
+            config = json.dumps(_surface_config(SqliteSurface(name="store", admin=admin)))
+            assert " at 0x" not in config
 
 
 @settings(max_examples=2000, deadline=None)
@@ -852,10 +917,6 @@ class Color(Enum):
     RED = "red"
 
 
-class StrSub(str):
-    pass
-
-
 @attrs.define(slots=True)
 class Nested:
     value: object
@@ -883,7 +944,7 @@ admin = Admin(
             "ip": IPv4Address("10.0.0.1"),
             "url": Url("https://example.com/a"),
             "color": Color.RED,
-            "text": StrSub("x"),
+            "text": "x",
         }
     ),
 )
@@ -976,6 +1037,12 @@ def test_refusal_matrix_refuses_unsupported_nested_values_by_field_path() -> Non
         (_AttrsSlotted(shape="x", payload=object()), "admin.payload"),
         (_AttrsSlotted(shape="x", payload=[object()]), "admin.payload[0]"),
         (_AttrsSlotted(shape="x", payload=cycle), "admin.payload[0]"),
+        (
+            _AttrsSlotted(shape="x", payload=_StatefulMangledStr("db", "primary")),
+            "admin.payload",
+        ),
+        (_AttrsSlotted(shape="x", payload=_StatefulStr("db", "archive")), "admin.payload"),
+        (_AttrsSlotted(shape="x", payload=_StrSub("x")), "admin.payload"),
     ]
     for admin, path in nested:
         _assert_refused(admin, path=path)
@@ -994,7 +1061,13 @@ def test_type_tagged_leaves_and_typed_mapping_keys_never_collide() -> None:
     for left, right in _COLLISION_PROBES:
         left_admin = _AttrsSlotted(shape="x", payload=left)
         right_admin = _AttrsSlotted(shape="x", payload=right)
-        assert _fingerprint(left_admin) != _fingerprint(right_admin)
+        left_fingerprint = _fingerprint_or_refusal(left_admin)
+        right_fingerprint = _fingerprint_or_refusal(right_admin)
+        assert (
+            left_fingerprint is None
+            or right_fingerprint is None
+            or left_fingerprint != right_fingerprint
+        )
 
     assert _fingerprint(_AttrsSlotted(shape="x", payload={(1, 2): "a"})) != _fingerprint(
         _AttrsSlotted(shape="x", payload={(1, 2): "b"})
@@ -1160,15 +1233,70 @@ def test_leaf_subclass_state_and_identity_hooks_are_never_dropped() -> None:
     for payload in (
         _StatefulStr("db", "primary"),
         _StatefulStr("db", "archive"),
+        _StatefulMangledStr("db", "primary"),
+        _StatefulMangledStr("db", "archive"),
+        _StrSub("db"),
         _StatefulDate(date(2026, 1, 2), "primary"),
         _StatefulPath("alpha", store="primary"),
         _StatefulPath("alpha", store="archive"),
     ):
         _assert_refused(_AttrsSlotted(shape="x", payload=payload), path="admin.payload")
-
-    assert _fingerprint(_AttrsSlotted(shape="x", payload=_StrSub("db"))) != _fingerprint(
-        _AttrsSlotted(shape="x", payload="db")
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=_HookedSelfLeaf("db")),
+        path="admin.payload.identity",
     )
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=_HookedSelfEnum.RED),
+        path="admin.payload.identity",
+    )
+
+
+def test_a15_exact_type_leaves_and_stable_leaf_allowlist() -> None:
+    accepted = (
+        None,
+        True,
+        False,
+        0,
+        1,
+        1.5,
+        "alpha",
+        Decimal("1.5"),
+        WHEN,
+        date(2026, 1, 2),
+        time(3, 4, 5),
+        timedelta(seconds=7),
+        _Color.RED,
+        _HookedColor.RED,
+        UID,
+        Path("alpha/beta"),
+        PurePath("alpha/beta"),
+        PurePosixPath("alpha/beta"),
+        PureWindowsPath("alpha\\beta"),
+        IPv4Address("127.0.0.1"),
+        Url("https://example.com/a"),
+    )
+    for payload in accepted:
+        _fingerprint(_AttrsSlotted(shape="x", payload=payload))
+
+    assert _fingerprint(_AttrsSlotted(shape="x", payload=True)) != _fingerprint(
+        _AttrsSlotted(shape="x", payload=1)
+    )
+    assert _fingerprint(
+        _AttrsSlotted(shape="x", payload=PurePosixPath("alpha/beta"))
+    ) != _fingerprint(_AttrsSlotted(shape="x", payload=PureWindowsPath("alpha\\beta")))
+    assert _fingerprint(
+        _AttrsSlotted(shape="x", payload=_HookedColor.RED)
+    ) != _fingerprint(_AttrsSlotted(shape="x", payload=_HookedColor.__members__["RED"].value))
+
+    for payload in (
+        _StrSub("alpha"),
+        _IntSub(1),
+        _FloatSub(1.5),
+        _DecimalSub("1.5"),
+        _StatefulStr("db", "primary"),
+        _StatefulMangledStr("db", "archive"),
+    ):
+        _assert_refused(_AttrsSlotted(shape="x", payload=payload), path="admin.payload")
 
 
 # Byte-compat pins captured before replacing the A12 walker; existing surfaces are unedited.
