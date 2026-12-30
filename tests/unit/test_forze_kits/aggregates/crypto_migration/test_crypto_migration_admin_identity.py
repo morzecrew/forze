@@ -22,6 +22,7 @@ from uuid import UUID
 import attrs
 import pytest
 from hypothesis import example, given, settings
+from hypothesis import seed as hypothesis_seed
 from hypothesis import strategies as st
 from pydantic import BaseModel, ConfigDict
 from pydantic_core import Url
@@ -61,6 +62,97 @@ class _HookedColor(Enum):
     @property
     def crypto_migration_target_identity(self) -> dict[str, str]:
         return {"hooked": self.value}
+
+
+class _MissingColor(Enum):
+    RED = "red"
+
+    @classmethod
+    def _missing_(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.startswith("pseudo:"):
+            member = object.__new__(cls)
+            member._name_ = value.split(":", 1)[1]
+            member._value_ = "red"
+            return member
+        if isinstance(value, str) and value == "nameless":
+            member = object.__new__(cls)
+            member._name_ = None
+            member._value_ = "red"
+            return member
+        return None
+
+
+class _StatefulColor(Enum):
+    RED = "red"
+
+    @classmethod
+    def _missing_(cls, value: Any) -> Any:
+        if isinstance(value, tuple) and len(value) == 2 and value[0] == "state":
+            member = object.__new__(cls)
+            member._name_ = "PSEUDO"
+            member._value_ = "red"
+            member.store = value[1]
+            return member
+        return None
+
+
+class _HookedStatefulColor(Enum):
+    RED = "red"
+
+    def __init__(self, value: str) -> None:
+        self.store = f"store-{value}"
+
+    @classmethod
+    def _missing_(cls, value: Any) -> Any:
+        if isinstance(value, tuple) and len(value) == 2 and value[0] == "hooked":
+            member = object.__new__(cls)
+            member._name_ = "PSEUDO"
+            member._value_ = "red"
+            member.store = value[1]
+            return member
+        return None
+
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"store": self.store}
+
+
+class _StringSlotMixin:
+    __slots__ = "store"
+
+
+class _StringSlotColor(_StringSlotMixin, Enum):
+    RED = "red"
+
+    def __new__(cls, value: str) -> Any:
+        member = object.__new__(cls)
+        member._value_ = value
+        member._name_ = "RED"
+        member.store = "primary"
+        return member
+
+
+class _MangledSlotMixin:
+    __slots__ = ("__store",)
+
+
+class _MangledSlotColor(_MangledSlotMixin, Enum):
+    RED = "red"
+
+    def __new__(cls, value: str) -> Any:
+        member = object.__new__(cls)
+        member._value_ = value
+        member._name_ = "RED"
+        member._MangledSlotMixin__store = "primary"
+        return member
+
+
+class _UnsetSlotMixin:
+    __slots__ = ("slot",)
+
+
+class _UnsetSlotColor(_UnsetSlotMixin, Enum):
+    RED = "red"
 
 
 class _HookedSelfEnum(Enum):
@@ -136,10 +228,19 @@ class _StatefulPath(Path):
         self.store = store
 
 
+class _ExtraSlotBase:
+    __slots__ = ("extra_slot",)
+
+
 @attrs.define(slots=True)
 class _AttrsSlotted:
     shape: str
     payload: Any
+
+
+@attrs.define(slots=True)
+class _AttrsWithExtraSlot(_ExtraSlotBase):
+    shape: str = "x"
 
 
 @attrs.define(slots=False)
@@ -525,17 +626,6 @@ def _assert_refused(admin: Any, *, path: str = "admin") -> None:
     assert "0x" not in message
 
 
-def _fingerprint_or_refusal(admin: Any) -> str | None:
-    try:
-        return _fingerprint(admin)
-    except CoreException as refused:
-        assert refused.code == UNRENDERABLE
-        message = str(refused)
-        assert "at admin" in message
-        assert "0x" not in message
-        return None
-
-
 # ----------------------- #
 
 _ALLOWED_SHAPES = (
@@ -593,6 +683,11 @@ _SPECIAL_LEAF_SPECS = (
     ("hooked_state_str_archive", _HookedStatefulStr("db", "archive")),
     ("hooked_state_date_primary", _HookedStatefulDate(date(2026, 1, 2), "primary")),
     ("hooked_state_date_archive", _HookedStatefulDate(date(2026, 1, 2), "archive")),
+    ("missing_enum_blue", _MissingColor("pseudo:BLUE")),
+    ("missing_enum_green", _MissingColor("pseudo:GREEN")),
+    ("hooked_stateful_enum_red", _HookedStatefulColor.RED),
+    ("hooked_stateful_enum_primary", _HookedStatefulColor(("hooked", "store-primary"))),
+    ("hooked_stateful_enum_archive", _HookedStatefulColor(("hooked", "store-archive"))),
 )
 
 _LEAF_SPECS = st.one_of(
@@ -780,16 +875,104 @@ _COLLISION_PROBES = (
     (IPv4Address("127.0.0.1"), "127.0.0.1"),
     (Url("https://example.com/a"), "https://example.com/a"),
     (_Color.RED, "red"),
-    (_StrSub("abc"), "abc"),
-    (_StatefulStr("db", "archive"), "db"),
-    (_StatefulMangledStr("db", "primary"), "db"),
+    (_MissingColor("pseudo:BLUE"), _MissingColor("pseudo:GREEN")),
+    (_HookedStatefulStr("db", "primary"), _HookedStatefulStr("db", "archive")),
     ((1, 2), [1, 2]),
     (frozenset({1, 2}), {1, 2}),
     ({Decimal("1.5"): "x"}, {"1.5": "x"}),
     ({1: "a"}, {"1": "a"}),
 )
 
+
+def _attrs_with_extra(store: str) -> Any:
+    admin = _AttrsPlain(shape="x", payload=1)
+    admin.extra = store
+    return admin
+
+
+_REFUSED_PAYLOADS: Any = st.one_of(
+    st.sampled_from(("primary", "archive")).map(lambda store: _StatefulStr("db", store)),
+    st.sampled_from(("primary", "archive")).map(lambda store: _StatefulMangledStr("db", store)),
+    st.sampled_from(("primary", "archive")).map(
+        lambda store: _StatefulDate(date(2026, 1, 2), store)
+    ),
+    st.sampled_from(("primary", "archive")).map(lambda store: _StatefulPath("alpha", store=store)),
+    st.sampled_from(("primary", "archive")).map(lambda store: _StatefulColor(("state", store))),
+    st.sampled_from(("primary", "archive")).map(_attrs_with_extra),
+    st.just(_MissingColor("nameless")),
+    st.just(_StrSub("db")),
+    st.just(_IntSub(1)),
+    st.just(_FloatSub(1.5)),
+    st.just(_DecimalSub("1.5")),
+)
+
 # ----------------------- #
+
+
+@hypothesis_seed(20261230)
+@settings(max_examples=1500, deadline=None)
+@example(
+    left=_AdminSpec(
+        shape="attrs_slotted", payload=("missing_enum_blue", _MissingColor("pseudo:BLUE"))
+    ),
+    right=_AdminSpec(
+        shape="attrs_slotted", payload=("missing_enum_green", _MissingColor("pseudo:GREEN"))
+    ),
+)
+@example(
+    left=_AdminSpec(
+        shape="attrs_slotted",
+        payload=(
+            "hooked_stateful_enum_primary",
+            _HookedStatefulColor(("hooked", "store-primary")),
+        ),
+    ),
+    right=_AdminSpec(
+        shape="attrs_slotted",
+        payload=(
+            "hooked_stateful_enum_archive",
+            _HookedStatefulColor(("hooked", "store-archive")),
+        ),
+    ),
+)
+@given(left=_ADMIN_SPECS, right=_ADMIN_SPECS)
+def test_admin_identity_property_distinct_supported_inputs_differ_and_are_deterministic(
+    left: _AdminSpec, right: _AdminSpec
+) -> None:
+    left_first = _admin_object(left)
+    left_second = _admin_object(left)
+    left_fingerprint = _fingerprint(left_first)
+    assert left_fingerprint == _fingerprint(left_second)
+
+    right_first = _admin_object(right)
+    right_second = _admin_object(right)
+    right_fingerprint = _fingerprint(right_first)
+    assert right_fingerprint == _fingerprint(right_second)
+
+    if left != right:
+        assert left_fingerprint != right_fingerprint
+
+
+@hypothesis_seed(20261231)
+@settings(max_examples=1000, deadline=None)
+@example(payload=_StatefulStr("db", "primary"))
+@example(payload=_StatefulMangledStr("db", "archive"))
+@example(payload=_StatefulColor(("state", "primary")))
+@example(payload=_attrs_with_extra("primary"))
+@given(payload=_REFUSED_PAYLOADS)
+def test_admin_identity_property_refuses_stateful_inputs_deterministically(
+    payload: Any,
+) -> None:
+    refusals: list[tuple[str, str]] = []
+    for _ in range(2):
+        admin = _AttrsSlotted(shape="x", payload=payload)
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        assert refused.value.code == UNRENDERABLE
+        assert "at admin" in str(refused.value)
+        assert "0x" not in str(refused.value)
+        refusals.append((refused.value.code, str(refused.value)))
+    assert refusals[0] == refusals[1]
 
 
 @settings(max_examples=2000, deadline=None)
@@ -848,7 +1031,10 @@ def test_a14_edge_shapes_always_fail_closed(kind: str, payload: Any) -> None:
 @example(shape="attrs_slotted", pairs=[(WHEN, WHEN.isoformat())])
 @example(shape="hook_property", pairs=[(timedelta(seconds=7), 7.0)])
 @example(shape="attrs_plain", pairs=[(_Color.RED, "red")])
-@example(shape="attrs_slotted", pairs=[(_StrSub("abc"), "abc")])
+@example(
+    shape="attrs_slotted",
+    pairs=[(_MissingColor("pseudo:BLUE"), _MissingColor("pseudo:GREEN"))],
+)
 @example(shape="hook_instance", pairs=[({Decimal("1.5"): "x"}, {"1.5": "x"})])
 @given(
     shape=st.sampled_from(_ALLOWED_SHAPES),
@@ -860,14 +1046,13 @@ def test_adversarial_collision_pairs_never_render_identically(
     left = _make_admin(shape, tuple(left for left, _ in pairs))
     right = _make_admin(shape, tuple(right for _, right in pairs))
 
-    left_fingerprint = _fingerprint_or_refusal(left)
-    right_fingerprint = _fingerprint_or_refusal(right)
-    assert left_fingerprint is None or right_fingerprint is None or left_fingerprint != right_fingerprint
+    left_fingerprint = _fingerprint(left)
+    right_fingerprint = _fingerprint(right)
+    assert left_fingerprint != right_fingerprint
 
-    for admin, fingerprint in ((left, left_fingerprint), (right, right_fingerprint)):
-        if fingerprint is not None:
-            config = json.dumps(_surface_config(SqliteSurface(name="store", admin=admin)))
-            assert " at 0x" not in config
+    for admin in (left, right):
+        config = json.dumps(_surface_config(SqliteSurface(name="store", admin=admin)))
+        assert " at 0x" not in config
 
 
 @settings(max_examples=2000, deadline=None)
@@ -1061,13 +1246,17 @@ def test_type_tagged_leaves_and_typed_mapping_keys_never_collide() -> None:
     for left, right in _COLLISION_PROBES:
         left_admin = _AttrsSlotted(shape="x", payload=left)
         right_admin = _AttrsSlotted(shape="x", payload=right)
-        left_fingerprint = _fingerprint_or_refusal(left_admin)
-        right_fingerprint = _fingerprint_or_refusal(right_admin)
-        assert (
-            left_fingerprint is None
-            or right_fingerprint is None
-            or left_fingerprint != right_fingerprint
-        )
+        assert _fingerprint(left_admin) != _fingerprint(right_admin)
+
+    for refused in (
+        _StrSub("abc"),
+        _StatefulStr("db", "primary"),
+        _StatefulMangledStr("db", "primary"),
+        _StatefulColor(("state", "primary")),
+        _MissingColor("nameless"),
+        _MissingColor("pseudo:"),
+    ):
+        _assert_refused(_AttrsSlotted(shape="x", payload=refused), path="admin.payload")
 
     assert _fingerprint(_AttrsSlotted(shape="x", payload={(1, 2): "a"})) != _fingerprint(
         _AttrsSlotted(shape="x", payload={(1, 2): "b"})
@@ -1217,6 +1406,65 @@ def test_a14_hook_attribute_errors_are_refused_fail_closed() -> None:
         _assert_refused(admin, path="admin.payload")
 
 
+def test_stateful_enum_members_do_not_collapse_to_value_only_identity() -> None:
+    blue = _AttrsSlotted(shape="x", payload=_MissingColor("pseudo:BLUE"))
+    green = _AttrsSlotted(shape="x", payload=_MissingColor("pseudo:GREEN"))
+    assert _fingerprint(blue) != _fingerprint(green)
+    assert _fingerprint(blue) == _fingerprint(
+        _AttrsSlotted(shape="x", payload=_MissingColor("pseudo:BLUE"))
+    )
+
+    for store in ("primary", "archive"):
+        _assert_refused(
+            _AttrsSlotted(shape="x", payload=_StatefulColor(("state", store))),
+            path="admin.payload",
+        )
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=_MissingColor("nameless")),
+        path="admin.payload",
+    )
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=_MissingColor("pseudo:")),
+        path="admin.payload",
+    )
+    malformed = object.__new__(_Color)
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=malformed),
+        path="admin.payload",
+    )
+
+    hooked_primary = _AttrsSlotted(
+        shape="x", payload=_HookedStatefulColor(("hooked", "store-primary"))
+    )
+    hooked_archive = _AttrsSlotted(
+        shape="x", payload=_HookedStatefulColor(("hooked", "store-archive"))
+    )
+    assert _fingerprint(hooked_primary) != _fingerprint(hooked_archive)
+    assert _fingerprint(hooked_primary) == _fingerprint(
+        _AttrsSlotted(shape="x", payload=_HookedStatefulColor(("hooked", "store-primary")))
+    )
+
+
+def test_enum_and_attrs_slot_state_is_refused_and_unset_slots_are_ignored() -> None:
+    for member in (_StringSlotColor.RED, _MangledSlotColor.RED):
+        _assert_refused(_AttrsSlotted(shape="x", payload=member), path="admin.payload")
+    _fingerprint(_AttrsSlotted(shape="x", payload=_UnsetSlotColor.RED))
+
+    with_slot = _AttrsWithExtraSlot()
+    with_slot.extra_slot = "hidden"
+    _assert_refused(with_slot)
+    _fingerprint(_AttrsWithExtraSlot())
+
+
+def test_attrs_undeclared_instance_state_is_refused_not_dropped() -> None:
+    first = _attrs_with_extra("primary")
+    second = _attrs_with_extra("archive")
+    _assert_refused(first)
+    _assert_refused(second)
+    _assert_refused(_AttrsSlotted(shape="x", payload=first), path="admin.payload")
+    _assert_refused(_AttrsSlotted(shape="x", payload=second), path="admin.payload")
+
+
 def test_leaf_subclass_state_and_identity_hooks_are_never_dropped() -> None:
     primary = _AttrsSlotted(shape="x", payload=_HookedStatefulStr("db", "primary"))
     archive = _AttrsSlotted(shape="x", payload=_HookedStatefulStr("db", "archive"))
@@ -1284,9 +1532,9 @@ def test_a15_exact_type_leaves_and_stable_leaf_allowlist() -> None:
     assert _fingerprint(
         _AttrsSlotted(shape="x", payload=PurePosixPath("alpha/beta"))
     ) != _fingerprint(_AttrsSlotted(shape="x", payload=PureWindowsPath("alpha\\beta")))
-    assert _fingerprint(
-        _AttrsSlotted(shape="x", payload=_HookedColor.RED)
-    ) != _fingerprint(_AttrsSlotted(shape="x", payload=_HookedColor.__members__["RED"].value))
+    assert _fingerprint(_AttrsSlotted(shape="x", payload=_HookedColor.RED)) != _fingerprint(
+        _AttrsSlotted(shape="x", payload=_HookedColor.__members__["RED"].value)
+    )
 
     for payload in (
         _StrSub("alpha"),

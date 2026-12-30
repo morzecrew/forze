@@ -197,38 +197,25 @@ _ADMIN_IDENTITY_HOOK: Final = "crypto_migration_target_identity"
 _MISSING: Final = object()
 _UNSET: Final = object()
 _EXACT_SCALARS: Final = (bool, int, float, str)
-_LEAF_TYPES: Final = (
-    Enum,
-    datetime,
-    date,
-    time,
-    timedelta,
-    UUID,
-    Decimal,
-    PurePath,
-    IPv4Address,
-    IPv6Address,
-    IPv4Network,
-    IPv6Network,
-    Url,
-)
-_STABLE_LEAF_TYPES: Final = (
-    datetime,
-    date,
-    time,
-    timedelta,
-    UUID,
-    Decimal,
-    PurePosixPath,
-    PureWindowsPath,
-    PosixPath,
-    WindowsPath,
-    IPv4Address,
-    IPv6Address,
-    IPv4Network,
-    IPv6Network,
-    Url,
-)
+_STABLE_LEAF_ENCODERS: Final[dict[type[Any], tuple[str, Callable[[Any], Any]]]] = {
+    datetime: ("datetime", lambda value: value.isoformat()),
+    date: ("date", lambda value: value.isoformat()),
+    time: ("time", lambda value: value.isoformat()),
+    timedelta: ("timedelta", lambda value: [value.days, value.seconds, value.microseconds]),
+    UUID: ("uuid", str),
+    Decimal: ("decimal", str),
+    PurePosixPath: ("path", str),
+    PureWindowsPath: ("path", str),
+    PosixPath: ("path", str),
+    WindowsPath: ("path", str),
+    IPv4Address: ("ip", str),
+    IPv6Address: ("ip", str),
+    IPv4Network: ("ip", str),
+    IPv6Network: ("ip", str),
+    Url: ("url", str),
+}
+_LEAF_TYPES: Final = (Enum, PurePath, *_STABLE_LEAF_ENCODERS)
+_ENUM_STATE_KEYS: Final = frozenset({"_name_", "_value_", "__objclass__", "_sort_order_"})
 
 
 def _qualified_type_name(value_type: type[Any]) -> str:
@@ -304,14 +291,54 @@ def _is_leaf_key(value: Any) -> bool:
     return (
         value is None
         or value_type in _EXACT_SCALARS
-        or value_type in _STABLE_LEAF_TYPES
+        or value_type in _STABLE_LEAF_ENCODERS
         or isinstance(value, Enum)
     )
 
 
+def _unencoded_state_names(value: Any, covered: frozenset[str]) -> list[str]:
+    """Instance state outside the names a renderer accounts for."""
+
+    extra: list[str] = []
+    try:
+        instance_dict = object.__getattribute__(value, "__dict__")
+    except AttributeError:
+        instance_dict = None
+    if isinstance(instance_dict, dict):
+        extra.extend(name for name in instance_dict if name not in covered)
+    for cls in type(value).__mro__:
+        raw = cls.__dict__.get("__slots__")
+        if raw is None:
+            continue
+        slots = (raw,) if isinstance(raw, str) else raw
+        for slot in slots:
+            if slot in ("__dict__", "__weakref__"):
+                continue
+            name = slot
+            if name.startswith("__") and not name.endswith("__"):
+                name = f"_{cls.__name__.lstrip('_')}{name}"
+            if name in covered:
+                continue
+            try:
+                object.__getattribute__(value, name)
+            except AttributeError:
+                continue
+            extra.append(name)
+    return extra
+
+
+def _require_encoded_state(value: Any, path: str, covered: frozenset[str]) -> None:
+    if _unencoded_state_names(value, covered):
+        _admin_refuse(path, value, "instance state is not encoded in the identity")
+
+
+def _attrs_field_names(value_type: type[Any]) -> frozenset[str]:
+    return frozenset(field.name for field in attrs.fields(value_type))
+
+
 def _scalar_rendering(value: Any) -> str:
     if isinstance(value, Enum):
-        return _scalar_rendering(value.value)
+        return _scalar_rendering(object.__getattribute__(value, "_value_"))
     return str(value)
 
 
@@ -360,7 +387,7 @@ def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
 
     if value is None or value_type in _EXACT_SCALARS:
         return value
-    if isinstance(value, Enum) or value_type in _STABLE_LEAF_TYPES:
+    if isinstance(value, Enum) or value_type in _STABLE_LEAF_ENCODERS:
         value_id = id(value)
         if value_id in active:
             _admin_refuse(path, value, "reference cycle")
@@ -374,24 +401,22 @@ def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
                     {"identity": _encode_admin_value(hook_result, f"{path}.identity", active)},
                 ]
             if isinstance(value, Enum):
-                return ["enum", type_name, _encode_admin_value(value.value, path, active)]
-            if value_type is datetime:
-                return ["datetime", type_name, value.isoformat()]
-            if value_type is date:
-                return ["date", type_name, value.isoformat()]
-            if value_type is time:
-                return ["time", type_name, value.isoformat()]
-            if value_type is timedelta:
-                return ["timedelta", type_name, [value.days, value.seconds, value.microseconds]]
-            if value_type is UUID:
-                return ["uuid", type_name, str(value)]
-            if value_type is Decimal:
-                return ["decimal", type_name, str(value)]
-            if value_type in (PurePosixPath, PureWindowsPath, PosixPath, WindowsPath):
-                return ["path", type_name, str(value)]
-            if value_type in (IPv4Address, IPv6Address, IPv4Network, IPv6Network):
-                return ["ip", type_name, str(value)]
-            return ["url", type_name, str(value)]
+                _require_encoded_state(value, path, _ENUM_STATE_KEYS)
+                try:
+                    member_name = object.__getattribute__(value, "_name_")
+                    member_value = object.__getattribute__(value, "_value_")
+                except AttributeError:
+                    _admin_refuse(path, value, "enum member state is incomplete")
+                if not isinstance(member_name, str) or not member_name:
+                    _admin_refuse(path, value, "enum member has no stable name")
+                return [
+                    "enum",
+                    type_name,
+                    member_name,
+                    _encode_admin_value(member_value, path, active),
+                ]
+            tag, render = _STABLE_LEAF_ENCODERS[value_type]
+            return [tag, type_name, render(value)]
         finally:
             active.discard(value_id)
 
@@ -447,6 +472,7 @@ def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
         if attrs.has(value_type) and not _is_exact_attrs_class(value_type):
             _admin_refuse(path, value, "attrs subclass is not itself decorated")
         if _is_exact_attrs_class(value_type):
+            _require_encoded_state(value, path, _attrs_field_names(value_type))
             return ["object", type_name, {"fields": _encode_attrs_fields(value, path, active)}]
         _admin_refuse(
             path,
@@ -476,6 +502,7 @@ def _admin_identity(admin: Any) -> dict[str, Any]:
     if attrs.has(value_type) and not _is_exact_attrs_class(value_type):
         _admin_refuse("admin", admin, "attrs subclass is not itself decorated")
     if _is_exact_attrs_class(value_type):
+        _require_encoded_state(admin, "admin", _attrs_field_names(value_type))
         return {
             "type": _qualified_type_name(value_type),
             "fields": _encode_attrs_fields(admin, "admin", active),
