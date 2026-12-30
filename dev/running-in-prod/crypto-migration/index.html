@@ -2527,10 +2527,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#manual-step-re-seal-sealed-sqlite-stores" class="md-nav__link">
+  <a href="#sealed-sqlite-stores" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        Manual step: re-seal sealed SQLite stores
+        Sealed SQLite stores
       </span>
     </span>
   </a>
@@ -7068,10 +7068,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#manual-step-re-seal-sealed-sqlite-stores" class="md-nav__link">
+  <a href="#sealed-sqlite-stores" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        Manual step: re-seal sealed SQLite stores
+        Sealed SQLite stores
       </span>
     </span>
   </a>
@@ -7403,14 +7403,9 @@ calls counts and listings only.</p>
 <td><code>SeriesAdminPort.reencrypt</code>; quarantined rows count as unreadable</td>
 </tr>
 <tr>
-<td>Sealed SQLite documents</td>
-<td>no path</td>
-<td>manual step: <code>forze_sqlite.reseal_sqlite_store</code> re-seals every row and the token key</td>
-</tr>
-<tr>
-<td>Sealed SQLite token key and counters</td>
-<td>no path</td>
-<td>manual step: the same helper re-seals the counters file</td>
+<td>Sealed SQLite store (documents, counters, token keys)</td>
+<td>rewrite</td>
+<td><code>SqliteSurface</code> with <code>forze_sqlite.SqliteStoreAdmin</code>; one surface per store re-seals both files and verifies all three</td>
 </tr>
 <tr>
 <td>Outbox, broker messages, idempotency results, caches, snapshots, durable payloads</td>
@@ -7432,21 +7427,35 @@ calls counts and listings only.</p>
 <p>A <code>no path</code> surface is a failing finding with a named owner, never a silent gap. Unbounded
 retention is reclassified <code>no path</code>. An exception needs an owner and a <code>legacy allowed until</code>
 date.</p>
-<h3 id="manual-step-re-seal-sealed-sqlite-stores">Manual step: re-seal sealed SQLite stores<a class="headerlink" href="#manual-step-re-seal-sealed-sqlite-stores" title="Permanent link">&para;</a></h3>
-<p>The crypto migration kit does not drive sealed SQLite files yet, so <code>plan</code> reports them as
-<code>no path</code>. Re-seal them by hand with <code>forze_sqlite.reseal_sqlite_store</code> on an execution
-context holding the store's <code>SqliteClient</code> and keyring, while the key directory names the
-old key as its previous key and the new key as current:</p>
+<h3 id="sealed-sqlite-stores">Sealed SQLite stores<a class="headerlink" href="#sealed-sqlite-stores" title="Permanent link">&para;</a></h3>
+<p>Register one <code>SqliteSurface</code> per store with its app-declared <code>name</code> and <code>location</code> (the
+declared identity carried by the target fingerprint) and an app-supplied admin object on an
+execution context holding the store's <code>SqliteClient</code> and keyring. The kit never imports
+<code>forze_sqlite</code>; the admin supplies the whole-store reseal and verify callables:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_kits.aggregates.crypto_migration</span><span class="w"> </span><span class="kn">import</span> <span class="n">SqliteSurface</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">forze_sqlite</span><span class="w"> </span><span class="kn">import</span> <span class="n">SqliteStoreAdmin</span>
+
+<span class="n">surface</span> <span class="o">=</span> <span class="n">SqliteSurface</span><span class="p">(</span>
+    <span class="n">name</span><span class="o">=</span><span class="s2">"state"</span><span class="p">,</span>
+    <span class="n">location</span><span class="o">=</span><span class="s2">"var/lib/app/state.db"</span><span class="p">,</span>
+    <span class="n">admin</span><span class="o">=</span><span class="n">SqliteStoreAdmin</span><span class="p">(</span><span class="n">store</span><span class="o">=</span><span class="s2">"state"</span><span class="p">),</span>
+<span class="p">)</span>
+</code></pre></div>
+<p><code>execute</code> re-seals both files through <code>forze_sqlite.reseal_sqlite_store</code>, one transaction
+per file (documents then counters): each file's token key and every document and counter row
+are re-encrypted under the current key, while refs, document ids and revisions, counter
+suffixes, values and expiries, and the token-key plaintext stay unchanged. A row that does
+not open is listed by its ref hex and error code and left in place; the surface is done only
+after both files, and a failure between the two file transactions leaves it unfinished for
+a safe rerun. <code>verify</code> uses the admin's read-only census (<code>forze_sqlite.verify_sqlite_store</code>,
+<code>verifier: "verify_sqlite"</code>) to prove the documents, counters and both token keys under the
+target suite and key; a store still under the old key fails. Drop the old key only after
+verify passes and the store opens under the new key alone. The same helper remains available
+as a manual step:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">forze_sqlite</span><span class="w"> </span><span class="kn">import</span> <span class="n">reseal_sqlite_store</span>
 
 <span class="n">report</span> <span class="o">=</span> <span class="k">await</span> <span class="n">reseal_sqlite_store</span><span class="p">(</span><span class="n">ctx</span><span class="p">,</span> <span class="n">store</span><span class="o">=</span><span class="s2">"state"</span><span class="p">)</span>
 </code></pre></div>
-<p>Each existing file's token key and every document and counter row are re-encrypted under
-the current key in one transaction per file; refs, document ids and revisions, counter
-suffixes, values and expiries, and the token-key plaintext stay unchanged. A row that does
-not open is reported in <code>report.unreadable</code> (file, spec, ref hex and code) and left in
-place; a missing file is not created. Re-running is safe; drop the old key only after the
-report has no unreadable rows and the store opens under the new key alone.</p>
 <h2 id="plan-execute-verify">Plan, execute, verify<a class="headerlink" href="#plan-execute-verify" title="Permanent link">&para;</a></h2>
 <ol>
 <li><strong>Survey.</strong> Run <code>crypto_migration.verify</code> before any execute. It is the same census pass

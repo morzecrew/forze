@@ -7818,14 +7818,9 @@ classes:</p>
 <td><code>SeriesAdminPort.reencrypt</code>; quarantined rows count as unreadable</td>
 </tr>
 <tr>
-<td>Sealed SQLite documents</td>
-<td>no path</td>
-<td>no <code>reencrypt</code> until RFC 0092 P2; keep the old key and report a finding</td>
-</tr>
-<tr>
-<td>Sealed SQLite token key and counters</td>
-<td>no path</td>
-<td>keep the old key; failing finding with an owner</td>
+<td>Sealed SQLite store (documents, counters, token keys)</td>
+<td>rewrite</td>
+<td><code>SqliteSurface</code> declares <code>name</code> and <code>location</code>; <code>forze_sqlite.SqliteStoreAdmin</code> re-seals/verifies; <code>verify_sqlite</code> proves all three</td>
 </tr>
 <tr>
 <td>Outbox, broker messages, idempotency results, caches, snapshots, durable payloads</td>

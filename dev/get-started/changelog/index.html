@@ -12265,6 +12265,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
+<p><strong>Crypto migration covers sealed SQLite stores.</strong> <code>SqliteSurface</code> (with <code>forze_sqlite.SqliteStoreAdmin</code>) plans them as <code>rewrite</code>, re-seals both files through <code>reseal_sqlite_store</code> reporting unreadable rows by ref hex and error code, and verifies documents, counters and token keys under the target through a new read-only <code>forze_sqlite.verify_sqlite_store</code> census (<code>verifier: "verify_sqlite"</code>). The target fingerprint covers the app-declared <code>name</code> and <code>location</code> on <code>SqliteSurface</code> (<code>kind: "sqlite"</code>) only; the app-supplied admin object is used for re-seal and verify, never fingerprinted. Verify also reports deeply nested malformed row payloads as unreadable instead of aborting.</p>
+</li>
+<li>
 <p><strong>Crypto reader generations get a durable rollback floor and fleet evidence.</strong> With <code>floor_record=True</code>, the <code>crypto.reader_floor</code> startup step raises the <code>migration:deployment</code> record before the first issue (rev-checked), refuses boot when this build's <code>CRYPTO_READER_GENERATION</code> or the configured <code>min_reader_generation</code> is below the stored floor, refuses startup when the write fails, and makes the keyring refuse an issue before the floor is recorded (order issue-capable startup hooks after <code>crypto.reader_floor</code>); fleet reports carry <code>crypto_reader_generation</code> (about 29 bytes per report, so raise <code>report_max_bytes</code> or pass <code>reader_generation=None</code> when near the cap) and <code>crypto_reader_generation_lifecycle_step</code> checks every serving member against the minimum, treating an empty wired view as unknown and running after the membership step when both are wired, with strict-policy refusals exemptable by target (#1249).</p>
 </li>
 <li>
@@ -12295,6 +12298,9 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>
+<p><strong>Transport-evidence completion cleanup discards a dead journal left by a rollback dormant-write interleaving.</strong> A rollback or commit retry drops a journal whose target is absent and whose chains hold only committed ownerless records, and invalidates its stale ledger record when the epoch did not change (#1306).</p>
+</li>
 <li>
 <p><strong>Transport evidence forget scans stay bounded.</strong> Forget scans live targets and their generations; a dead journal of committed ownerless records is discarded when a target drop settles (forget, commit, expiry, overflow), while active transactions and recoverable rollbacks keep theirs. Evidence is unchanged (#1302).</p>
 </li>
