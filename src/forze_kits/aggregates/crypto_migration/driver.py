@@ -527,31 +527,10 @@ def _missing_attrs_field_path(value: Any, path: str) -> str:
             instance_dict = _instance_dict(value, path)
         except Exception:
             return f"{path}.{name}"
-        if instance_dict is None or name not in instance_dict:
+        found, _item = _instance_dict_exact_str_entry(instance_dict, name)
+        if not found:
             return f"{path}.{name}"
     return path
-
-
-def _mro_slot_records(
-    value_type: type[Any],
-    *,
-    validate_storage: bool = True,
-) -> list[tuple[str, types.MemberDescriptorType]]:
-    if validate_storage:
-        _validate_builtin_declarations(value_type)
-    members, _getsets = _stored_descriptors(value_type)
-    return [(name, descriptor) for _cls, name, descriptor in members]
-
-
-def _mro_slots(value_type: type[Any]) -> list[tuple[str, str]]:
-    slots: list[tuple[str, str]] = []
-    seen_names: set[str] = set()
-    for name, _descriptor in _mro_slot_records(value_type):
-        if name in seen_names:
-            continue
-        seen_names.add(name)
-        slots.append((name, name))
-    return slots
 
 
 def _instance_dict(value: Any, path: str) -> dict[Any, Any] | None:
@@ -578,6 +557,17 @@ def _instance_dict(value: Any, path: str) -> dict[Any, Any] | None:
     return instance_dict
 
 
+def _instance_dict_exact_str_entry(
+    instance_dict: dict[Any, Any] | None, name: str
+) -> tuple[bool, Any]:
+    if instance_dict is None:
+        return False, _MISSING
+    for key, item in instance_dict.items():
+        if type(key) is str and key == name:
+            return True, item
+    return False, _MISSING
+
+
 def _admin_hook(value: Any, path: str) -> tuple[bool, Any]:
     """Static lookup of the explicit identity hook, without __getattr__ probing."""
 
@@ -588,8 +578,9 @@ def _admin_hook(value: Any, path: str) -> tuple[bool, Any]:
         raise
     except Exception:
         _admin_refuse(path, value, "identity hook failed")
-    if instance_dict is not None and _ADMIN_IDENTITY_HOOK in instance_dict:
-        return True, _invoke_hook(instance_dict[_ADMIN_IDENTITY_HOOK], value, path)
+    found_hook, hook_value = _instance_dict_exact_str_entry(instance_dict, _ADMIN_IDENTITY_HOOK)
+    if found_hook:
+        return True, _invoke_hook(hook_value, value, path)
     try:
         mro = _safe_mro(value_type)
     except Exception:
@@ -670,7 +661,7 @@ def _prove_stored_state(
     instance_dict = _instance_dict(value, path)
     if instance_dict is not None:
         for name in instance_dict:
-            if name not in covered:
+            if type(name) is not str or name not in covered:
                 _admin_refuse(path, value, "instance state is not encoded in the identity")
     for _cls, name, descriptor in members:
         if name in covered:
@@ -698,7 +689,8 @@ def _prove_stored_state(
     actual: Counter[int] = Counter()
     for referent in referents:
         if instance_dict is not None and referent is instance_dict:
-            for dict_value in instance_dict.values():
+            for dict_key, dict_value in instance_dict.items():
+                actual[id(dict_key)] += 1
                 actual[id(dict_value)] += 1
         else:
             actual[id(referent)] += 1
@@ -706,15 +698,12 @@ def _prove_stored_state(
     expected[id(value_type)] += 1
     for expected_value in expected_values:
         expected[id(expected_value)] += 1
+    if instance_dict is not None:
+        for dict_key in instance_dict:
+            expected[id(dict_key)] += 1
     for referent_id, count in actual.items():
         if count > expected.get(referent_id, 0):
             _admin_refuse(path, value, "instance state is not verifiable")
-
-
-def _require_encoded_state(value: Any, path: str, covered: frozenset[str]) -> None:
-    _static_slots_gate(value, path)
-    enum_mode = any(cls is Enum for cls in _safe_mro(type(value)))
-    _prove_stored_state(value, path, covered, [], enum_mode=enum_mode)
 
 
 def _attrs_attribute_name(field: Any, path: str, value: Any, reason: str) -> str:
@@ -820,9 +809,10 @@ def _read_attrs_field_name(value: Any, name: str, field_path: str) -> Any:
     instance_dict = _instance_dict(value, field_path)
     if instance_dict is None:
         _admin_refuse(field_path, value, "attrs field is unreadable")
-    if name not in instance_dict:
+    found, item = _instance_dict_exact_str_entry(instance_dict, name)
+    if not found:
         return _UNSET
-    return instance_dict[name]
+    return item
 
 
 def _encode_attrs_fields(
@@ -912,10 +902,6 @@ def _enum_stored_state(
                 break
     except Exception:
         _admin_refuse(path, value, "enum member state is incomplete")
-    try:
-        inspect.getattr_static(value, name, _MISSING)
-    except Exception:
-        _admin_refuse(path, value, "enum member state is incomplete")
     if class_attr is not _MISSING:
         if isinstance(class_attr, types.MemberDescriptorType) and any(
             record_name == name and descriptor is class_attr
@@ -929,8 +915,9 @@ def _enum_stored_state(
                 _admin_refuse(path, value, "enum member state is incomplete")
         _admin_refuse(path, value, "enum member state is not stored")
     instance_dict = _instance_dict(value, path)
-    if instance_dict is not None and name in instance_dict:
-        return instance_dict[name]
+    found, item = _instance_dict_exact_str_entry(instance_dict, name)
+    if found:
+        return item
     return _MISSING
 
 

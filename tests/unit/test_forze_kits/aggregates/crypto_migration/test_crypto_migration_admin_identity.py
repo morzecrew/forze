@@ -2016,7 +2016,6 @@ from forze_kits.aggregates.crypto_migration import (
     SqliteSurface,
     crypto_migration_record_spec,
 )
-from forze_kits.aggregates.crypto_migration.driver import _surface_config
 from tests.support.crypto_migration_conformance import WHOLE
 
 
@@ -2035,6 +2034,39 @@ class Admin:
     tags: frozenset
     mapping: dict
     nested: Nested
+
+
+class StatefulKey(str):
+    def __new__(cls, value, hidden):
+        instance = str.__new__(cls, value)
+        instance.hidden = hidden
+        return instance
+
+
+@attrs.define(slots=False)
+class AliasAdmin:
+    shape: str = "x"
+
+
+@attrs.define(slots=False)
+class KeyedAdmin:
+    shape: str = "x"
+
+
+def make_alias_admin():
+    admin = AliasAdmin("shape")
+    instance_dict = object.__getattribute__(admin, "__dict__")
+    value = instance_dict.pop("shape")
+    instance_dict[value] = value
+    return admin
+
+
+def make_key_state_admin(hidden):
+    admin = KeyedAdmin("x")
+    instance_dict = object.__getattribute__(admin, "__dict__")
+    value = instance_dict.pop("shape")
+    instance_dict[StatefulKey("shape", hidden)] = value
+    return admin
 
 
 admin = Admin(
@@ -2061,8 +2093,6 @@ driver = CryptoMigrationDriver(
     key=KeyRef(key_id="k2"),
     record_spec=crypto_migration_record_spec(),
 )
-print(driver._target_fingerprint())
-print(json.dumps(_surface_config(driver.surfaces[0]), sort_keys=True))
 
 
 class SlotNames:
@@ -2151,14 +2181,17 @@ def outcome(admin):
 
 print(
     json.dumps(
-        [
-            outcome(make_opaque_hook_leaf()),
-            outcome(make_opaque_attrs()),
-            outcome(LeafHolder(timedelta(days=1, seconds=2, microseconds=3))),
-            outcome(LeafHolder(Color.RED)),
-            outcome(LeafHolder(DeletedSlotsEnum(("primary",)))),
-            outcome(LeafHolder(PropertyEnum.RED)),
-        ],
+        {
+            "opaque_hook_leaf": outcome(make_opaque_hook_leaf()),
+            "opaque_attrs": outcome(make_opaque_attrs()),
+            "timedelta": outcome(LeafHolder(timedelta(days=1, seconds=2, microseconds=3))),
+            "enum": outcome(LeafHolder(Color.RED)),
+            "deleted_slots_enum": outcome(LeafHolder(DeletedSlotsEnum(("primary",)))),
+            "property_enum": outcome(LeafHolder(PropertyEnum.RED)),
+            "alias": outcome(make_alias_admin()),
+            "key_state_primary": outcome(make_key_state_admin("primary")),
+            "key_state_archive": outcome(make_key_state_admin("archive")),
+        },
         sort_keys=True,
     )
 )
@@ -2180,6 +2213,12 @@ print(
         outputs.append(completed.stdout)
 
     assert len(set(outputs)) == 1
+    parsed_outputs = [json.loads(output) for output in outputs]
+    for output in parsed_outputs:
+        assert output["alias"][0] == "ok"
+        assert output["key_state_primary"][0] == "refused"
+        assert output["key_state_archive"][0] == "refused"
+        assert output["key_state_primary"] == output["key_state_archive"]
 
 
 # ----------------------- #
@@ -3060,7 +3099,8 @@ def test_slots_form_generator_covers_every_legal_slots_form() -> None:
     assert set(_SLOTS_FORM_BUILDERS) == set(_LEGAL_SLOTS_FORMS)
     for form, build in _SLOTS_FORM_BUILDERS.items():
         cls = type(f"SlotsForm_{form}", (), {"__slots__": build("state")})
-        assert ("state", "state") in driver_module._mro_slots(cls)
+        members, _getsets = driver_module._stored_descriptors(cls)
+        assert any(name == "state" for _cls, name, _descriptor in members)
     for form in _LEGAL_SLOTS_FORMS:
         for kind in ("hook_leaf", "attrs"):
             spec = _SlotsAdminSpec(kind=kind, slots_form=form, class_name="SlotsMeta")
@@ -3298,9 +3338,8 @@ def test_marker_and_extra_slot_descriptors_are_handled() -> None:
         __slots__ = _SlotNamesIterable(("state",))
 
     type.__setattr__(MarkerSlots, "__weakref__", DonorSlots.__dict__["other"])
-    records = driver_module._mro_slot_records(MarkerSlots)
-    assert [name for name, _descriptor in records] == ["state"]
-    assert ("state", "state") in driver_module._mro_slots(MarkerSlots)
+    members, _getsets = driver_module._stored_descriptors(MarkerSlots)
+    assert [name for _cls, name, _descriptor in members] == ["state"]
 
 
 def test_detectable_custom_slot_shadow_and_borrowed_descriptor_fail_closed() -> None:
@@ -3321,11 +3360,15 @@ def test_detectable_custom_slot_shadow_and_borrowed_descriptor_fail_closed() -> 
         __slots__ = ("other",)
 
     type.__setattr__(BorrowedSlotBase, "extra", BorrowedSlotDonor.__dict__["other"])
+    borrowed = BorrowedSlotBase()
+    driver_module._static_slots_gate(borrowed, "admin")
     with pytest.raises(CoreException) as refused:
-        driver_module._require_encoded_state(
-            BorrowedSlotBase(),
+        driver_module._prove_stored_state(
+            borrowed,
             "admin",
             frozenset({"state"}),
+            [],
+            enum_mode=False,
         )
     assert refused.value.code == UNRENDERABLE
     assert "at admin:" in str(refused.value)
@@ -3550,11 +3593,7 @@ def test_attrs_storage_helper_error_paths_fail_closed(
     assert "at admin.payload:" in str(refused_field.value)
 
     with pytest.raises(CoreException) as refused_state:
-        driver_module._require_encoded_state(
-            malformed,
-            "admin",
-            frozenset({"payload"}),
-        )
+        driver_module._static_slots_gate(malformed, "admin")
     assert refused_state.value.code == UNRENDERABLE
     assert "at admin:" in str(refused_state.value)
 
@@ -3666,8 +3705,10 @@ def test_sse_helper_exception_paths_fail_closed(monkeypatch: pytest.MonkeyPatch)
     class DuplicateChild(DuplicateBase):
         __slots__ = ("store",)
 
-    assert driver_module._mro_slot_records(DuplicateChild, validate_storage=False)
-    assert driver_module._mro_slots(DuplicateChild) == [("store", "store")]
+    members, getsets = driver_module._stored_descriptors(DuplicateChild)
+    assert [name for _cls, name, _descriptor in members] == ["store", "store"]
+    assert len({descriptor for _cls, _name, descriptor in members}) == 2
+    assert not getsets
 
     with monkeypatch.context() as patch:
         patch.setattr(driver_module, "_safe_mro", _boom)
@@ -3817,16 +3858,12 @@ def test_enum_optional_state_read_errors_fail_closed(
         path="admin.payload",
     )
 
-    original = driver_module.inspect.getattr_static
+    def _raise_for_namespace(_cls: Any) -> Any:
+        raise RuntimeError("boom")
 
-    def _raise_for_sort_order(*args: Any, **kwargs: Any) -> Any:
-        if len(args) > 1 and args[1] == "_sort_order_":
-            raise RuntimeError("boom")
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(driver_module.inspect, "getattr_static", _raise_for_sort_order)
+    monkeypatch.setattr(driver_module, "_class_namespace", _raise_for_namespace)
     with pytest.raises(CoreException) as refused:
-        _fingerprint(_AttrsSlotted(shape="x", payload=_Color.RED))
+        driver_module._enum_stored_state(_Color.RED, "_sort_order_", "admin.payload", [])
     assert refused.value.code == UNRENDERABLE
     assert "at admin.payload:" in str(refused.value)
     assert "boom" not in str(refused.value)
@@ -4267,6 +4304,142 @@ class _HostileHolder:
     x: Any
 
 
+@attrs.define(slots=False)
+class _InstanceDictKeyAdmin:
+    shape: str = "x"
+
+
+@attrs.define(slots=False)
+class _InstanceDictAliasAdmin:
+    shape: str = "x"
+
+
+class _CoveredNameKey:
+    def __init__(self, name: str, hidden: str) -> None:
+        self.name = name
+        self.hidden = hidden
+        self.eq_calls = 0
+        self.hash_calls = 0
+
+    def __hash__(self) -> int:
+        self.hash_calls += 1
+        return hash(self.name)
+
+    def __eq__(self, other: object) -> bool:
+        self.eq_calls += 1
+        if type(other) is str:
+            return other == self.name
+        if type(other) is _CoveredNameKey:
+            return other.hidden == self.hidden
+        return False
+
+
+class _CountingStrKey(str):
+    def __new__(cls, value: str, hidden: str) -> Any:
+        instance = str.__new__(cls, value)
+        instance.hidden = hidden
+        instance.eq_calls = 0
+        instance.hash_calls = 0
+        return instance
+
+    def __eq__(self, other: object) -> Any:
+        self.eq_calls += 1
+        return str.__eq__(self, other)
+
+    def __hash__(self) -> int:
+        self.hash_calls += 1
+        return str.__hash__(self)
+
+
+class _RaisingEqKey(str):
+    def __new__(cls, value: str, hidden: str) -> Any:
+        instance = str.__new__(cls, value)
+        instance.hidden = hidden
+        return instance
+
+    def __hash__(self) -> int:
+        return str.__hash__(self)
+
+    def __eq__(self, other: object) -> bool:
+        raise RuntimeError("boom")
+
+
+class _EnumKeyStateColor(Enum):
+    RED = "red"
+
+    @classmethod
+    def _missing_(cls, value: Any) -> Any:
+        if isinstance(value, tuple) and len(value) == 2 and value[0] == "key":
+            member = object.__new__(cls)
+            object.__setattr__(member, "_name_", "PSEUDO")
+            object.__setattr__(member, "_value_", "red")
+            return member
+        return None
+
+
+def _make_key(key_kind: str, name: str, hidden: str) -> Any:
+    if key_kind == "stateful":
+        return _StatefulStr(name, hidden)
+    if key_kind == "custom":
+        return _CoveredNameKey(name, hidden)
+    if key_kind == "counting":
+        return _CountingStrKey(name, hidden)
+    if key_kind == "raising":
+        return _RaisingEqKey(name, hidden)
+    if key_kind == "stateless":
+        return _StrSub(name)
+    raise AssertionError(key_kind)
+
+
+def _install_instance_dict_key(
+    owner: Any,
+    instance_dict: dict[Any, Any],
+    key: Any,
+    value: Any,
+    key_kind: str,
+) -> None:
+    if key_kind == "raising":
+        replacement = {
+            saved_key: saved_value
+            for saved_key, saved_value in instance_dict.items()
+            if type(saved_key) is str
+        }
+        replacement[key] = value
+        object.__setattr__(owner, "__dict__", replacement)
+        return
+    instance_dict[key] = value
+
+
+def _make_dict_key_state_admin(
+    hidden: str, *, key_kind: str = "stateful"
+) -> tuple[Any, Any]:
+    admin = _InstanceDictKeyAdmin("x")
+    instance_dict = object.__getattribute__(admin, "__dict__")
+    value = instance_dict.pop("shape")
+    key = _make_key(key_kind, "shape", hidden)
+    _install_instance_dict_key(admin, instance_dict, key, value, key_kind)
+    return admin, key
+
+
+def _make_enum_key_state_admin(
+    hidden: str, *, key_kind: str = "stateful"
+) -> tuple[Any, Any]:
+    member = _EnumKeyStateColor(("key", hidden))
+    instance_dict = object.__getattribute__(member, "__dict__")
+    value = instance_dict.pop("_name_")
+    key = _make_key(key_kind, "_name_", hidden)
+    _install_instance_dict_key(member, instance_dict, key, value, key_kind)
+    return _AttrsSlotted(shape="x", payload=member), key
+
+
+def _make_instance_dict_alias_admin() -> Any:
+    admin = _InstanceDictAliasAdmin("shape")
+    instance_dict = object.__getattribute__(admin, "__dict__")
+    value = instance_dict.pop("shape")
+    instance_dict[value] = value
+    return admin
+
+
 def _attrs_c_base_admin(name: str, base: type[Any], variant: int) -> Any:
     cls = attrs.make_class(
         name,
@@ -4693,6 +4866,30 @@ def _hostile_metadata_pair(shape: str) -> tuple[Any, Any]:
         right.extra = "archive"
         return left, right
 
+    if shape == "instance_dict_key_state_attrs":
+        return (
+            _make_dict_key_state_admin("primary")[0],
+            _make_dict_key_state_admin("archive")[0],
+        )
+
+    if shape == "instance_dict_key_state_enum":
+        return (
+            _make_enum_key_state_admin("primary")[0],
+            _make_enum_key_state_admin("archive")[0],
+        )
+
+    if shape == "instance_dict_custom_key_state_attrs":
+        return (
+            _make_dict_key_state_admin("primary", key_kind="custom")[0],
+            _make_dict_key_state_admin("archive", key_kind="custom")[0],
+        )
+
+    if shape == "instance_dict_key_equality_side_effect":
+        return (
+            _make_dict_key_state_admin("primary", key_kind="counting")[0],
+            _make_dict_key_state_admin("archive", key_kind="counting")[0],
+        )
+
     raise AssertionError(shape)
 
 
@@ -4730,7 +4927,18 @@ _HOSTILE_METADATA_SHAPE_NAMES = (
     "c_mixin_enum",
     "undeclared_dict_state",
     "undeclared_slot_state",
+    "instance_dict_key_state_attrs",
+    "instance_dict_key_state_enum",
+    "instance_dict_custom_key_state_attrs",
+    "instance_dict_key_equality_side_effect",
 )
+
+_KEY_REFERENT_KEY_SOURCES = {
+    "instance_dict_key_state_attrs": "attrs_dict",
+    "instance_dict_key_state_enum": "enum_dict",
+    "instance_dict_custom_key_state_attrs": "custom_eq_key",
+    "instance_dict_key_equality_side_effect": "key_eq_side_effect",
+}
 
 _HOSTILE_METADATA_SHAPES: dict[str, Callable[[], tuple[Any, Any]]] = {
     shape: (lambda shape=shape: _hostile_metadata_pair(shape))
@@ -4765,6 +4973,10 @@ _HOSTILE_METADATA_MUST_REFUSE = (
     "c_mixin_enum",
     "undeclared_dict_state",
     "undeclared_slot_state",
+    "instance_dict_key_state_attrs",
+    "instance_dict_key_state_enum",
+    "instance_dict_custom_key_state_attrs",
+    "instance_dict_key_equality_side_effect",
 )
 
 
@@ -4788,6 +5000,10 @@ def _hostile_outcome(admin: Any) -> tuple[str, str]:
 @example(shape="static_c_base_complex")
 @example(shape="static_c_base_exception")
 @example(shape="enum_internal_property")
+@example(shape="instance_dict_key_state_attrs")
+@example(shape="instance_dict_key_state_enum")
+@example(shape="instance_dict_custom_key_state_attrs")
+@example(shape="instance_dict_key_equality_side_effect")
 @given(shape=st.sampled_from(sorted(_HOSTILE_METADATA_SHAPES)))
 def test_hostile_metadata_never_collides_and_is_deterministic(shape: str) -> None:
     left, right = _HOSTILE_METADATA_SHAPES[shape]()
@@ -4806,6 +5022,14 @@ def test_hostile_metadata_generator_covers_every_shape() -> None:
     expected = set(_HOSTILE_METADATA_SHAPE_NAMES)
     assert set(_HOSTILE_METADATA_SHAPES) == expected
     assert set(_HOSTILE_METADATA_MUST_REFUSE) <= expected
+    assert set(_KEY_REFERENT_KEY_SOURCES) <= expected
+    assert set(_KEY_REFERENT_KEY_SOURCES) <= set(_HOSTILE_METADATA_MUST_REFUSE)
+    assert set(_KEY_REFERENT_KEY_SOURCES.values()) == {
+        "attrs_dict",
+        "enum_dict",
+        "custom_eq_key",
+        "key_eq_side_effect",
+    }
     for shape, builder in _HOSTILE_METADATA_SHAPES.items():
         left, right = builder()
         assert left is not right or shape in {
@@ -4897,3 +5121,112 @@ def test_existing_non_sqlite_surface_fingerprints_stay_byte_identical() -> None:
     ]
     for surface, pin in cases:
         assert _surface_fingerprint(surface) == pin
+
+
+INSTANCE_DICT_EXACT_STR_KEY_VALUE_ALIAS_PIN = (
+    "sha256-c1:c3367948042720ac79e3ff1e062cc556fd6e91314550dd9b200476791b6d190c"
+)
+
+
+def test_instance_dict_key_state_collision_attrs_refused() -> None:
+    for hidden in ("primary", "archive"):
+        admin, _key = _make_dict_key_state_admin(hidden)
+        _assert_refused(admin)
+        _assert_refused(admin)
+        fresh, _fresh_key = _make_dict_key_state_admin(hidden)
+        _assert_refused(fresh)
+
+
+def test_instance_dict_key_state_collision_enum_refused() -> None:
+    for hidden in ("primary", "archive"):
+        admin, _key = _make_enum_key_state_admin(hidden)
+        _assert_refused(admin, path="admin.payload")
+        _assert_refused(admin, path="admin.payload")
+        fresh, _fresh_key = _make_enum_key_state_admin(hidden)
+        _assert_refused(fresh, path="admin.payload")
+
+
+def test_instance_dict_custom_key_state_refused() -> None:
+    for hidden in ("primary", "archive"):
+        admin, key = _make_dict_key_state_admin(hidden, key_kind="custom")
+        _assert_refused(admin)
+        _assert_refused(admin)
+        assert key.hidden == hidden
+        fresh, _fresh_key = _make_dict_key_state_admin(hidden, key_kind="custom")
+        _assert_refused(fresh)
+
+
+def test_instance_dict_non_exact_str_key_refused_stateless() -> None:
+    admin, _key = _make_dict_key_state_admin("unused", key_kind="stateless")
+    _assert_refused(admin)
+    enum_admin, _enum_key = _make_enum_key_state_admin("unused", key_kind="stateless")
+    _assert_refused(enum_admin, path="admin.payload")
+
+
+def test_instance_dict_key_hash_eq_not_executed() -> None:
+    for maker, path in (
+        (_make_dict_key_state_admin, "admin"),
+        (_make_enum_key_state_admin, "admin.payload"),
+    ):
+        admin, key = maker("primary", key_kind="counting")
+        key.eq_calls = 0
+        key.hash_calls = 0
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        assert refused.value.code == UNRENDERABLE
+        message = str(refused.value)
+        assert f"at {path}:" in message
+        assert "0x" not in message
+        assert "boom" not in message
+        assert key.eq_calls == 0
+        assert key.hash_calls == 0
+        with pytest.raises(CoreException) as again:
+            _fingerprint(admin)
+        assert str(again.value) == message
+
+    for maker, path in (
+        (_make_dict_key_state_admin, "admin"),
+        (_make_enum_key_state_admin, "admin.payload"),
+    ):
+        admin, _key = maker("primary", key_kind="raising")
+        messages = []
+        for _attempt in range(2):
+            with pytest.raises(CoreException) as refused:
+                _fingerprint(admin)
+            assert refused.value.code == UNRENDERABLE
+            message = str(refused.value)
+            assert f"at {path}:" in message
+            assert "0x" not in message
+            assert "boom" not in message
+            messages.append(message)
+        assert messages[0] == messages[1]
+
+
+def test_instance_dict_exact_str_key_value_alias_accepted_byte_stable() -> None:
+    admin = _make_instance_dict_alias_admin()
+    first = _fingerprint(admin)
+    assert _fingerprint(admin) == first
+    assert _fingerprint(_make_instance_dict_alias_admin()) == first
+    assert first == INSTANCE_DICT_EXACT_STR_KEY_VALUE_ALIAS_PIN
+
+
+def test_nested_instance_dict_key_state_is_refused() -> None:
+    for hidden in ("primary", "archive"):
+        inner, _key = _make_dict_key_state_admin(hidden)
+        holder = _HostileHolder(inner)
+        _assert_refused(holder, path="admin.x")
+        fresh_inner, _fresh_key = _make_dict_key_state_admin(hidden)
+        _assert_refused(_HostileHolder(fresh_inner), path="admin.x")
+
+
+def test_instance_dict_non_exact_str_hook_key_is_ignored() -> None:
+    class Admin:
+        crypto_migration_target_identity = "class-hook"
+
+    expected = _fingerprint(Admin())
+    admin = Admin()
+    instance_dict = object.__getattribute__(admin, "__dict__")
+    instance_dict[_RaisingEqKey("crypto_migration_target_identity", "hidden")] = (
+        "instance-hook"
+    )
+    assert _fingerprint(admin) == expected

@@ -845,5 +845,3 @@ show_command  # unused function (src/forze_cli/crypto_epoch.py:152) — a Typer 
 init_command  # unused function (src/forze_cli/crypto_epoch.py:174) — a Typer command callback
 raise_command  # unused function (src/forze_cli/crypto_epoch.py:184) — a Typer command callback
 grant_command  # unused function (src/forze_cli/crypto_epoch.py:205) — a Typer command callback
-_mro_slots  # unused function (src/forze_kits/aggregates/crypto_migration/driver.py:546) — an internal helper asserted by the admin-identity tests
-_require_encoded_state  # unused function (src/forze_kits/aggregates/crypto_migration/driver.py:714) — an internal helper asserted by the admin-identity tests
