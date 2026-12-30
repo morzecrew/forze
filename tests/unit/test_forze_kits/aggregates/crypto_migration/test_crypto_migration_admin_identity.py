@@ -8,13 +8,14 @@ import os
 import subprocess
 import sys
 import threading
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from enum import Enum, Flag, IntFlag, StrEnum
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
+from io import BytesIO
 from pathlib import Path, PosixPath, PurePath, PurePosixPath, PureWindowsPath, WindowsPath
 from types import MappingProxyType
 from typing import Any
@@ -2009,6 +2010,7 @@ import attrs
 from pydantic_core import Url
 
 from forze.application.contracts.crypto import KeyRef
+from forze.base.exceptions import CoreException
 from forze_kits.aggregates.crypto_migration import (
     CryptoMigrationDriver,
     SqliteSurface,
@@ -2061,6 +2063,105 @@ driver = CryptoMigrationDriver(
 )
 print(driver._target_fingerprint())
 print(json.dumps(_surface_config(driver.surfaces[0]), sort_keys=True))
+
+
+class SlotNames:
+    def __init__(self, names):
+        self._names = names
+
+    def __iter__(self):
+        return iter(self._names)
+
+
+@attrs.define(slots=True)
+class LeafHolder:
+    x: object
+
+
+def make_opaque_hook_leaf():
+    cls = type(
+        "OpaqueHookLeaf",
+        (str,),
+        {"__module__": __name__, "__slots__": SlotNames(("state",))},
+    )
+
+    def identity(self):
+        return {"state": self.state}
+
+    cls.crypto_migration_target_identity = identity
+    leaf = str.__new__(cls, "db")
+    leaf.state = "state"
+    return leaf
+
+
+def make_opaque_attrs():
+    cls = attrs.make_class(
+        "OpaqueSlotsAdmin",
+        {"store": attrs.field(default="state")},
+        slots=True,
+    )
+    cls.__module__ = __name__
+    cls.__qualname__ = "OpaqueSlotsAdmin"
+    cls.__slots__ = SlotNames(("store",))
+    return cls()
+
+
+class DeletedSlotsEnum(Enum):
+    __slots__ = ("store",)
+    RED = "red"
+
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, tuple) and len(value) == 1:
+            member = object.__new__(cls)
+            object.__setattr__(member, "_name_", "PSEUDO")
+            object.__setattr__(member, "_value_", "red")
+            member.store = value[0]
+            return member
+        return None
+
+
+del DeletedSlotsEnum.__slots__
+
+
+class PropertyEnum(Enum):
+    RED = "red"
+
+
+type.__setattr__(PropertyEnum, "_name_", property(lambda self: "SAME"))
+type.__setattr__(PropertyEnum, "_value_", property(lambda self: "same"))
+
+
+def target(admin):
+    extra_driver = CryptoMigrationDriver(
+        surfaces=(SqliteSurface(name="store", admin=admin),),
+        suites=frozenset({WHOLE}),
+        key=KeyRef(key_id="k2"),
+        record_spec=crypto_migration_record_spec(),
+    )
+    return extra_driver._target_fingerprint()
+
+
+def outcome(admin):
+    try:
+        return ["ok", target(admin)]
+    except CoreException as refused:
+        return ["refused", refused.code, str(refused)]
+
+
+print(
+    json.dumps(
+        [
+            outcome(make_opaque_hook_leaf()),
+            outcome(make_opaque_attrs()),
+            outcome(LeafHolder(timedelta(days=1, seconds=2, microseconds=3))),
+            outcome(LeafHolder(Color.RED)),
+            outcome(LeafHolder(DeletedSlotsEnum(("primary",)))),
+            outcome(LeafHolder(PropertyEnum.RED)),
+        ],
+        sort_keys=True,
+    )
+)
 """
     root = Path(__file__).resolve().parents[5]
     outputs = []
@@ -3495,6 +3596,209 @@ def test_state_scan_static_error_fails_closed(monkeypatch: pytest.MonkeyPatch) -
     assert "boom" not in str(refused.value)
 
 
+def test_sse_helper_exception_paths_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    class MinimalMeta(type):
+        pass
+
+    class MetaAdmin(metaclass=MinimalMeta):
+        pass
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_safe_mro", _boom)
+        assert driver_module._stored_qualified_type_name(MetaAdmin) is None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_safe_mro", lambda _cls: (MinimalMeta,))
+        assert driver_module._stored_qualified_type_name(MetaAdmin).endswith("MetaAdmin")
+        assert driver_module._stored_qualified_type_name(object()) is None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_stored_qualified_type_name", _boom)
+        assert driver_module._qualified_type_name(MetaAdmin) == "<unreadable type>"
+
+    assert driver_module._stored_qualified_type_name(object()) is None
+
+    admin = _AttrsSlotted(shape="x", payload=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_validate_builtin_declarations", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._static_slots_gate(admin, "admin")
+        assert refused.value.code == UNRENDERABLE
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_validate_builtin_declarations", lambda _t: None)
+        patch.setattr(driver_module, "_safe_mro", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._static_slots_gate(admin, "admin")
+        assert refused.value.code == UNRENDERABLE
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_validate_builtin_declarations", lambda _t: None)
+        patch.setattr(driver_module, "_heap_type", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._static_slots_gate(admin, "admin")
+        assert refused.value.code == UNRENDERABLE
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_attrs_field_names", _boom)
+        assert driver_module._missing_attrs_field_path(admin, "admin") == "admin"
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module.inspect, "getattr_static", _boom)
+        assert driver_module._missing_attrs_field_path(admin, "admin") == "admin.payload"
+
+    @attrs.define(slots=True)
+    class DeletedPathAdmin:
+        payload: Any = attrs.field(init=False)
+
+    del DeletedPathAdmin.payload
+    deleted = DeletedPathAdmin()
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_instance_dict", _boom)
+        assert driver_module._missing_attrs_field_path(deleted, "admin") == "admin.payload"
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_instance_dict", lambda _value, _path: {"payload": 1})
+        assert driver_module._missing_attrs_field_path(deleted, "admin") == "admin"
+
+    class DuplicateBase:
+        __slots__ = ("store",)
+
+    class DuplicateChild(DuplicateBase):
+        __slots__ = ("store",)
+
+    assert driver_module._mro_slot_records(DuplicateChild, validate_storage=False)
+    assert driver_module._mro_slots(DuplicateChild) == [("store", "store")]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_safe_mro", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._instance_dict(admin, "admin")
+        assert refused.value.code == UNRENDERABLE
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_instance_dict", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._admin_hook(admin, "admin")
+        assert refused.value.code == UNRENDERABLE
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_instance_dict", lambda _value, _path: None)
+        patch.setattr(driver_module, "_safe_mro", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._admin_hook(admin, "admin")
+        assert refused.value.code == UNRENDERABLE
+
+
+def test_sse_state_and_attrs_helper_exception_paths_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    admin = _AttrsSlotted(shape="x", payload=1)
+    for attribute in ("_stored_descriptors", "_heap_type"):
+        with monkeypatch.context() as patch:
+            patch.setattr(driver_module, attribute, _boom)
+            with pytest.raises(CoreException) as refused:
+                driver_module._prove_stored_state(
+                    admin,
+                    "admin",
+                    frozenset({"shape", "payload"}),
+                    [1, "x"],
+                    enum_mode=False,
+                )
+            assert refused.value.code == UNRENDERABLE
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module.gc, "get_referents", _boom)
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        assert "instance state is not verifiable" in str(refused.value)
+
+    @attrs.define
+    class FieldAdmin:
+        value: int = 1
+
+    field = attrs.fields(FieldAdmin)[0]
+    real_namespace = driver_module._class_namespace
+
+    with pytest.raises(CoreException) as refused:
+        driver_module._attrs_attribute_name(
+            "value", "admin", FieldAdmin(), "attrs field is unreadable"
+        )
+    assert refused.value.code == UNRENDERABLE
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            driver_module,
+            "_class_namespace",
+            lambda cls: {} if cls is attrs.Attribute else real_namespace(cls),
+        )
+        with pytest.raises(CoreException) as refused:
+            driver_module._attrs_attribute_name(
+                field, "admin", FieldAdmin(), "attrs field is unreadable"
+            )
+        assert refused.value.code == UNRENDERABLE
+
+    with monkeypatch.context() as patch:
+
+        def _raising_namespace(cls: type[Any]) -> Any:
+            if cls is attrs.Attribute:
+                raise exc.configuration("boom", code=UNRENDERABLE)
+            return real_namespace(cls)
+
+        patch.setattr(driver_module, "_class_namespace", _raising_namespace)
+        with pytest.raises(CoreException) as refused:
+            driver_module._attrs_attribute_name(
+                field, "admin", FieldAdmin(), "attrs field is unreadable"
+            )
+        assert refused.value.code == UNRENDERABLE
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_stored_descriptors", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._read_attrs_field_name(admin, "payload", "admin.payload")
+        assert refused.value.code == UNRENDERABLE
+
+    @attrs.define(slots=True)
+    class DeletedStorageAdmin:
+        payload: Any = attrs.field(init=False)
+
+    del DeletedStorageAdmin.payload
+    del DeletedStorageAdmin.__slots__
+    with pytest.raises(CoreException) as refused:
+        driver_module._read_attrs_field_name(
+            DeletedStorageAdmin(), "payload", "admin.payload"
+        )
+    assert "attrs field is unreadable" in str(refused.value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_safe_mro", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._enum_stored_state(_Color.RED, "_name_", "admin.payload", [])
+        assert refused.value.code == UNRENDERABLE
+
+    class SlotStateEnum(Enum):
+        __slots__ = ("_name_",)
+        RED = "red"
+
+    records, _getsets = driver_module._stored_descriptors(SlotStateEnum)
+    assert (
+        driver_module._enum_stored_state(SlotStateEnum.RED, "_name_", "admin.payload", records)
+        == "RED"
+    )
+    assert (
+        driver_module._enum_stored_state(
+            object.__new__(SlotStateEnum), "_name_", "admin.payload", records
+        )
+        is driver_module._MISSING
+    )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(driver_module, "_stored_descriptors", _boom)
+        with pytest.raises(CoreException) as refused:
+            driver_module._encode_enum(_Color.RED, "_Color", "admin.payload", {id(_Color.RED)})
+        assert refused.value.code == UNRENDERABLE
+
+
 def test_enum_optional_state_read_errors_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3693,6 +3997,850 @@ def test_tzinfo_cycle_via_hook_is_refused() -> None:
         _fingerprint(SelfTz())
     assert refused.value.code == UNRENDERABLE
     assert "at admin.identity:" in str(refused.value)
+
+
+def test_deleted_slots_enum_hidden_state_is_refused_not_collapsed() -> None:
+    class DeletedSlotsEnum(Enum):
+        __slots__ = ("store",)
+        RED = "red"
+
+        @classmethod
+        def _missing_(cls, value: Any) -> Any:
+            if isinstance(value, tuple) and len(value) == 1:
+                member = object.__new__(cls)
+                object.__setattr__(member, "_name_", "PSEUDO")
+                object.__setattr__(member, "_value_", "red")
+                member.store = value[0]
+                return member
+            return None
+
+    @attrs.define(slots=True)
+    class Admin:
+        x: Any
+
+    with_slots = (Admin(DeletedSlotsEnum(("primary",))), Admin(DeletedSlotsEnum(("archive",))))
+    for admin in with_slots:
+        _assert_refused(admin, path="admin.x")
+
+    del DeletedSlotsEnum.__slots__
+    refusals: list[str] = []
+    for _ in range(2):
+        for store in ("primary", "archive"):
+            admin = Admin(DeletedSlotsEnum((store,)))
+            with pytest.raises(CoreException) as refused:
+                _fingerprint(admin)
+            assert refused.value.code == UNRENDERABLE
+            assert "at admin.x:" in str(refused.value)
+            refusals.append(str(refused.value))
+    assert len(set(refusals)) == 1
+
+
+def test_deleted_base_slots_attrs_hidden_extra_slot_refused() -> None:
+    class DeletedBase:
+        __slots__ = ("probe",)
+
+    @attrs.define(slots=True)
+    class Admin(DeletedBase):
+        shape: str = "x"
+
+    hidden = Admin()
+    hidden.probe = "HIDDEN"
+    unset = Admin()
+    del DeletedBase.__slots__
+    for admin in (hidden, unset):
+        _assert_refused(admin)
+    for _ in range(2):
+        hidden = Admin()
+        hidden.probe = "HIDDEN"
+        _assert_refused(hidden)
+        _assert_refused(Admin())
+
+
+def test_custom_opaque_slot_shadow_and_deleted_descriptor_refused() -> None:
+    def make_pair(variant: str) -> tuple[Any, Any]:
+        if variant == "declaration_and_descriptor":
+            class Base:
+                __slots__ = ("probe", "__dict__")
+        else:
+            class Base:
+                __slots__ = _SlotNamesIterable(("probe",))
+
+        @attrs.define(slots=True)
+        class Admin(Base):
+            shape: str = "x"
+
+        hidden = Admin()
+        hidden.probe = "HIDDEN"
+        unset = Admin()
+        if variant == "replace":
+            Base.probe = _RaisingFieldDescriptor(AttributeError)
+        elif variant == "delete_descriptor":
+            delattr(Base, "probe")
+        else:
+            del Base.__slots__
+            delattr(Base, "probe")
+        return hidden, unset
+
+    for variant in ("replace", "delete_descriptor", "declaration_and_descriptor"):
+        hidden, unset = make_pair(variant)
+        _assert_refused(hidden)
+        assert _fingerprint(unset) == _fingerprint(unset)
+        fresh_hidden, _ = make_pair(variant)
+        _assert_refused(fresh_hidden)
+
+
+def test_static_c_base_attrs_subclasses_refused_not_collapsed() -> None:
+    def complex_admin(real: int, imag: int) -> Any:
+        cls = attrs.make_class(
+            "StaticComplexAdmin",
+            {"shape": attrs.field(default="x")},
+            bases=(complex,),
+            slots=False,
+        )
+        admin = complex.__new__(cls, real, imag)
+        object.__setattr__(admin, "shape", "x")
+        return admin
+
+    def exception_admin(args: tuple[Any, ...]) -> Any:
+        cls = attrs.make_class(
+            "StaticExceptionAdmin",
+            {"shape": attrs.field(default="x")},
+            bases=(Exception,),
+            slots=False,
+        )
+        admin = Exception.__new__(cls, *args)
+        object.__setattr__(admin, "shape", "x")
+        return admin
+
+    for admin in (
+        complex_admin(1, 2),
+        complex_admin(3, 4),
+        exception_admin(("one",)),
+        exception_admin(("two",)),
+    ):
+        _assert_refused(admin)
+
+    timedelta_cls = attrs.make_class(
+        "StaticTimedeltaAdmin",
+        {"shape": attrs.field(default="x")},
+        bases=(timedelta,),
+        slots=False,
+    )
+    timedelta_admin = timedelta.__new__(timedelta_cls, days=1)
+    object.__setattr__(timedelta_admin, "shape", "x")
+    _assert_refused(timedelta_admin)
+
+    @attrs.define(init=False, slots=False)
+    class HookedComplexAdmin(complex):
+        shape: str = "x"
+
+        @property
+        def crypto_migration_target_identity(self) -> dict[str, int]:
+            return {"real": int(self.real), "imag": int(self.imag)}
+
+    hooked = complex.__new__(HookedComplexAdmin, 1, 2)
+    object.__setattr__(hooked, "shape", "x")
+    assert _fingerprint(hooked) != _fingerprint(
+        complex.__new__(HookedComplexAdmin, 3, 4)
+    )
+
+
+def test_enum_internal_state_descriptors_are_not_executed() -> None:
+    class StatefulEnum(Enum):
+        RED = "red"
+
+    calls = {"name": 0, "value": 0, "sort_order": 0}
+
+    def name_property(self: Any) -> str:
+        calls["name"] += 1
+        return f"NAME{calls['name']}"
+
+    def value_property(self: Any) -> str:
+        calls["value"] += 1
+        return f"value{calls['value']}"
+
+    def sort_property(self: Any) -> int:
+        calls["sort_order"] += 1
+        return calls["sort_order"]
+
+    type.__setattr__(StatefulEnum, "_name_", property(name_property))
+    type.__setattr__(StatefulEnum, "_value_", property(value_property))
+    type.__setattr__(StatefulEnum, "_sort_order_", property(sort_property))
+    admin = _AttrsSlotted(shape="x", payload=StatefulEnum.RED)
+    for _ in range(2):
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        assert refused.value.code == UNRENDERABLE
+        assert "at admin.payload:" in str(refused.value)
+        assert "boom" not in str(refused.value)
+    assert calls == {"name": 0, "value": 0, "sort_order": 0}
+
+
+def test_borrowed_base_descriptor_under_different_name_is_refused_before_hook() -> None:
+    class Base:
+        __slots__ = ("state",)
+
+    class Admin(Base):
+        __slots__ = ()
+
+        @property
+        def crypto_migration_target_identity(self) -> dict[str, str]:
+            return {"ok": "yes"}
+
+    type.__setattr__(Admin, "extra", Base.__dict__["state"])
+    _assert_refused(Admin())
+
+
+def test_decimal_leaf_is_independent_of_decimal_context_capitals() -> None:
+    admin = _AttrsSlotted(shape="x", payload=Decimal("1E+10"))
+    with localcontext() as context:
+        context.capitals = 0
+        lowercase = _fingerprint(admin)
+        assert context.capitals == 0
+    with localcontext() as context:
+        context.capitals = 1
+        uppercase = _fingerprint(admin)
+        assert context.capitals == 1
+    assert lowercase == uppercase
+
+
+def test_non_string_qualname_descriptor_fails_closed_without_formatting() -> None:
+    class BadQualname(str):
+        def __format__(self, spec: str) -> str:
+            raise RuntimeError("boom")
+
+    @attrs.define(slots=True)
+    class Admin:
+        store: str = "state"
+
+    type.__setattr__(Admin, "__qualname__", BadQualname("Admin"))
+    for _ in range(2):
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(Admin())
+        assert refused.value.code == UNRENDERABLE
+        assert "at admin:" in str(refused.value)
+        assert "boom" not in str(refused.value)
+
+
+def test_unhashable_metaclass_diagnostic_never_raises_raw_type_error() -> None:
+    class UnhashableMeta(type):
+        __hash__ = None
+
+    class Admin(metaclass=UnhashableMeta):
+        pass
+
+    _assert_refused(Admin())
+
+
+def test_attrs_native_c_base_state_is_refused_unless_hooked() -> None:
+    @attrs.define(init=False, slots=False)
+    class DequeAdmin(deque):
+        shape: str = "x"
+
+    left = DequeAdmin()
+    right = DequeAdmin()
+    object.__setattr__(left, "shape", "x")
+    object.__setattr__(right, "shape", "x")
+    left.append("store-a")
+    right.append("store-b")
+    for admin in (left, right):
+        _assert_refused(admin)
+        _assert_refused(_AttrsSlotted(shape="x", payload=admin), path="admin.payload")
+
+    @attrs.define(init=False, slots=False)
+    class BytesAdmin(BytesIO):
+        shape: str = "x"
+
+    left_bytes = BytesAdmin()
+    right_bytes = BytesAdmin()
+    object.__setattr__(left_bytes, "shape", "x")
+    object.__setattr__(right_bytes, "shape", "x")
+    left_bytes.write(b"a")
+    right_bytes.write(b"b")
+    for admin in (left_bytes, right_bytes):
+        _assert_refused(admin)
+        _assert_refused(_AttrsSlotted(shape="x", payload=admin), path="admin.payload")
+
+
+@attrs.define(slots=True)
+class _HostileHolder:
+    x: Any
+
+
+def _attrs_c_base_admin(name: str, base: type[Any], variant: int) -> Any:
+    cls = attrs.make_class(
+        name,
+        {"shape": attrs.field(default="x")},
+        bases=(base,),
+        slots=False,
+    )
+    type.__setattr__(cls, "__module__", __name__)
+    type.__setattr__(cls, "__qualname__", name)
+    if base is complex:
+        admin = complex.__new__(cls, 1, 2 + variant)
+    elif base is timedelta:
+        admin = timedelta.__new__(cls, days=1 + variant)
+    else:
+        admin = base.__new__(cls, "one" if variant == 0 else "two")
+    object.__setattr__(admin, "shape", "x")
+    return admin
+
+
+def _hostile_metadata_pair(shape: str) -> tuple[Any, Any]:
+    if shape == "deleted_decl_live_descriptor_enum":
+
+        class DeletedEnum(Enum):
+            __slots__ = ("store",)
+            RED = "red"
+
+            @classmethod
+            def _missing_(cls, value: Any) -> Any:
+                if isinstance(value, tuple) and len(value) == 1:
+                    member = object.__new__(cls)
+                    object.__setattr__(member, "_name_", "PSEUDO")
+                    object.__setattr__(member, "_value_", "red")
+                    member.store = value[0]
+                    return member
+                return None
+
+        del DeletedEnum.__slots__
+        return (
+            _HostileHolder(DeletedEnum(("primary",))),
+            _HostileHolder(DeletedEnum(("archive",))),
+        )
+
+    if shape == "deleted_decl_live_descriptor_attrs_base":
+
+        class DeletedBase:
+            __slots__ = ("probe",)
+
+        @attrs.define(slots=True)
+        class Admin(DeletedBase):
+            shape: str = "x"
+
+        left = Admin()
+        left.probe = "primary"
+        right = Admin()
+        right.probe = "archive"
+        del DeletedBase.__slots__
+        return left, right
+
+    if shape == "deleted_decl_and_descriptor":
+
+        class DeletedBaseWithDict:
+            __slots__ = ("probe", "__dict__")
+
+        @attrs.define(slots=True)
+        class Admin(DeletedBaseWithDict):
+            shape: str = "x"
+
+        left = Admin()
+        left.probe = "HIDDEN"
+        right = Admin()
+        del DeletedBaseWithDict.__slots__
+        delattr(DeletedBaseWithDict, "probe")
+        return left, right
+
+    if shape == "mutated_builtin_invalid":
+
+        @attrs.define(slots=True)
+        class Admin:
+            shape: str = "x"
+
+        Admin.__slots__ = {1: "bad slot name"}
+        return Admin("x"), Admin("y")
+
+    if shape == "mutated_builtin_mismatch":
+
+        @attrs.define(slots=True)
+        class Admin:
+            shape: str = "x"
+
+        Admin.__slots__ = ("other",)
+        return Admin("x"), Admin("y")
+
+    if shape in (
+        "mutated_opaque_iterable",
+        "mutated_opaque_mapping",
+        "declaration_one_shot",
+        "declaration_raising",
+        "declaration_mutating",
+    ):
+        slots_by_shape = {
+            "mutated_opaque_iterable": _SlotNamesIterable,
+            "mutated_opaque_mapping": _RaisingKeysMapping,
+            "declaration_one_shot": _OneShotSlotsIterable,
+            "declaration_raising": _RaisingKeysMapping,
+            "declaration_mutating": _MutatingSlotsIterable,
+        }
+
+        @attrs.define(slots=True)
+        class Admin:
+            shape: str = "x"
+
+        Admin.__slots__ = slots_by_shape[shape](("shape",))
+        return Admin("x"), Admin("y")
+
+    if shape == "shadowed_builtin_same_class":
+
+        class BuiltinBase:
+            __slots__ = ("probe",)
+
+        @attrs.define(slots=True)
+        class Admin(BuiltinBase):
+            shape: str = "x"
+
+        left = Admin()
+        left.probe = "HIDDEN"
+        right = Admin()
+        BuiltinBase.probe = _RaisingFieldDescriptor(AttributeError)
+        return left, right
+
+    if shape == "shadowed_builtin_subclass":
+
+        class BuiltinBase:
+            __slots__ = ("probe",)
+
+        @attrs.define(slots=True)
+        class Admin(BuiltinBase):
+            shape: str = "x"
+
+        left = Admin()
+        left.probe = "HIDDEN"
+        right = Admin()
+        Admin.probe = _RaisingFieldDescriptor(AttributeError)
+        return left, right
+
+    if shape == "shadowed_opaque_same_class":
+
+        class OpaqueBase:
+            __slots__ = _SlotNamesIterable(("probe",))
+
+        @attrs.define(slots=True)
+        class Admin(OpaqueBase):
+            shape: str = "x"
+
+        left = Admin()
+        left.probe = "HIDDEN"
+        right = Admin()
+        OpaqueBase.probe = _RaisingFieldDescriptor(AttributeError)
+        return left, right
+
+    if shape == "shadowed_opaque_subclass":
+
+        class OpaqueBase:
+            __slots__ = _SlotNamesIterable(("probe",))
+
+        @attrs.define(slots=True)
+        class Admin(OpaqueBase):
+            shape: str = "x"
+
+        left = Admin()
+        left.probe = "HIDDEN"
+        right = Admin()
+        Admin.probe = _RaisingFieldDescriptor(AttributeError)
+        return left, right
+
+    if shape == "deleted_descriptor_opaque":
+
+        class OpaqueBase:
+            __slots__ = _SlotNamesIterable(("probe",))
+
+        @attrs.define(slots=True)
+        class Admin(OpaqueBase):
+            shape: str = "x"
+
+        left = Admin()
+        left.probe = "HIDDEN"
+        right = Admin()
+        delattr(OpaqueBase, "probe")
+        return left, right
+
+    if shape == "inherited_duplicate_slot":
+
+        class DuplicateBase:
+            __slots__ = ("store",)
+
+        class DuplicateMiddle(DuplicateBase):
+            __slots__ = ("store",)
+
+        @attrs.define(slots=True)
+        class Admin(DuplicateMiddle):
+            store: str = "visible"
+
+        left = Admin()
+        DuplicateMiddle.store.__set__(left, "archive")
+        return left, Admin()
+
+    if shape == "static_c_base_complex":
+        return (
+            _attrs_c_base_admin("StaticComplexAdmin", complex, 0),
+            _attrs_c_base_admin("StaticComplexAdmin", complex, 1),
+        )
+
+    if shape == "static_c_base_exception":
+        return (
+            _attrs_c_base_admin("StaticExceptionAdmin", Exception, 0),
+            _attrs_c_base_admin("StaticExceptionAdmin", Exception, 1),
+        )
+
+    if shape == "static_c_base_timedelta":
+        return (
+            _attrs_c_base_admin("StaticTimedeltaAdmin", timedelta, 0),
+            _attrs_c_base_admin("StaticTimedeltaAdmin", timedelta, 1),
+        )
+
+    if shape == "enum_internal_property":
+
+        class InternalEnum(Enum):
+            RED = "red"
+            BLUE = "blue"
+
+        type.__setattr__(InternalEnum, "_name_", property(lambda self: "SAME"))
+        type.__setattr__(InternalEnum, "_value_", property(lambda self: "same"))
+        type.__setattr__(InternalEnum, "_sort_order_", property(lambda self: 0))
+        return (
+            _HostileHolder(InternalEnum.RED),
+            _HostileHolder(InternalEnum.BLUE),
+        )
+
+    if shape == "enum_state_slot":
+
+        class StateSlotEnum(Enum):
+            __slots__ = ("store",)
+            RED = "red"
+
+            @classmethod
+            def _missing_(cls, value: Any) -> Any:
+                if isinstance(value, tuple) and len(value) == 1:
+                    member = object.__new__(cls)
+                    object.__setattr__(member, "_name_", "PSEUDO")
+                    object.__setattr__(member, "_value_", "red")
+                    member.store = value[0]
+                    return member
+                return None
+
+        return (
+            _HostileHolder(StateSlotEnum(("primary",))),
+            _HostileHolder(StateSlotEnum(("archive",))),
+        )
+
+    if shape == "attrs_metadata_one_shot":
+
+        @attrs.define(slots=True)
+        class Admin:
+            shape: str = "x"
+
+        raw = Admin.__dict__["__attrs_attrs__"]
+
+        class OneShotMetadata:
+            def __init__(self, items: Any) -> None:
+                self.items = items
+                self.calls = 0
+
+            def __iter__(self) -> Any:
+                self.calls += 1
+                if self.calls > 1:
+                    raise RuntimeError("boom")
+                return iter(self.items)
+
+        Admin.__attrs_attrs__ = OneShotMetadata(raw)
+        return Admin("x"), Admin("y")
+
+    if shape == "attrs_metadata_raising":
+
+        @attrs.define(slots=True)
+        class Admin:
+            shape: str = "x"
+
+        class RaisingMetadata:
+            def __iter__(self) -> Any:
+                raise RuntimeError("boom")
+
+        Admin.__attrs_attrs__ = RaisingMetadata()
+        return Admin("x"), Admin("y")
+
+    if shape == "attrs_metadata_replaced":
+
+        @attrs.define(slots=True)
+        class Admin:
+            shape: str = "x"
+
+        Admin.__attrs_attrs__ = (object(),)
+        return Admin("x"), Admin("y")
+
+    if shape == "attrs_field_metadata_bad":
+
+        @attrs.define(slots=True)
+        class Admin:
+            shape: str = "x"
+
+        field = copy.copy(Admin.__dict__["__attrs_attrs__"][0])
+        object.__setattr__(field, "name", "bad name")
+        Admin.__attrs_attrs__ = (field,)
+        return Admin("x"), Admin("y")
+
+    if shape == "type_metadata_raising":
+
+        class RaisingModuleMeta(type):
+            @property
+            def __module__(cls) -> str:
+                raise RuntimeError("boom")
+
+        class Admin(str, metaclass=RaisingModuleMeta):
+            __slots__ = ("state",)
+
+            def crypto_migration_target_identity(self) -> dict[str, str]:
+                return {"state": self.state}
+
+        left = str.__new__(Admin, "db")
+        left.state = "primary"
+        right = str.__new__(Admin, "db")
+        right.state = "archive"
+        return left, right
+
+    if shape == "type_metadata_mutating":
+        reads = {"count": 0}
+
+        class MutatingQualnameMeta(type):
+            def __getattribute__(cls, name: str) -> Any:
+                if name == "__qualname__":
+                    reads["count"] += 1
+                    return f"Q{reads['count']}"
+                return super().__getattribute__(name)
+
+        class Admin(str, metaclass=MutatingQualnameMeta):
+            __slots__ = ("state",)
+
+            def crypto_migration_target_identity(self) -> dict[str, str]:
+                return {"state": self.state}
+
+        left = str.__new__(Admin, "db")
+        left.state = "primary"
+        right = str.__new__(Admin, "db")
+        right.state = "archive"
+        return left, right
+
+    if shape == "instance_dict_borrowed":
+
+        class Plain:
+            pass
+
+        borrowed = Plain.__dict__["__dict__"]
+
+        class Borrowed:
+            __dict__ = borrowed
+
+        return _HostileHolder(Borrowed()), _HostileHolder(Borrowed())
+
+    if shape == "instance_dict_property_raising":
+
+        class DictPropertyBase:
+            @property
+            def __dict__(self) -> Any:
+                raise AttributeError("boom")
+
+        class Admin(DictPropertyBase):
+            crypto_migration_target_identity = "hook"
+
+        return _HostileHolder(Admin()), _HostileHolder(Admin())
+
+    if shape == "extra_unset_slot":
+
+        class ExtraBase:
+            __slots__ = ("extra",)
+
+        @attrs.define(slots=True)
+        class Admin(ExtraBase):
+            shape: str = "x"
+
+        return Admin("left"), Admin("right")
+
+    if shape == "c_mixin_enum":
+        enum_cls = Enum("CMixinEnum", {}, type=date)
+        left = date.__new__(enum_cls, 2026, 1, 2)
+        object.__setattr__(left, "_name_", "RED")
+        object.__setattr__(left, "_value_", "v")
+        right = date.__new__(enum_cls, 2026, 1, 3)
+        object.__setattr__(right, "_name_", "RED")
+        object.__setattr__(right, "_value_", "v")
+        return _HostileHolder(left), _HostileHolder(right)
+
+    if shape == "undeclared_dict_state":
+
+        @attrs.define(slots=False)
+        class Admin:
+            shape: str = "x"
+
+        left = Admin("x")
+        left.extra = "primary"
+        right = Admin("x")
+        right.extra = "archive"
+        return left, right
+
+    if shape == "undeclared_slot_state":
+
+        class ExtraBase:
+            __slots__ = ("extra",)
+
+        @attrs.define(slots=True)
+        class Admin(ExtraBase):
+            shape: str = "x"
+
+        left = Admin("x")
+        left.extra = "primary"
+        right = Admin("x")
+        right.extra = "archive"
+        return left, right
+
+    raise AssertionError(shape)
+
+
+_HOSTILE_METADATA_SHAPE_NAMES = (
+    "deleted_decl_live_descriptor_enum",
+    "deleted_decl_live_descriptor_attrs_base",
+    "deleted_decl_and_descriptor",
+    "mutated_builtin_invalid",
+    "mutated_builtin_mismatch",
+    "mutated_opaque_iterable",
+    "mutated_opaque_mapping",
+    "declaration_one_shot",
+    "declaration_raising",
+    "declaration_mutating",
+    "shadowed_builtin_same_class",
+    "shadowed_builtin_subclass",
+    "shadowed_opaque_same_class",
+    "shadowed_opaque_subclass",
+    "deleted_descriptor_opaque",
+    "inherited_duplicate_slot",
+    "static_c_base_complex",
+    "static_c_base_exception",
+    "static_c_base_timedelta",
+    "enum_internal_property",
+    "enum_state_slot",
+    "attrs_metadata_one_shot",
+    "attrs_metadata_raising",
+    "attrs_metadata_replaced",
+    "attrs_field_metadata_bad",
+    "type_metadata_raising",
+    "type_metadata_mutating",
+    "instance_dict_borrowed",
+    "instance_dict_property_raising",
+    "extra_unset_slot",
+    "c_mixin_enum",
+    "undeclared_dict_state",
+    "undeclared_slot_state",
+)
+
+_HOSTILE_METADATA_SHAPES: dict[str, Callable[[], tuple[Any, Any]]] = {
+    shape: (lambda shape=shape: _hostile_metadata_pair(shape))
+    for shape in _HOSTILE_METADATA_SHAPE_NAMES
+}
+
+_HOSTILE_METADATA_MUST_REFUSE = (
+    "deleted_decl_live_descriptor_enum",
+    "deleted_decl_live_descriptor_attrs_base",
+    "deleted_decl_and_descriptor",
+    "mutated_builtin_invalid",
+    "mutated_builtin_mismatch",
+    "shadowed_builtin_same_class",
+    "shadowed_builtin_subclass",
+    "shadowed_opaque_same_class",
+    "shadowed_opaque_subclass",
+    "deleted_descriptor_opaque",
+    "inherited_duplicate_slot",
+    "static_c_base_complex",
+    "static_c_base_exception",
+    "static_c_base_timedelta",
+    "enum_internal_property",
+    "enum_state_slot",
+    "attrs_metadata_one_shot",
+    "attrs_metadata_raising",
+    "attrs_metadata_replaced",
+    "attrs_field_metadata_bad",
+    "type_metadata_raising",
+    "type_metadata_mutating",
+    "instance_dict_borrowed",
+    "instance_dict_property_raising",
+    "c_mixin_enum",
+    "undeclared_dict_state",
+    "undeclared_slot_state",
+)
+
+
+def _hostile_outcome(admin: Any) -> tuple[str, str]:
+    try:
+        return ("accepted", _fingerprint(admin))
+    except CoreException as refused:
+        assert refused.code == UNRENDERABLE
+        message = str(refused)
+        assert " at 0x" not in message
+        assert "boom" not in message
+        return ("refused", message)
+
+
+@settings(max_examples=400, deadline=None)
+@example(shape="deleted_decl_live_descriptor_enum")
+@example(shape="deleted_decl_live_descriptor_attrs_base")
+@example(shape="shadowed_opaque_same_class")
+@example(shape="deleted_descriptor_opaque")
+@example(shape="deleted_decl_and_descriptor")
+@example(shape="static_c_base_complex")
+@example(shape="static_c_base_exception")
+@example(shape="enum_internal_property")
+@given(shape=st.sampled_from(sorted(_HOSTILE_METADATA_SHAPES)))
+def test_hostile_metadata_never_collides_and_is_deterministic(shape: str) -> None:
+    left, right = _HOSTILE_METADATA_SHAPES[shape]()
+    left_outcome = _hostile_outcome(left)
+    right_outcome = _hostile_outcome(right)
+    assert _hostile_outcome(left) == left_outcome
+    assert _hostile_outcome(right) == right_outcome
+    fresh_left, fresh_right = _HOSTILE_METADATA_SHAPES[shape]()
+    assert _hostile_outcome(fresh_left) == left_outcome
+    assert _hostile_outcome(fresh_right) == right_outcome
+    if left_outcome[0] == "accepted" and right_outcome[0] == "accepted":
+        assert left_outcome[1] != right_outcome[1]
+
+
+def test_hostile_metadata_generator_covers_every_shape() -> None:
+    expected = set(_HOSTILE_METADATA_SHAPE_NAMES)
+    assert set(_HOSTILE_METADATA_SHAPES) == expected
+    assert set(_HOSTILE_METADATA_MUST_REFUSE) <= expected
+    for shape, builder in _HOSTILE_METADATA_SHAPES.items():
+        left, right = builder()
+        assert left is not right or shape in {
+            "static_c_base_complex",
+            "static_c_base_exception",
+            "static_c_base_timedelta",
+            "instance_dict_borrowed",
+            "instance_dict_property_raising",
+        }
+
+
+def test_refusal_matrix_refuses_hostile_metadata_shapes() -> None:
+    for shape in _HOSTILE_METADATA_MUST_REFUSE:
+        left, _right = _HOSTILE_METADATA_SHAPES[shape]()
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(left)
+        assert refused.value.code == UNRENDERABLE
+        message = str(refused.value)
+        assert "at admin" in message
+        assert "0x" not in message
+        assert "boom" not in message
+        message.encode("utf-8")
+        with pytest.raises(CoreException) as again:
+            _fingerprint(left)
+        assert str(again.value) == message
+
+
+def test_hostile_metadata_references_are_still_byte_pinned() -> None:
+    assert _fingerprint(_PRE_CHANGE_PIN_ADMIN) == PRE_CHANGE_ATTRS_ADMIN_PIN
+    assert _fingerprint(
+        _AttrsSlotted(shape="x", payload=timedelta(days=1, seconds=2, microseconds=3))
+    ) == "sha256-c1:1a35d6a4fda9502cfbb34ba42996c842d8185c34f82f61af441ff2815b79d706"
+    assert _fingerprint(_make_slots_attrs_admin("OpaquePinAdmin", "iterable")) == (
+        "sha256-c1:73974ed540caaac9b023fc124bec11fe4948e2721a52f28525326f25f0514408"
+    )
 
 
 PRE_CHANGE_ATTRS_ADMIN_PIN = (
