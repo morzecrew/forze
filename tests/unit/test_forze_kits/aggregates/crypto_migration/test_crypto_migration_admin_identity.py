@@ -8,13 +8,13 @@ import subprocess
 import sys
 import threading
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal
-from enum import Enum, StrEnum
+from enum import Enum, Flag, IntFlag, StrEnum
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
-from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
+from pathlib import Path, PosixPath, PurePath, PurePosixPath, PureWindowsPath, WindowsPath
 from types import MappingProxyType
 from typing import Any
 from uuid import UUID
@@ -137,6 +137,191 @@ class _MatchingFloatEnum(float, Enum):
         return member
 
     MATCH = (1.5, 1.5)
+
+
+class _FlagColor(Flag):
+    RED = 1
+
+
+class _IntFlagColor(IntFlag):
+    RED = 1
+
+
+class _CustomMixin:
+    __slots__ = ("store",)
+
+
+class _HookedDateMixinEnum(date, Enum):
+    BASE = (date(2026, 1, 1), "v")
+
+    def __new__(cls, base: date, value: str) -> Any:
+        member = date.__new__(cls, base.year, base.month, base.day)
+        object.__setattr__(member, "_name_", "RED")
+        object.__setattr__(member, "_value_", value)
+        return member
+
+    @classmethod
+    def _missing_(cls, value: Any) -> Any:
+        if isinstance(value, tuple) and len(value) == 3:
+            member = date.__new__(cls, *value)
+            object.__setattr__(member, "_name_", "RED")
+            object.__setattr__(member, "_value_", "v")
+            return member
+        return None
+
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"iso": date.isoformat(self)}
+
+
+def _init_base_member(base: type[Any], cls: type[Any], *args: Any, **kwargs: Any) -> Any:
+    member = object.__new__(cls)
+    base.__init__(member, *args, **kwargs)
+    return member
+
+
+def _path_base_member(cls: type[Any], variant: int) -> Any:
+    member = object.__new__(cls)
+    object.__setattr__(member, "_raw_paths", [f"alpha{variant}"])
+    return member
+
+
+def _bytearray_base_member(cls: type[Any], variant: int) -> Any:
+    member = bytearray.__new__(cls)
+    member.extend(b"a" if variant == 0 else b"b")
+    return member
+
+
+def _list_base_member(cls: type[Any], variant: int) -> Any:
+    member = list.__new__(cls)
+    member.append(variant)
+    return member
+
+
+def _dict_base_member(cls: type[Any], variant: int) -> Any:
+    member = dict.__new__(cls)
+    member[variant] = variant
+    return member
+
+
+def _set_base_member(cls: type[Any], variant: int) -> Any:
+    member = set.__new__(cls)
+    member.add(variant)
+    return member
+
+
+def _custom_base_member(cls: type[Any], variant: int) -> Any:
+    member = object.__new__(cls)
+    object.__setattr__(member, "store", f"store-{variant}")
+    return member
+
+
+_MIXIN_BASE_BUILDERS: dict[str, tuple[type[Any], Callable[[type[Any], int], Any]]] = {
+    "date": (date, lambda cls, variant: date.__new__(cls, 2026, 1, 2 + variant)),
+    "datetime": (
+        datetime,
+        lambda cls, variant: datetime.__new__(cls, 2026, 1, 2, 3, 4, 5 + variant),
+    ),
+    "time": (time, lambda cls, variant: time.__new__(cls, 3, 4, 5 + variant)),
+    "timedelta": (
+        timedelta,
+        lambda cls, variant: timedelta.__new__(cls, days=1 + variant),
+    ),
+    "complex": (complex, lambda cls, variant: complex.__new__(cls, 1, 2 + variant)),
+    "UUID": (
+        UUID,
+        lambda cls, variant: _init_base_member(UUID, cls, int=1 + variant),
+    ),
+    "Decimal": (
+        Decimal,
+        lambda cls, variant: Decimal.__new__(cls, f"{1 + variant}.5"),
+    ),
+    "PurePosixPath": (PurePosixPath, _path_base_member),
+    "PureWindowsPath": (PureWindowsPath, _path_base_member),
+    "PosixPath": (PosixPath, _path_base_member),
+    "WindowsPath": (WindowsPath, _path_base_member),
+    "IPv4Address": (
+        IPv4Address,
+        lambda cls, variant: _init_base_member(IPv4Address, cls, f"127.0.0.{1 + variant}"),
+    ),
+    "IPv6Address": (
+        IPv6Address,
+        lambda cls, variant: _init_base_member(IPv6Address, cls, "::1" if variant == 0 else "::2"),
+    ),
+    "IPv4Network": (
+        IPv4Network,
+        lambda cls, variant: _init_base_member(
+            IPv4Network, cls, "10.0.0.0/24" if variant == 0 else "10.0.1.0/24"
+        ),
+    ),
+    "IPv6Network": (
+        IPv6Network,
+        lambda cls, variant: _init_base_member(
+            IPv6Network, cls, "2001:db8::/32" if variant == 0 else "2001:db9::/32"
+        ),
+    ),
+    "Url": (
+        Url,
+        lambda cls, variant: Url.__new__(
+            cls, "https://example.com/a" if variant == 0 else "https://example.com/b"
+        ),
+    ),
+    "bytes": (
+        bytes,
+        lambda cls, variant: bytes.__new__(cls, b"a" if variant == 0 else b"b"),
+    ),
+    "bytearray": (bytearray, _bytearray_base_member),
+    "tuple": (tuple, lambda cls, variant: tuple.__new__(cls, (variant,))),
+    "list": (list, _list_base_member),
+    "dict": (dict, _dict_base_member),
+    "set": (set, _set_base_member),
+    "frozenset": (frozenset, lambda cls, variant: frozenset.__new__(cls, {variant})),
+    "custom": (_CustomMixin, _custom_base_member),
+}
+
+_D17_REFUSED_MIXIN_BASES = frozenset(
+    {
+        "date",
+        "datetime",
+        "time",
+        "timedelta",
+        "complex",
+        "UUID",
+        "Decimal",
+        "PurePosixPath",
+        "PureWindowsPath",
+        "PosixPath",
+        "WindowsPath",
+        "IPv4Address",
+        "IPv6Address",
+        "IPv4Network",
+        "IPv6Network",
+        "Url",
+        "bytes",
+        "bytearray",
+        "tuple",
+        "list",
+        "dict",
+        "set",
+        "frozenset",
+        "custom",
+    }
+)
+
+
+def _make_mixin_enum_members(
+    name: str,
+    base: type[Any],
+    builder: Callable[[type[Any], int], Any],
+) -> tuple[Any, Any]:
+    enum_cls = Enum(f"_D17_{name}", {}, type=base)
+    members: list[Any] = []
+    for variant in (0, 1):
+        member = builder(enum_cls, variant)
+        object.__setattr__(member, "_name_", "RED")
+        object.__setattr__(member, "_value_", "v")
+        members.append(member)
+    return members[0], members[1]
 
 
 class _HookedTz(tzinfo):
@@ -414,6 +599,27 @@ class _HookedInstanceAdmin:
         self.shape = shape
         self.payload = payload
         self.crypto_migration_target_identity = {"shape": shape, "payload": payload}
+
+
+class _DictSlotsMethodAdmin:
+    __slots__ = {"store": "The store name."}
+
+    def __init__(self, store: str) -> None:
+        self.store = store
+
+    def crypto_migration_target_identity(self) -> Any:
+        return {"store": self.store}
+
+
+class _DictSlotsStoredHookAdmin:
+    __slots__ = {
+        "crypto_migration_target_identity": "The identity hook.",
+        "store": "The store name.",
+    }
+
+    def __init__(self, store: str) -> None:
+        self.store = store
+        self.crypto_migration_target_identity = lambda: {"store": store}
 
 
 class _PlainDict:
@@ -1291,6 +1497,12 @@ _LARGE_TIMEDELTA_A = timedelta(days=999_999_999)
 _LARGE_TIMEDELTA_B = timedelta(days=999_999_999, microseconds=1)
 assert _LARGE_TIMEDELTA_A.total_seconds() == _LARGE_TIMEDELTA_B.total_seconds()
 
+_ENUM_MIXIN_EQUAL_RENDER_STRATEGIES: dict[str, Any] = {
+    "str": st.sampled_from([(_MatchingStrEnum.MATCH, "same")]),
+    "int": st.sampled_from([(_MatchingIntEnum.MATCH, 5)]),
+    "float": st.sampled_from([(_MatchingFloatEnum.MATCH, 1.5)]),
+}
+
 _EQUAL_RENDER_STRATEGIES: dict[str, Any] = {
     "none": st.just((None, "None")),
     "bool": st.sampled_from([(True, 1), (False, 0)]),
@@ -1363,6 +1575,10 @@ _EQUAL_RENDER_STRATEGIES: dict[str, Any] = {
             (_AttrsPlain(shape="x", payload=1), frozenset({1})),
         ]
     ),
+    **{
+        f"enum_mixin_{name}": strategy
+        for name, strategy in _ENUM_MIXIN_EQUAL_RENDER_STRATEGIES.items()
+    },
 }
 
 _EQUAL_RENDER_PAIRS = st.one_of(*_EQUAL_RENDER_STRATEGIES.values())
@@ -2013,9 +2229,12 @@ def test_stateful_enum_members_do_not_collapse_to_value_only_identity() -> None:
 
 
 def test_enum_and_attrs_slot_state_is_refused_and_unset_slots_are_ignored() -> None:
-    for member in (_StringSlotColor.RED, _MangledSlotColor.RED):
+    for member in (
+        _StringSlotColor.RED,
+        _MangledSlotColor.RED,
+        _UnsetSlotColor.RED,
+    ):
         _assert_refused(_AttrsSlotted(shape="x", payload=member), path="admin.payload")
-    _fingerprint(_AttrsSlotted(shape="x", payload=_UnsetSlotColor.RED))
 
     with_slot = _AttrsWithExtraSlot()
     with_slot.extra_slot = "hidden"
@@ -2330,6 +2549,28 @@ def test_hook_first_is_uniform_at_root_and_nested() -> None:
         assert "at admin.identity:" in str(refused.value)
 
 
+def test_dict_form_slots_resolve_identity_hooks_and_validate_names() -> None:
+    for factory in (_DictSlotsMethodAdmin, _DictSlotsStoredHookAdmin):
+        primary = _fingerprint(factory("db"))
+        assert primary == _fingerprint(factory("db"))
+        assert primary != _fingerprint(factory("archive"))
+        assert _surface_config(SqliteSurface(name="store", admin=factory("db")))["admin"][
+            "identity"
+        ]
+
+    class MalformedDictSlots:
+        __slots__ = {"store": "The store name."}
+
+        def __init__(self) -> None:
+            self.store = "db"
+
+        def crypto_migration_target_identity(self) -> Any:
+            return {"store": self.store}
+
+    MalformedDictSlots.__slots__ = {1: "bad slot name"}
+    _assert_refused(MalformedDictSlots())
+
+
 @pytest.mark.parametrize(
     "kind",
     ["property", "descriptor", "method", "dict_callable", "slot_callable", "class_callable"],
@@ -2446,6 +2687,84 @@ def test_enum_mixin_base_must_match_value() -> None:
         )
 
 
+def _identity_outcome(admin: Any) -> tuple[str, str | None]:
+    try:
+        return ("accepted", _fingerprint(admin))
+    except CoreException as refused:
+        assert refused.code == UNRENDERABLE
+        return ("refused", None)
+
+
+def test_c_level_mixin_enum_pair_collision_fails_closed() -> None:
+    base, builder = _MIXIN_BASE_BUILDERS["date"]
+    left, right = _make_mixin_enum_members("date", base, builder)
+    left_outcome = _identity_outcome(_AttrsSlotted(shape="x", payload=left))
+    right_outcome = _identity_outcome(_AttrsSlotted(shape="x", payload=right))
+    if left_outcome[0] == right_outcome[0] == "accepted":
+        assert left_outcome[1] != right_outcome[1]
+    assert left_outcome[0] == right_outcome[0] == "refused"
+
+
+@pytest.mark.parametrize("name", tuple(_MIXIN_BASE_BUILDERS))
+def test_every_non_scalar_enum_mixin_base_is_refused(name: str) -> None:
+    base, builder = _MIXIN_BASE_BUILDERS[name]
+    for member in _make_mixin_enum_members(name, base, builder):
+        _assert_refused(
+            _AttrsSlotted(shape="x", payload=member),
+            path="admin.payload",
+        )
+
+
+def test_hook_bearing_c_level_mixin_enum_is_accepted_via_hook() -> None:
+    left = _HookedDateMixinEnum((2026, 1, 2))
+    right = _HookedDateMixinEnum((2026, 1, 3))
+    left_admin = _AttrsSlotted(shape="x", payload=left)
+    right_admin = _AttrsSlotted(shape="x", payload=right)
+    assert _fingerprint(left_admin) != _fingerprint(right_admin)
+    assert _fingerprint(left_admin) == _fingerprint(
+        _AttrsSlotted(shape="x", payload=_HookedDateMixinEnum((2026, 1, 2)))
+    )
+
+
+def test_flag_intflag_strenum_and_pseudo_members_remain_supported() -> None:
+    for member in (
+        _FlagColor.RED,
+        _IntFlagColor.RED,
+        _MatchingStrEnum.MATCH,
+        _MatchingIntEnum.MATCH,
+        _MatchingFloatEnum.MATCH,
+        _MissingColor("pseudo:BLUE"),
+    ):
+        _fingerprint(_AttrsSlotted(shape="x", payload=member))
+    assert _fingerprint(
+        _AttrsSlotted(shape="x", payload=_MissingColor("pseudo:BLUE"))
+    ) != _fingerprint(_AttrsSlotted(shape="x", payload=_MissingColor("pseudo:GREEN")))
+
+
+@hypothesis_seed(20261233)
+@settings(max_examples=300, deadline=None)
+@example(name="date")
+@example(name="datetime")
+@example(name="complex")
+@given(name=st.sampled_from(tuple(_MIXIN_BASE_BUILDERS)))
+def test_adversarial_mixin_base_collision_pairs_are_refused_or_distinct(
+    name: str,
+) -> None:
+    base, builder = _MIXIN_BASE_BUILDERS[name]
+    left, right = _make_mixin_enum_members(name, base, builder)
+    outcomes = [
+        _identity_outcome(_AttrsSlotted(shape="x", payload=member)) for member in (left, right)
+    ]
+    if outcomes[0][0] == outcomes[1][0] == "accepted":
+        assert outcomes[0][1] != outcomes[1][1]
+
+
+def test_enum_mixin_generator_covers_every_mixin_base() -> None:
+    admitted = {base.__name__ for base in driver_module._ENUM_MIXIN_TYPES}
+    assert admitted <= set(_ENUM_MIXIN_EQUAL_RENDER_STRATEGIES)
+    assert set(_MIXIN_BASE_BUILDERS) == set(_D17_REFUSED_MIXIN_BASES)
+
+
 def test_validate_utf8_rejects_non_string() -> None:
     with pytest.raises(CoreException) as refused:
         driver_module._validate_utf8(123, "admin", object())
@@ -2476,6 +2795,15 @@ def test_instance_dict_helper_rejects_borrowed_and_class_dicts() -> None:
 
 
 def test_malformed_and_shadowed_slots_fail_closed() -> None:
+    class UnsetExtraMixin:
+        __slots__ = ("probe",)
+
+    @attrs.define(slots=True)
+    class UnsetExtraAttrs(UnsetExtraMixin):
+        shape: str = "x"
+
+    _fingerprint(UnsetExtraAttrs())
+
     class ListSlots:
         __slots__ = ["probe"]
 
@@ -2509,6 +2837,17 @@ def test_malformed_and_shadowed_slots_fail_closed() -> None:
         _AttrsSlotted(shape="x", payload=ShadowedSlotEnum.RED),
         path="admin.payload",
     )
+
+    class ShadowedAttrsMixin:
+        __slots__ = ("probe",)
+
+    @attrs.define(slots=True)
+    class ShadowedAttrs(ShadowedAttrsMixin):
+        shape: str = "x"
+
+    for error_type in (AttributeError, TypeError):
+        ShadowedAttrsMixin.probe = _RaisingFieldDescriptor(error_type)
+        _assert_refused(ShadowedAttrs(), path="admin")
 
 
 def test_attrs_storage_helper_error_paths_fail_closed(

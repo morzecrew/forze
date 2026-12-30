@@ -218,9 +218,20 @@ _STABLE_LEAF_ENCODERS: Final[dict[type[Any], tuple[str, Callable[[Any], Any]]]] 
 }
 _LEAF_TYPES: Final = (Enum, PurePath, *_STABLE_LEAF_ENCODERS)
 _ENUM_STATE_KEYS: Final = frozenset({"_name_", "_value_", "__objclass__", "_sort_order_"})
+_ENUM_MIXIN_TYPES: Final = frozenset({str, int, float})
+_ADMIN_IDENTITY_MAX_DEPTH: Final = 256
+_PATH_TYPE_NAMES: Final = {
+    PurePosixPath: "pathlib.PurePosixPath",
+    PureWindowsPath: "pathlib.PureWindowsPath",
+    PosixPath: "pathlib.PosixPath",
+    WindowsPath: "pathlib.WindowsPath",
+}
 
 
 def _qualified_type_name(value_type: type[Any]) -> str:
+    path_name = _PATH_TYPE_NAMES.get(value_type)
+    if path_name is not None:
+        return path_name
     return f"{value_type.__module__}.{value_type.__qualname__}"
 
 
@@ -269,7 +280,7 @@ def _mro_slots(value_type: type[Any]) -> list[tuple[str, str]]:
             continue
         if isinstance(raw, str):
             raw_slots: tuple[Any, ...] = (raw,)
-        elif isinstance(raw, (tuple, list)):
+        elif isinstance(raw, (dict, tuple, list)):
             raw_slots = tuple(raw)
         else:
             raise TypeError("invalid __slots__")
@@ -518,6 +529,14 @@ def _enum_optional_state(value: Any, name: str, path: str) -> Any:
         _admin_refuse(path, value, "enum member state is incomplete")
 
 
+def _check_enum_mixin_bases(value: Any, path: str) -> None:
+    for base in type(value).__mro__:
+        if base is object or issubclass(base, Enum):
+            continue
+        if base not in _ENUM_MIXIN_TYPES:
+            _admin_refuse(path, value, "enum mixin base is not identity-encodable")
+
+
 def _check_enum_mixin_base(value: Any, member_value: Any, path: str) -> None:
     if isinstance(value, str):
         try:
@@ -543,11 +562,10 @@ def _check_enum_mixin_base(value: Any, member_value: Any, path: str) -> None:
         if type(member_value) is not float or member_value.hex() != base_hex:
             _admin_refuse(path, value, "enum mixin base does not match the member value")
         return
-    if isinstance(value, (bytes, bytearray, tuple, list, dict, set, frozenset)):
-        _admin_refuse(path, value, "enum mixin base is not identity-encodable")
 
 
 def _encode_enum(value: Any, type_name: str, path: str, active: set[int]) -> list[Any]:
+    _check_enum_mixin_bases(value, path)
     _require_encoded_state(value, path, _ENUM_STATE_KEYS)
     try:
         member_name = object.__getattribute__(value, "_name_")
@@ -581,6 +599,8 @@ def _encode_admin_value_inner(value: Any, path: str, active: set[int]) -> Any:
     value_id = id(value)
     if value_id in active:
         _admin_refuse(path, value, "reference cycle")
+    if len(active) >= _ADMIN_IDENTITY_MAX_DEPTH:
+        _admin_refuse(path, value, "identity nesting is too deep")
     active.add(value_id)
     try:
         found, hook_result = _admin_hook(value, path)
