@@ -295,9 +295,9 @@ async def test_sqlite_admin_identity_covers_declared_nested_state() -> None:
         _AdminWithNestedAttrs(value=_NestedAttrsB())
     )
 
-    with pytest.raises(CoreException) as duplicate:
-        _admin_fingerprint(_AdminWithNestedAttrs(value={1: "a", "1": "b"}))
-    assert duplicate.value.code == "crypto_migration.admin_identity_unrenderable"
+    assert _admin_fingerprint(_AdminWithNestedAttrs(value={1: "a", "1": "b"})) == (
+        _admin_fingerprint(_AdminWithNestedAttrs(value={"1": "b", 1: "a"}))
+    )
 
 
 async def test_sqlite_admin_identity_refuses_unstable_or_ambiguous_state() -> None:

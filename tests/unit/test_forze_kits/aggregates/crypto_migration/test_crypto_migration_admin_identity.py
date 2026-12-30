@@ -10,14 +10,15 @@ import threading
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal
-from enum import Enum
-from ipaddress import IPv4Address
+from enum import Enum, StrEnum
+from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import attrs
 import pytest
@@ -28,7 +29,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic_core import Url
 
 from forze.application.contracts.crypto import KeyRef
-from forze.base.exceptions import CoreException
+from forze.base.exceptions import CoreException, exc
 from forze_kits.aggregates.crypto_migration import (
     CryptoMigrationDriver,
     DocumentSurface,
@@ -39,7 +40,8 @@ from forze_kits.aggregates.crypto_migration import (
     SqliteSurface,
     crypto_migration_record_spec,
 )
-from forze_kits.aggregates.crypto_migration.driver import _surface_config
+from forze_kits.aggregates.crypto_migration import driver as driver_module
+from forze_kits.aggregates.crypto_migration.driver import _STABLE_LEAF_ENCODERS, _surface_config
 from tests.support.crypto_migration_conformance import WHOLE
 
 # ----------------------- #
@@ -49,11 +51,121 @@ NEW = KeyRef(key_id="k2")
 UNRENDERABLE = "crypto_migration.admin_identity_unrenderable"
 UID = UUID("12345678-1234-5678-1234-567812345678")
 WHEN = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+_ABSENT = object()
+TZ_NY = ZoneInfo("America/New_York")
+TZ_LA = ZoneInfo("America/Los_Angeles")
+TZ_UTC = ZoneInfo("UTC")
 
 
 class _Color(Enum):
     RED = "red"
     BLUE = "blue"
+
+
+class _OtherColor(Enum):
+    RED = "red"
+
+
+class _SurrogateNameEnum(Enum):
+    RED = "red"
+
+    @classmethod
+    def _missing_(cls, value: Any) -> Any:
+        if value == "surrogate":
+            member = object.__new__(cls)
+            member._name_ = "bad\ud800"
+            member._value_ = "red"
+            return member
+        return None
+
+
+class _MismatchStrEnum(StrEnum):
+    def __new__(cls, base: str, value: str) -> Any:
+        member = str.__new__(cls, base)
+        member._name_ = "MISMATCH"
+        member._value_ = value
+        return member
+
+    MISMATCH = ("base", "value")
+
+
+class _MatchingStrEnum(StrEnum):
+    def __new__(cls, base: str, value: str) -> Any:
+        member = str.__new__(cls, base)
+        member._name_ = "MATCH"
+        member._value_ = value
+        return member
+
+    MATCH = ("same", "same")
+
+
+class _MismatchIntEnum(int, Enum):
+    def __new__(cls, base: int, value: int) -> Any:
+        member = int.__new__(cls, base)
+        member._name_ = "MISMATCH"
+        member._value_ = value
+        return member
+
+    MISMATCH = (5, 6)
+
+
+class _MatchingIntEnum(int, Enum):
+    def __new__(cls, base: int, value: int) -> Any:
+        member = int.__new__(cls, base)
+        member._name_ = "MATCH"
+        member._value_ = value
+        return member
+
+    MATCH = (5, 5)
+
+
+class _MismatchFloatEnum(float, Enum):
+    def __new__(cls, base: float, value: float) -> Any:
+        member = float.__new__(cls, base)
+        member._name_ = "MISMATCH"
+        member._value_ = value
+        return member
+
+    MISMATCH = (1.5, 2.5)
+
+
+class _MatchingFloatEnum(float, Enum):
+    def __new__(cls, base: float, value: float) -> Any:
+        member = float.__new__(cls, base)
+        member._name_ = "MATCH"
+        member._value_ = value
+        return member
+
+    MATCH = (1.5, 1.5)
+
+
+class _HookedTz(tzinfo):
+    def __init__(self, key: str) -> None:
+        self.key = key
+
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"tz": self.key}
+
+    def utcoffset(self, dt: Any) -> timedelta:
+        return timedelta(0)
+
+    def dst(self, dt: Any) -> timedelta:
+        return timedelta(0)
+
+    def tzname(self, dt: Any) -> str:
+        return self.key
+
+
+class _PlainTz(tzinfo):
+    def utcoffset(self, dt: Any) -> timedelta:
+        return timedelta(0)
+
+    def dst(self, dt: Any) -> timedelta:
+        return timedelta(0)
+
+    def tzname(self, dt: Any) -> str:
+        return "plain"
 
 
 class _HookedColor(Enum):
@@ -530,8 +642,29 @@ class _UnsetFieldAdmin:
 
 
 class _RaisingDescriptor:
+    def __init__(self, error_type: type[Exception] = AttributeError) -> None:
+        self.error_type = error_type
+
     def __get__(self, instance: Any, owner: type[Any] | None = None) -> Any:
-        raise AttributeError("boom")
+        raise self.error_type("boom")
+
+
+class _RaisingFieldDescriptor:
+    def __init__(self, error_type: type[Exception] = AttributeError) -> None:
+        self.error_type = error_type
+        self.invoked = False
+
+    def __get__(self, instance: Any, owner: type[Any] | None = None) -> Any:
+        self.invoked = True
+        raise self.error_type("boom")
+
+
+class _RaisingErrorCallable:
+    def __init__(self, error_type: type[Exception]) -> None:
+        self.error_type = error_type
+
+    def __call__(self) -> Any:
+        raise self.error_type("boom")
 
 
 def _raise_attribute_error() -> Any:
@@ -585,6 +718,179 @@ class _HookedSlotCallableRaises:
 class _HookedClassCallableRaises:
     __slots__ = ()
     crypto_migration_target_identity = _RaisingZeroArg()
+
+
+class _EqualHookKey(str):
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"same": "key"}
+
+
+class _RootHookList(list):
+    crypto_migration_target_identity = "list-hook"
+
+
+class _RootHookMapping(_MappingBacked):
+    __slots__ = ()
+
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"shape": self.shape}
+
+
+class _HookedIgnoredValue:
+    __slots__ = ("hook_value", "ignored")
+
+    def __init__(self, hook_value: str, ignored: str = "a") -> None:
+        self.hook_value = hook_value
+        self.ignored = ignored
+
+    @property
+    def crypto_migration_target_identity(self) -> dict[str, str]:
+        return {"value": self.hook_value}
+
+
+@attrs.define(slots=False)
+class _ShadowedFieldAdmin:
+    payload: Any = attrs.field(init=False)
+
+
+_ShadowedFieldAdmin.payload = _RaisingFieldDescriptor(AttributeError)
+
+
+class _ProbeSlotMixin:
+    __slots__ = ("probe",)
+
+
+class _ProbeSlotEnum(_ProbeSlotMixin, Enum):
+    RED = "red"
+
+
+_ProbeSlotMixin.probe = _RaisingFieldDescriptor(TypeError)
+
+
+class _DictPropertyRaises:
+    @property
+    def __dict__(self) -> Any:
+        raise AttributeError("boom")
+
+
+class _HookedDictPropertyRaises(_DictPropertyRaises):
+    crypto_migration_target_identity = "hook"
+
+
+def _make_hook_error_admin(kind: str, error_type: type[Exception]) -> Any:
+    if kind == "property":
+
+        @attrs.define(slots=True)
+        class Admin:
+            store: str = "state"
+
+            @property
+            def crypto_migration_target_identity(self) -> Any:
+                raise error_type("boom")
+
+        return Admin()
+
+    if kind == "descriptor":
+
+        @attrs.define(slots=True)
+        class Admin:
+            store: str = "state"
+            crypto_migration_target_identity = _RaisingDescriptor(error_type)
+
+        return Admin()
+
+    if kind == "method":
+
+        class Admin:
+            __slots__ = ("store",)
+
+            def __init__(self) -> None:
+                self.store = "state"
+
+            def crypto_migration_target_identity(self) -> Any:
+                raise error_type("boom")
+
+        return Admin()
+
+    if kind == "dict_callable":
+
+        class Admin:
+            def __init__(self) -> None:
+                self.crypto_migration_target_identity = _RaisingErrorCallable(error_type)
+
+        return Admin()
+
+    if kind == "slot_callable":
+
+        class Admin:
+            __slots__ = ("crypto_migration_target_identity",)
+
+            def __init__(self) -> None:
+                self.crypto_migration_target_identity = _RaisingErrorCallable(error_type)
+
+        return Admin()
+
+    if kind == "class_callable":
+
+        class Admin:
+            __slots__ = ()
+            crypto_migration_target_identity = _RaisingErrorCallable(error_type)
+
+        return Admin()
+
+    raise AssertionError(kind)
+
+
+def _pseudo_color(
+    *,
+    name: str = "PSEUDO",
+    value: Any = "red",
+    sort_order: Any = _ABSENT,
+    objclass: Any = _ABSENT,
+) -> _Color:
+    member = object.__new__(_Color)
+    member._name_ = name
+    member._value_ = value
+    if sort_order is not _ABSENT:
+        member._sort_order_ = sort_order
+    if objclass is not _ABSENT:
+        member.__objclass__ = objclass
+    return member
+
+
+_PRE_CHANGE_PIN_ADMIN = _AttrsSlotted(
+    shape="pin",
+    payload={
+        "scalars": (None, True, False, 0, 1, 1.5, "alpha"),
+        "temporal": (
+            datetime(2026, 1, 2, 3, 4, 5),
+            time(3, 4, 5),
+            date(2026, 1, 2),
+            timedelta(seconds=7),
+        ),
+        "identity": (UID, Decimal("1.5")),
+        "paths": (
+            PurePosixPath("alpha/beta"),
+            PureWindowsPath("alpha\\beta"),
+        ),
+        "ip": (
+            IPv4Address("127.0.0.1"),
+            IPv6Address("::1"),
+            IPv4Network("10.0.0.0/24"),
+            IPv6Network("2001:db8::/32"),
+        ),
+        "url": Url("https://example.com/a"),
+        "containers": (
+            [1, 2],
+            (3, 4),
+            {5, 6},
+            frozenset({7, 8}),
+            {"b": 2, "a": 1},
+        ),
+    },
+)
 
 
 def _fingerprint(admin: Any, *, name: str = "store") -> str:
@@ -688,6 +994,27 @@ _SPECIAL_LEAF_SPECS = (
     ("hooked_stateful_enum_red", _HookedStatefulColor.RED),
     ("hooked_stateful_enum_primary", _HookedStatefulColor(("hooked", "store-primary"))),
     ("hooked_stateful_enum_archive", _HookedStatefulColor(("hooked", "store-archive"))),
+    ("time_ny", time(12, 0, tzinfo=TZ_NY)),
+    ("time_la", time(12, 0, tzinfo=TZ_LA)),
+    ("time_utc_fold0", time(12, 0, tzinfo=UTC, fold=0)),
+    ("time_utc_fold1", time(12, 0, tzinfo=UTC, fold=1)),
+    ("time_zoneinfo_utc", time(12, 0, tzinfo=TZ_UTC)),
+    ("time_naive_fold1", time(1, 30, fold=1)),
+    ("datetime_naive_fold0", datetime(2026, 1, 2, 3, 4, 5)),
+    ("datetime_naive_fold1", datetime(2026, 1, 2, 3, 4, 5, fold=1)),
+    ("datetime_utc_fold1", datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC, fold=1)),
+    ("datetime_zoneinfo_utc", datetime(2026, 1, 2, 3, 4, 5, tzinfo=TZ_UTC)),
+    (
+        "datetime_fixed_plus1",
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=1), "A")),
+    ),
+    ("enum_sort_order_1", _pseudo_color(sort_order=1)),
+    ("enum_sort_order_2", _pseudo_color(sort_order=2)),
+    ("enum_objclass_color", _pseudo_color(objclass=_Color)),
+    ("enum_objclass_other", _pseudo_color(objclass=_OtherColor)),
+    ("str_mixin_match", _MatchingStrEnum.MATCH),
+    ("int_mixin_match", _MatchingIntEnum.MATCH),
+    ("float_mixin_match", _MatchingFloatEnum.MATCH),
 )
 
 _LEAF_SPECS = st.one_of(
@@ -869,6 +1196,13 @@ _COLLISION_PROBES = (
     (WHEN, WHEN.isoformat()),
     (date(2026, 1, 2), date(2026, 1, 2).isoformat()),
     (time(3, 4, 5), time(3, 4, 5).isoformat()),
+    (time(12, 0, tzinfo=TZ_NY), time(12, 0, tzinfo=TZ_LA)),
+    (time(12, 0, tzinfo=UTC), time(12, 0, tzinfo=TZ_UTC)),
+    (time(12, 0, tzinfo=UTC, fold=0), time(12, 0, tzinfo=UTC, fold=1)),
+    (time(1, 30, fold=0), time(1, 30, fold=1)),
+    (WHEN, datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC, fold=1)),
+    (WHEN, datetime(2026, 1, 2, 3, 4, 5, tzinfo=TZ_UTC)),
+    (datetime(2026, 1, 2, 3, 4, 5), datetime(2026, 1, 2, 3, 4, 5, fold=1)),
     (timedelta(seconds=7), 7.0),
     (UID, str(UID)),
     (Path("alpha/beta"), "alpha/beta"),
@@ -876,10 +1210,16 @@ _COLLISION_PROBES = (
     (Url("https://example.com/a"), "https://example.com/a"),
     (_Color.RED, "red"),
     (_MissingColor("pseudo:BLUE"), _MissingColor("pseudo:GREEN")),
+    (_pseudo_color(sort_order=1), _pseudo_color(sort_order=2)),
+    (_pseudo_color(objclass=_Color), _pseudo_color(objclass=_OtherColor)),
     (_HookedStatefulStr("db", "primary"), _HookedStatefulStr("db", "archive")),
+    (-0.0, 0.0),
+    (True, 1),
+    (1, 1.0),
     ((1, 2), [1, 2]),
     (frozenset({1, 2}), {1, 2}),
     ({Decimal("1.5"): "x"}, {"1.5": "x"}),
+    ({_Color.RED: "x"}, {"red": "x"}),
     ({1: "a"}, {"1": "a"}),
 )
 
@@ -904,7 +1244,128 @@ _REFUSED_PAYLOADS: Any = st.one_of(
     st.just(_IntSub(1)),
     st.just(_FloatSub(1.5)),
     st.just(_DecimalSub("1.5")),
+    st.just(float("nan")),
+    st.just("bad\ud800"),
+    st.just(time(12, 0, tzinfo=_PlainTz())),
+    st.just(_ShadowedFieldAdmin()),
+    st.just(_ProbeSlotEnum.RED),
+    st.just(_make_hook_error_admin("property", TypeError)),
+    st.just(_make_hook_error_admin("slot_callable", TypeError)),
+    st.just(_HookedDictPropertyRaises()),
 )
+
+
+_TIME_EQUAL_RENDER_PAIRS = (
+    (time(12, 0, tzinfo=TZ_NY), time(12, 0, tzinfo=TZ_LA)),
+    (time(12, 0, tzinfo=UTC), time(12, 0, tzinfo=TZ_UTC)),
+    (
+        time(12, 0, tzinfo=timezone(timedelta(hours=1), "A")),
+        time(12, 0, tzinfo=timezone(timedelta(hours=1), "B")),
+    ),
+    (time(1, 30, tzinfo=UTC, fold=0), time(1, 30, tzinfo=UTC, fold=1)),
+    (time(1, 30, fold=0), time(1, 30, fold=1)),
+    (time(3, 4, 5), time(3, 4, 5).isoformat()),
+)
+
+_DATETIME_EQUAL_RENDER_PAIRS = (
+    (
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=TZ_UTC),
+    ),
+    (
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=1), "A")),
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=1), "B")),
+    ),
+    (
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC, fold=0),
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC, fold=1),
+    ),
+    (
+        datetime(2026, 1, 2, 3, 4, 5),
+        datetime(2026, 1, 2, 3, 4, 5, fold=1),
+    ),
+    (WHEN, WHEN.isoformat()),
+)
+
+_LARGE_TIMEDELTA_A = timedelta(days=999_999_999)
+_LARGE_TIMEDELTA_B = timedelta(days=999_999_999, microseconds=1)
+assert _LARGE_TIMEDELTA_A.total_seconds() == _LARGE_TIMEDELTA_B.total_seconds()
+
+_EQUAL_RENDER_STRATEGIES: dict[str, Any] = {
+    "none": st.just((None, "None")),
+    "bool": st.sampled_from([(True, 1), (False, 0)]),
+    "int": st.sampled_from([(1, 1.0), (0, -0.0)]),
+    "float": st.sampled_from([(-0.0, 0.0), (True, 1.0)]),
+    "str": st.sampled_from([("true", True), ("1", 1)]),
+    "datetime": st.sampled_from(_DATETIME_EQUAL_RENDER_PAIRS),
+    "date": st.sampled_from(
+        [(date(2026, 1, 2), date(2026, 1, 2).isoformat()), (date(2026, 1, 2), datetime(2026, 1, 2))]
+    ),
+    "time": st.sampled_from(_TIME_EQUAL_RENDER_PAIRS),
+    "timedelta": st.sampled_from(
+        [
+            (_LARGE_TIMEDELTA_A, _LARGE_TIMEDELTA_B),
+            (timedelta(seconds=7), 7.0),
+        ]
+    ),
+    "UUID": st.sampled_from([(UID, str(UID))]),
+    "Decimal": st.sampled_from(
+        [
+            (Decimal("1.5"), "1.5"),
+            (Decimal("1.5"), Decimal("1.50")),
+            (Decimal("1E+2"), Decimal("100")),
+        ]
+    ),
+    "PurePosixPath": st.sampled_from(
+        [
+            (PurePosixPath("alpha/beta"), "alpha/beta"),
+            (PurePosixPath("alpha/beta"), PureWindowsPath("alpha\\beta")),
+        ]
+    ),
+    "PureWindowsPath": st.sampled_from([(PureWindowsPath("alpha\\beta"), "alpha\\beta")]),
+    "PosixPath": st.sampled_from([(Path("alpha/beta"), PurePosixPath("alpha/beta"))]),
+    # WindowsPath is not instantiable on POSIX; its sibling path renderer pair covers the tag.
+    "WindowsPath": st.sampled_from([(PureWindowsPath("alpha\\beta"), "alpha\\beta")]),
+    "IPv4Address": st.sampled_from([(IPv4Address("127.0.0.1"), "127.0.0.1")]),
+    "IPv6Address": st.sampled_from([(IPv6Address("::1"), "::1")]),
+    "IPv4Network": st.sampled_from([(IPv4Network("10.0.0.0/24"), "10.0.0.0/24")]),
+    "IPv6Network": st.sampled_from([(IPv6Network("2001:db8::/32"), "2001:db8::/32")]),
+    "Url": st.sampled_from([(Url("https://example.com/a"), "https://example.com/a")]),
+    "enum": st.sampled_from(
+        [
+            (_Color.RED, "red"),
+            (_MissingColor("pseudo:BLUE"), _MissingColor("pseudo:GREEN")),
+            (_pseudo_color(sort_order=1), _pseudo_color(sort_order=2)),
+            (_pseudo_color(objclass=_Color), _pseudo_color(objclass=_OtherColor)),
+            (_HookedStatefulStr("db", "primary"), _HookedStatefulStr("db", "archive")),
+            (_HookedColor.RED, _Color.RED),
+        ]
+    ),
+    "list": st.sampled_from([([1, 2], (1, 2)), (["a"], {"a": 1})]),
+    "tuple": st.sampled_from([((1, 2), [1, 2]), ((1,), {1})]),
+    "set": st.sampled_from([({1, 2}, frozenset({1, 2}))]),
+    "frozenset": st.sampled_from([(frozenset({1, 2}), {1, 2})]),
+    "dict": st.sampled_from([({"a": 1}, [["a", 1]]), ({"a": 1}, {"a": 1} | {"b": 2})]),
+    "mapping": st.sampled_from(
+        [
+            ({Decimal("1.5"): "x"}, {"1.5": "x"}),
+            ({_Color.RED: "x"}, {"red": "x"}),
+            ({1: "x"}, {"1": "x"}),
+        ]
+    ),
+    "attrs": st.sampled_from(
+        [
+            (_AttrsPlain(shape="x", payload=1), {"shape": "x", "payload": 1}),
+            (_NestedHook(1), {"nested": 1}),
+            (_AttrsSlotted(shape="x", payload=1), ["value", 1]),
+            (_AttrsPlain(shape="x", payload=1), (1,)),
+            (_AttrsPlain(shape="x", payload=1), {1}),
+            (_AttrsPlain(shape="x", payload=1), frozenset({1})),
+        ]
+    ),
+}
+
+_EQUAL_RENDER_PAIRS = st.one_of(*_EQUAL_RENDER_STRATEGIES.values())
 
 # ----------------------- #
 
@@ -935,6 +1396,36 @@ _REFUSED_PAYLOADS: Any = st.one_of(
         ),
     ),
 )
+@example(
+    left=_AdminSpec(
+        shape="attrs_slotted",
+        payload=("time_ny", time(12, 0, tzinfo=TZ_NY)),
+    ),
+    right=_AdminSpec(
+        shape="attrs_slotted",
+        payload=("time_la", time(12, 0, tzinfo=TZ_LA)),
+    ),
+)
+@example(
+    left=_AdminSpec(
+        shape="attrs_slotted",
+        payload=("time_utc_fold0", time(12, 0, tzinfo=UTC, fold=0)),
+    ),
+    right=_AdminSpec(
+        shape="attrs_slotted",
+        payload=("time_utc_fold1", time(12, 0, tzinfo=UTC, fold=1)),
+    ),
+)
+@example(
+    left=_AdminSpec(
+        shape="attrs_slotted",
+        payload=("enum_sort_order_1", _pseudo_color(sort_order=1)),
+    ),
+    right=_AdminSpec(
+        shape="attrs_slotted",
+        payload=("enum_sort_order_2", _pseudo_color(sort_order=2)),
+    ),
+)
 @given(left=_ADMIN_SPECS, right=_ADMIN_SPECS)
 def test_admin_identity_property_distinct_supported_inputs_differ_and_are_deterministic(
     left: _AdminSpec, right: _AdminSpec
@@ -959,6 +1450,10 @@ def test_admin_identity_property_distinct_supported_inputs_differ_and_are_determ
 @example(payload=_StatefulMangledStr("db", "archive"))
 @example(payload=_StatefulColor(("state", "primary")))
 @example(payload=_attrs_with_extra("primary"))
+@example(payload=float("nan"))
+@example(payload="bad\ud800")
+@example(payload=_ShadowedFieldAdmin())
+@example(payload=_make_hook_error_admin("property", TypeError))
 @given(payload=_REFUSED_PAYLOADS)
 def test_admin_identity_property_refuses_stateful_inputs_deterministically(
     payload: Any,
@@ -1053,6 +1548,59 @@ def test_adversarial_collision_pairs_never_render_identically(
     for admin in (left, right):
         config = json.dumps(_surface_config(SqliteSurface(name="store", admin=admin)))
         assert " at 0x" not in config
+
+
+@hypothesis_seed(20261232)
+@settings(max_examples=2200, deadline=None)
+@example(
+    shape="attrs_slotted",
+    pair=(time(12, 0, tzinfo=TZ_NY), time(12, 0, tzinfo=TZ_LA)),
+)
+@example(
+    shape="attrs_slotted",
+    pair=(time(12, 0, tzinfo=UTC), time(12, 0, tzinfo=TZ_UTC)),
+)
+@example(
+    shape="attrs_slotted",
+    pair=(time(1, 30, tzinfo=UTC, fold=0), time(1, 30, tzinfo=UTC, fold=1)),
+)
+@example(
+    shape="attrs_slotted",
+    pair=({Decimal("1.5"): "x"}, {"1.5": "x"}),
+)
+@example(
+    shape="attrs_slotted",
+    pair=({_Color.RED: "x"}, {"red": "x"}),
+)
+@example(
+    shape="attrs_slotted",
+    pair=(_pseudo_color(sort_order=1), _pseudo_color(sort_order=2)),
+)
+@given(
+    shape=st.sampled_from(_ALLOWED_SHAPES),
+    pair=_EQUAL_RENDER_PAIRS,
+)
+def test_equal_rendering_distinct_leaf_pairs_never_collide(
+    shape: str, pair: tuple[Any, Any]
+) -> None:
+    left, right = pair
+    left_admin = _make_admin(shape, left)
+    right_admin = _make_admin(shape, right)
+    left_fingerprint = _fingerprint(left_admin)
+    right_fingerprint = _fingerprint(right_admin)
+    assert left_fingerprint != right_fingerprint
+
+    for admin in (left_admin, right_admin):
+        config = json.dumps(_surface_config(SqliteSurface(name="store", admin=admin)))
+        assert " at 0x" not in config
+
+
+def test_equal_render_pair_generator_covers_every_allowlisted_kind() -> None:
+    expected = {key.__name__ for key in _STABLE_LEAF_ENCODERS}
+    expected |= {"none", "bool", "int", "float", "str", "enum"}
+    expected |= {"list", "tuple", "set", "frozenset", "dict"}
+    missing = expected - set(_EQUAL_RENDER_STRATEGIES)
+    assert not missing, missing
 
 
 @settings(max_examples=2000, deadline=None)
@@ -1192,7 +1740,7 @@ def test_refusal_matrix_refuses_every_non_allowlist_shape() -> None:
         _UnsetSlotHook(),
         threading.Lock(),
         _GetattrBoom(),
-        _RootHookDict(store="state"),
+        _Color.RED,
         _bare_function,
         lambda: 1,
     ]
@@ -1240,6 +1788,11 @@ def test_refusal_matrix_refuses_unsupported_nested_values_by_field_path() -> Non
             _fingerprint(hook_bad)
         assert refused.value.code == UNRENDERABLE
         assert "at admin.identity:" in str(refused.value)
+        nested_bad = _AttrsSlotted(shape="x", payload=hook_bad)
+        with pytest.raises(CoreException) as nested_refused:
+            _fingerprint(nested_bad)
+        assert nested_refused.value.code == UNRENDERABLE
+        assert "at admin.payload.identity:" in str(nested_refused.value)
 
 
 def test_type_tagged_leaves_and_typed_mapping_keys_never_collide() -> None:
@@ -1264,9 +1817,23 @@ def test_type_tagged_leaves_and_typed_mapping_keys_never_collide() -> None:
     with pytest.raises(CoreException) as duplicate_nan:
         _fingerprint(_AttrsSlotted(shape="x", payload={float("nan"): "a", float("nan"): "b"}))
     assert duplicate_nan.value.code == UNRENDERABLE
-    with pytest.raises(CoreException) as duplicate_enum_key:
-        _fingerprint(_AttrsSlotted(shape="x", payload={_Color.RED: "a", "red": "b"}))
-    assert duplicate_enum_key.value.code == UNRENDERABLE
+    typed_enum = _AttrsSlotted(shape="x", payload={_Color.RED: "a", "red": "b"})
+    reversed_enum = _AttrsSlotted(shape="x", payload={"red": "b", _Color.RED: "a"})
+    assert _fingerprint(typed_enum) == _fingerprint(reversed_enum)
+    typed_decimal = _AttrsSlotted(shape="x", payload={Decimal("1.5"): "a", "1.5": "b"})
+    reversed_decimal = _AttrsSlotted(shape="x", payload={"1.5": "b", Decimal("1.5"): "a"})
+    assert _fingerprint(typed_decimal) == _fingerprint(reversed_decimal)
+    assert _fingerprint(typed_decimal) != _fingerprint(
+        _AttrsSlotted(shape="x", payload={Decimal("1.5"): "a"})
+    )
+    with pytest.raises(CoreException) as duplicate_hook_key:
+        _fingerprint(
+            _AttrsSlotted(
+                shape="x",
+                payload={_EqualHookKey("a"): "x", _EqualHookKey("b"): "y"},
+            )
+        )
+    assert duplicate_hook_key.value.code == UNRENDERABLE
 
 
 def test_hooks_are_static_zero_arg_and_use_the_strict_encoder() -> None:
@@ -1545,6 +2112,689 @@ def test_a15_exact_type_leaves_and_stable_leaf_allowlist() -> None:
         _StatefulMangledStr("db", "archive"),
     ):
         _assert_refused(_AttrsSlotted(shape="x", payload=payload), path="admin.payload")
+
+
+def _admin_payload(admin: Any) -> Any:
+    return _surface_config(SqliteSurface(name="store", admin=admin))["admin"]["fields"]["payload"]
+
+
+def test_temporal_identity_encodes_timezone_and_fold() -> None:
+    time_ny = _AttrsSlotted(shape="x", payload=time(12, 0, tzinfo=TZ_NY))
+    time_la = _AttrsSlotted(shape="x", payload=time(12, 0, tzinfo=TZ_LA))
+    assert _fingerprint(time_ny) != _fingerprint(time_la)
+    assert time(12, 0, tzinfo=TZ_NY).isoformat() == time(12, 0, tzinfo=TZ_LA).isoformat()
+
+    assert _fingerprint(_AttrsSlotted(shape="x", payload=time(12, 0, tzinfo=UTC))) != _fingerprint(
+        _AttrsSlotted(shape="x", payload=time(12, 0, tzinfo=TZ_UTC))
+    )
+    assert _fingerprint(
+        _AttrsSlotted(
+            shape="x",
+            payload=time(12, 0, tzinfo=UTC, fold=0),
+        )
+    ) != _fingerprint(
+        _AttrsSlotted(
+            shape="x",
+            payload=time(12, 0, tzinfo=UTC, fold=1),
+        )
+    )
+    assert _fingerprint(_AttrsSlotted(shape="x", payload=time(1, 30, fold=0))) != _fingerprint(
+        _AttrsSlotted(shape="x", payload=time(1, 30, fold=1))
+    )
+    assert _fingerprint(
+        _AttrsSlotted(
+            shape="x",
+            payload=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC, fold=0),
+        )
+    ) != _fingerprint(
+        _AttrsSlotted(
+            shape="x",
+            payload=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC, fold=1),
+        )
+    )
+    assert _fingerprint(
+        _AttrsSlotted(shape="x", payload=datetime(2026, 1, 2, 3, 4, 5, fold=0))
+    ) != _fingerprint(_AttrsSlotted(shape="x", payload=datetime(2026, 1, 2, 3, 4, 5, fold=1)))
+    assert _fingerprint(
+        _AttrsSlotted(
+            shape="x",
+            payload=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+        )
+    ) != _fingerprint(
+        _AttrsSlotted(
+            shape="x",
+            payload=datetime(
+                2026,
+                1,
+                2,
+                3,
+                4,
+                5,
+                tzinfo=timezone(timedelta(0), "+00:00"),
+            ),
+        )
+    )
+
+    hooked_a = _AttrsSlotted(shape="x", payload=time(12, 0, tzinfo=_HookedTz("a")))
+    hooked_b = _AttrsSlotted(shape="x", payload=time(12, 0, tzinfo=_HookedTz("b")))
+    assert _fingerprint(hooked_a) != _fingerprint(hooked_b)
+    assert _fingerprint(hooked_a) == _fingerprint(
+        _AttrsSlotted(shape="x", payload=time(12, 0, tzinfo=_HookedTz("a")))
+    )
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=time(12, 0, tzinfo=_PlainTz())),
+        path="admin.payload",
+    )
+
+    assert _admin_payload(_AttrsSlotted(shape="x", payload=datetime(2026, 1, 2, 3, 4, 5))) == [
+        "datetime",
+        "datetime.datetime",
+        "2026-01-02T03:04:05",
+    ]
+    assert _admin_payload(_AttrsSlotted(shape="x", payload=time(3, 4, 5))) == [
+        "time",
+        "datetime.time",
+        "03:04:05",
+    ]
+
+    aware = _admin_payload(_AttrsSlotted(shape="x", payload=WHEN))
+    assert aware[:3] == [
+        "datetime",
+        "datetime.datetime",
+        {
+            "local": "2026-01-02T03:04:05",
+            "fold": 0,
+            "tzinfo": ["timezone", 0, 0, 0, "UTC"],
+        },
+    ]
+    zoneinfo_payload = _admin_payload(
+        _AttrsSlotted(shape="x", payload=datetime(2026, 1, 2, 3, 4, 5, tzinfo=TZ_UTC))
+    )
+    assert zoneinfo_payload[2]["tzinfo"] == ["zoneinfo", "UTC"]
+
+
+def test_attrs_field_shadow_and_raising_storage_are_refused() -> None:
+    for error_type in (AttributeError, TypeError, RuntimeError):
+        descriptor = _RaisingFieldDescriptor(error_type)
+
+        @attrs.define(slots=False)
+        class RaisingAdmin:
+            payload: Any = attrs.field(init=False)
+
+        RaisingAdmin.payload = descriptor
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(RaisingAdmin())
+        assert refused.value.code == UNRENDERABLE
+        assert "at admin.payload:" in str(refused.value)
+        assert "boom" not in str(refused.value)
+        assert descriptor.invoked is False
+
+    invoked: list[int] = []
+
+    def _raising_getter(self: Any) -> Any:
+        invoked.append(1)
+        raise AttributeError("boom")
+
+    @attrs.define(slots=False)
+    class PropertyAdmin:
+        payload: Any = attrs.field(init=False)
+
+    PropertyAdmin.payload = property(_raising_getter)
+    with pytest.raises(CoreException) as refused_property:
+        _fingerprint(PropertyAdmin())
+    assert refused_property.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_property.value)
+    assert "boom" not in str(refused_property.value)
+    assert invoked == []
+
+    @attrs.define(slots=False)
+    class ShadowAdmin:
+        payload: Any = attrs.field(init=False)
+
+    ShadowAdmin.payload = "shadow"
+    with pytest.raises(CoreException) as refused_shadow:
+        _fingerprint(ShadowAdmin())
+    assert refused_shadow.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_shadow.value)
+    assert "boom" not in str(refused_shadow.value)
+
+    @attrs.define(slots=False)
+    class GenuineUnset:
+        payload: Any = attrs.field(init=False)
+
+    assert _surface_config(SqliteSurface(name="store", admin=GenuineUnset()))["admin"]["fields"][
+        "payload"
+    ] == ["unset"]
+
+
+def test_instance_dict_and_slot_probe_errors_fail_closed() -> None:
+    for admin in (_DictPropertyRaises(), _HookedDictPropertyRaises()):
+        for target, path in (
+            (admin, "admin"),
+            (_AttrsSlotted(shape="x", payload=admin), "admin.payload"),
+        ):
+            with pytest.raises(CoreException) as refused:
+                _fingerprint(target)
+            assert refused.value.code == UNRENDERABLE
+            assert f"at {path}:" in str(refused.value)
+            assert "boom" not in str(refused.value)
+
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=_ProbeSlotEnum.RED),
+        path="admin.payload",
+    )
+
+
+def test_hook_first_is_uniform_at_root_and_nested() -> None:
+    for admin in (
+        _HookedColor.RED,
+        _HookedStatefulColor.RED,
+        _HookedStatefulColor(("hooked", "store-primary")),
+        _HookedStatefulStr("db", "primary"),
+        _RootHookDict(store="state"),
+        _RootHookList([1, 2]),
+        _RootHookMapping("state", 1),
+        _HookedIgnoredValue("same", "a"),
+    ):
+        _fingerprint(admin)
+
+    for payload in (
+        _RootHookDict(store="state"),
+        _RootHookList([1, 2]),
+        _RootHookMapping("state", 1),
+    ):
+        _fingerprint(_AttrsSlotted(shape="x", payload=payload))
+
+    assert _fingerprint(_HookedIgnoredValue("same", "a")) == _fingerprint(
+        _HookedIgnoredValue("same", "b")
+    )
+    assert _fingerprint(_HookedIgnoredValue("a", "a")) != _fingerprint(
+        _HookedIgnoredValue("b", "a")
+    )
+    assert _fingerprint(
+        _AttrsSlotted(shape="x", payload=_HookedIgnoredValue("same", "a"))
+    ) == _fingerprint(_AttrsSlotted(shape="x", payload=_HookedIgnoredValue("same", "b")))
+
+    for admin in (_Color.RED, time(3, 4, 5), [], {}):
+        _assert_refused(admin)
+
+    for admin in (
+        _HookedBadResult(object()),
+        _HookedSelf(),
+        _HookedSelfLeaf("db"),
+        _HookedSelfEnum.RED,
+    ):
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        assert refused.value.code == UNRENDERABLE
+        assert "at admin.identity:" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["property", "descriptor", "method", "dict_callable", "slot_callable", "class_callable"],
+)
+@pytest.mark.parametrize(
+    "error_type",
+    [AttributeError, TypeError, ValueError, RuntimeError, RecursionError],
+)
+def test_hook_error_types_are_refused_fail_closed(kind: str, error_type: type[Exception]) -> None:
+    admin = _make_hook_error_admin(kind, error_type)
+    for target, path in (
+        (admin, "admin"),
+        (_AttrsSlotted(shape="x", payload=admin), "admin.payload"),
+    ):
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(target)
+        assert refused.value.code == UNRENDERABLE
+        assert f"at {path}:" in str(refused.value)
+        assert "boom" not in str(refused.value)
+
+
+def test_nan_and_scalar_identity_edges() -> None:
+    for admin, path in (
+        (_AttrsSlotted(shape="x", payload=float("nan")), "admin.payload"),
+        (_AttrsSlotted(shape="x", payload=[float("nan")]), "admin.payload[0]"),
+        (_AttrsSlotted(shape="x", payload={"x": float("nan")}), "admin.payload[map value]"),
+    ):
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        assert refused.value.code == UNRENDERABLE
+        assert f"at {path}:" in str(refused.value)
+
+    with pytest.raises(CoreException) as refused_root:
+        _fingerprint(float("nan"))
+    assert refused_root.value.code == UNRENDERABLE
+    assert "at admin:" in str(refused_root.value)
+
+    positive_inf = _AttrsSlotted(shape="x", payload=float("inf"))
+    negative_inf = _AttrsSlotted(shape="x", payload=float("-inf"))
+    assert _fingerprint(positive_inf) == _fingerprint(
+        _AttrsSlotted(shape="x", payload=float("inf"))
+    )
+    assert _fingerprint(positive_inf) != _fingerprint(negative_inf)
+
+    assert (
+        len({_fingerprint(_AttrsSlotted(shape="x", payload=value)) for value in (-0.0, 0.0)}) == 2
+    )
+    assert (
+        len({_fingerprint(_AttrsSlotted(shape="x", payload=value)) for value in (True, 1, 1.0)})
+        == 3
+    )
+
+
+def test_deep_nesting_is_refused_not_recursionerror() -> None:
+    nested: Any = 0
+    for _ in range(3000):
+        nested = [nested]
+    admin = _AttrsSlotted(shape="x", payload=nested)
+    with pytest.raises(CoreException) as refused:
+        _fingerprint(admin)
+    assert refused.value.code == UNRENDERABLE
+    assert "at admin" in str(refused.value)
+    assert "0x" not in str(refused.value)
+
+
+def test_lone_surrogate_strings_fail_closed_without_unicode_error() -> None:
+    for admin, path in (
+        (_AttrsSlotted(shape="x", payload="bad\ud800"), "admin.payload"),
+        (
+            _AttrsSlotted(shape="x", payload=_SurrogateNameEnum("surrogate")),
+            "admin.payload",
+        ),
+    ):
+        with pytest.raises(CoreException) as refused:
+            _fingerprint(admin)
+        assert refused.value.code == UNRENDERABLE
+        assert f"at {path}:" in str(refused.value)
+        assert "UnicodeEncodeError" not in str(refused.value)
+
+
+def test_enum_internal_state_is_encoded_and_validated() -> None:
+    assert _fingerprint(
+        _AttrsSlotted(shape="x", payload=_pseudo_color(sort_order=1))
+    ) != _fingerprint(_AttrsSlotted(shape="x", payload=_pseudo_color(sort_order=2)))
+    assert _fingerprint(
+        _AttrsSlotted(shape="x", payload=_pseudo_color(objclass=_Color))
+    ) != _fingerprint(_AttrsSlotted(shape="x", payload=_pseudo_color(objclass=_OtherColor)))
+    assert _fingerprint(_AttrsSlotted(shape="x", payload=_pseudo_color())) == _fingerprint(
+        _AttrsSlotted(shape="x", payload=_pseudo_color())
+    )
+
+    for bad in (
+        _pseudo_color(sort_order=True),
+        _pseudo_color(sort_order="1"),
+        _pseudo_color(objclass="not-type"),
+        _pseudo_color(objclass=None),
+    ):
+        _assert_refused(_AttrsSlotted(shape="x", payload=bad), path="admin.payload")
+
+
+def test_enum_mixin_base_must_match_value() -> None:
+    for member in (_MatchingStrEnum.MATCH, _MatchingIntEnum.MATCH, _MatchingFloatEnum.MATCH):
+        admin = _AttrsSlotted(shape="x", payload=member)
+        assert _fingerprint(admin) == _fingerprint(_AttrsSlotted(shape="x", payload=member))
+
+    for member in (
+        _MismatchStrEnum.MISMATCH,
+        _MismatchIntEnum.MISMATCH,
+        _MismatchFloatEnum.MISMATCH,
+    ):
+        _assert_refused(
+            _AttrsSlotted(shape="x", payload=member),
+            path="admin.payload",
+        )
+
+
+def test_validate_utf8_rejects_non_string() -> None:
+    with pytest.raises(CoreException) as refused:
+        driver_module._validate_utf8(123, "admin", object())
+    assert refused.value.code == UNRENDERABLE
+    assert "at admin:" in str(refused.value)
+
+
+def test_instance_dict_helper_rejects_borrowed_and_class_dicts() -> None:
+    class Plain:
+        pass
+
+    borrowed = Plain.__dict__["__dict__"]
+
+    class Borrowed:
+        __dict__ = borrowed
+
+    with pytest.raises(CoreException) as refused_borrowed:
+        _fingerprint(_AttrsSlotted(shape="x", payload=Borrowed()))
+    assert refused_borrowed.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_borrowed.value)
+    assert "instance __dict__ is unreadable" in str(refused_borrowed.value)
+
+    with pytest.raises(CoreException) as refused_class:
+        _fingerprint(_AttrsSlotted(shape="x", payload=_Color))
+    assert refused_class.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_class.value)
+    assert "instance __dict__ is unreadable" in str(refused_class.value)
+
+
+def test_malformed_and_shadowed_slots_fail_closed() -> None:
+    class ListSlots:
+        __slots__ = ["probe"]
+
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=ListSlots()),
+        path="admin.payload",
+    )
+
+    class BadSlots:
+        __slots__ = ()
+
+    BadSlots.__slots__ = 123
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=BadSlots()),
+        path="admin.payload",
+    )
+    BadSlots.__slots__ = (1,)
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=BadSlots()),
+        path="admin.payload",
+    )
+
+    class ShadowedSlotMixin:
+        __slots__ = ("probe",)
+
+    class ShadowedSlotEnum(ShadowedSlotMixin, Enum):
+        RED = "red"
+
+    ShadowedSlotMixin.probe = _RaisingFieldDescriptor(AttributeError)
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=ShadowedSlotEnum.RED),
+        path="admin.payload",
+    )
+
+
+def test_attrs_storage_helper_error_paths_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = driver_module.inspect.getattr_static
+
+    def _raise_for_payload(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 1 and args[1] == "payload":
+            raise RuntimeError("boom")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module.inspect, "getattr_static", _raise_for_payload)
+    with pytest.raises(CoreException) as refused_static:
+        _fingerprint(_AttrsSlotted(shape="x", payload=1))
+    assert refused_static.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_static.value)
+    assert "boom" not in str(refused_static.value)
+    monkeypatch.setattr(driver_module.inspect, "getattr_static", original)
+
+    @attrs.define(slots=True)
+    class MalformedSlotsAdmin:
+        payload: Any = attrs.field(init=False)
+
+    MalformedSlotsAdmin.__slots__ = 123
+    malformed = MalformedSlotsAdmin()
+    field = attrs.fields(type(malformed))[0]
+    with pytest.raises(CoreException) as refused_field:
+        driver_module._read_attrs_field(malformed, field, "admin.payload")
+    assert refused_field.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_field.value)
+
+    with pytest.raises(CoreException) as refused_state:
+        driver_module._require_encoded_state(
+            malformed,
+            "admin",
+            frozenset({"payload"}),
+        )
+    assert refused_state.value.code == UNRENDERABLE
+    assert "at admin:" in str(refused_state.value)
+
+    @attrs.define(slots=True)
+    class BorrowedField:
+        x: Any = attrs.field(init=False)
+
+    @attrs.define(slots=True)
+    class DonorField:
+        y: Any = attrs.field(init=False)
+
+    BorrowedField.x = DonorField.__dict__["y"]
+    with pytest.raises(CoreException) as refused_borrowed_field:
+        _fingerprint(BorrowedField())
+    assert refused_borrowed_field.value.code == UNRENDERABLE
+    assert "at admin.x:" in str(refused_borrowed_field.value)
+
+    @attrs.define(slots=True)
+    class DeletedField:
+        payload: Any = attrs.field(init=False)
+
+    del DeletedField.payload
+    _assert_refused(DeletedField(), path="admin.payload")
+
+
+def test_state_scan_static_error_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = driver_module.inspect.getattr_static
+
+    def _raise_for_extra_slot(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 1 and args[1] == "extra_slot":
+            raise RuntimeError("boom")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module.inspect, "getattr_static", _raise_for_extra_slot)
+    with pytest.raises(CoreException) as refused:
+        _fingerprint(_AttrsWithExtraSlot())
+    assert refused.value.code == UNRENDERABLE
+    assert "at admin:" in str(refused.value)
+    assert "boom" not in str(refused.value)
+
+
+def test_enum_optional_state_read_errors_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BadOrderEnum(Enum):
+        RED = "red"
+
+    def _raising_property(self: Any) -> Any:
+        raise AttributeError("boom")
+
+    BadOrderEnum._sort_order_ = property(_raising_property)
+    member = object.__new__(BadOrderEnum)
+    member._name_ = "PSEUDO"
+    member._value_ = "red"
+    _assert_refused(
+        _AttrsSlotted(shape="x", payload=member),
+        path="admin.payload",
+    )
+
+    original = driver_module.inspect.getattr_static
+
+    def _raise_for_sort_order(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 1 and args[1] == "_sort_order_":
+            raise RuntimeError("boom")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module.inspect, "getattr_static", _raise_for_sort_order)
+    with pytest.raises(CoreException) as refused:
+        _fingerprint(_AttrsSlotted(shape="x", payload=_Color.RED))
+    assert refused.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused.value)
+    assert "boom" not in str(refused.value)
+
+
+def test_enum_mixin_base_error_paths_fail_closed() -> None:
+    class FakeStr:
+        @property
+        def __class__(self) -> type[str]:
+            return str
+
+    class FakeInt:
+        @property
+        def __class__(self) -> type[int]:
+            return int
+
+    class FakeFloat:
+        @property
+        def __class__(self) -> type[float]:
+            return float
+
+    for value in (FakeStr(), FakeInt(), FakeFloat()):
+        with pytest.raises(CoreException) as refused:
+            driver_module._check_enum_mixin_base(value, "value", "admin.payload")
+        assert refused.value.code == UNRENDERABLE
+        assert "at admin.payload:" in str(refused.value)
+
+    class BytesEnum(bytes, Enum):
+        A = b"a"
+
+    class TupleEnum(tuple, Enum):
+        A = (1,)
+
+    for member in (BytesEnum.A, TupleEnum.A):
+        _assert_refused(
+            _AttrsSlotted(shape="x", payload=member),
+            path="admin.payload",
+        )
+
+
+def test_temporal_and_tzinfo_error_paths_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BadTemporal:
+        def replace(self, **kwargs: Any) -> Any:
+            raise RuntimeError("boom")
+
+    with pytest.raises(CoreException) as refused_temporal:
+        driver_module._encode_temporal(BadTemporal(), "datetime", "T", "admin.payload", set())
+    assert refused_temporal.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_temporal.value)
+    assert "boom" not in str(refused_temporal.value)
+
+    class BadOffsetTz:
+        def utcoffset(self, dt: Any) -> Any:
+            raise RuntimeError("boom")
+
+        def tzname(self, dt: Any) -> str:
+            return "bad"
+
+    monkeypatch.setattr(driver_module, "timezone", BadOffsetTz)
+    with pytest.raises(CoreException) as refused_offset:
+        driver_module._encode_tzinfo(BadOffsetTz(), "admin.payload", set())
+    assert refused_offset.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_offset.value)
+
+    class WrongOffsetTz:
+        def utcoffset(self, dt: Any) -> Any:
+            return 1
+
+        def tzname(self, dt: Any) -> str:
+            return "bad"
+
+    monkeypatch.setattr(driver_module, "timezone", WrongOffsetTz)
+    with pytest.raises(CoreException) as refused_wrong_offset:
+        driver_module._encode_tzinfo(WrongOffsetTz(), "admin.payload", set())
+    assert refused_wrong_offset.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_wrong_offset.value)
+
+    class NoneNameTz:
+        def utcoffset(self, dt: Any) -> timedelta:
+            return timedelta(0)
+
+        def tzname(self, dt: Any) -> None:
+            return None
+
+    monkeypatch.setattr(driver_module, "timezone", NoneNameTz)
+    assert driver_module._encode_tzinfo(NoneNameTz(), "admin.payload", set()) == [
+        "timezone",
+        0,
+        0,
+        0,
+        None,
+    ]
+
+    class RaisingKeyZoneInfo:
+        @property
+        def key(self) -> str:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(driver_module, "ZoneInfo", RaisingKeyZoneInfo)
+    with pytest.raises(CoreException) as refused_zone:
+        driver_module._encode_tzinfo(RaisingKeyZoneInfo(), "admin.payload", set())
+    assert refused_zone.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused_zone.value)
+    assert "boom" not in str(refused_zone.value)
+
+
+def test_hook_static_lookup_error_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = driver_module.inspect.getattr_static
+
+    def _raise_for_hook(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 1 and args[1] == driver_module._ADMIN_IDENTITY_HOOK:
+            raise RuntimeError("boom")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module.inspect, "getattr_static", _raise_for_hook)
+    with pytest.raises(CoreException) as refused:
+        _fingerprint(_AttrsSlotted(shape="x", payload=1))
+    assert refused.value.code == UNRENDERABLE
+    assert "at admin:" in str(refused.value)
+    assert "boom" not in str(refused.value)
+
+
+def test_identity_wrappers_convert_unexpected_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_other(*args: Any, **kwargs: Any) -> Any:
+        raise exc.configuration("boom", code="other")
+
+    def raise_unexpected(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    for failure in (raise_other, raise_unexpected):
+        monkeypatch.setattr(driver_module, "_encode_admin_value_inner", failure)
+        with pytest.raises(CoreException) as refused_value:
+            driver_module._encode_admin_value("x", "admin", set())
+        assert refused_value.value.code == UNRENDERABLE
+        assert "at admin:" in str(refused_value.value)
+        assert "boom" not in str(refused_value.value)
+
+        monkeypatch.setattr(driver_module, "_admin_identity_inner", failure)
+        with pytest.raises(CoreException) as refused_admin:
+            driver_module._admin_identity(_AttrsSlotted(shape="x", payload=1))
+        assert refused_admin.value.code == UNRENDERABLE
+        assert "at admin:" in str(refused_admin.value)
+        assert "boom" not in str(refused_admin.value)
+
+
+def test_tzinfo_cycle_via_hook_is_refused() -> None:
+    class SelfTz(tzinfo):
+        __slots__ = ()
+
+        def utcoffset(self, dt: Any) -> timedelta:
+            return timedelta(0)
+
+        def dst(self, dt: Any) -> None:
+            return None
+
+        def tzname(self, dt: Any) -> str:
+            return "self"
+
+        @property
+        def crypto_migration_target_identity(self) -> Any:
+            return time(12, tzinfo=self)
+
+    with pytest.raises(CoreException) as refused:
+        _fingerprint(SelfTz())
+    assert refused.value.code == UNRENDERABLE
+    assert "at admin.identity:" in str(refused.value)
+
+
+PRE_CHANGE_ATTRS_ADMIN_PIN = (
+    "sha256-c1:bcf15fa40ecd75da3780f9c864b60f9bb336c666d55293b650feb066182e7fee"
+)
+
+
+def test_pre_change_attrs_admin_pin_is_byte_identical() -> None:
+    assert _fingerprint(_PRE_CHANGE_PIN_ADMIN) == PRE_CHANGE_ATTRS_ADMIN_PIN
 
 
 # Byte-compat pins captured before replacing the A12 walker; existing surfaces are unedited.

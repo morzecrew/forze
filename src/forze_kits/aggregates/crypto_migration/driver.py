@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import types
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 from pathlib import PosixPath, PurePath, PurePosixPath, PureWindowsPath, WindowsPath
 from typing import Any, Final, NoReturn, final
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import attrs
 from pydantic import BaseModel
@@ -230,6 +232,22 @@ def _admin_refuse(path: str, value: Any, reason: str) -> NoReturn:
     )
 
 
+def _validate_utf8(
+    text: Any, path: str, value: Any, reason: str = "string is not encodable"
+) -> str:
+    if type(text) is not str:
+        _admin_refuse(path, value, reason)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        _admin_refuse(path, value, reason)
+    return text
+
+
+def _validated_type_name(value_type: type[Any], path: str, value: Any) -> str:
+    return _validate_utf8(_qualified_type_name(value_type), path, value)
+
+
 def _admin_text(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -239,96 +257,127 @@ def _invoke_hook(hook_value: Any, value: Any, path: str) -> Any:
         return hook_value
     try:
         return hook_value()
-    except AttributeError:
+    except Exception:
         _admin_refuse(path, value, "identity hook failed")
+
+
+def _mro_slots(value_type: type[Any]) -> list[tuple[str, str]]:
+    slots: list[tuple[str, str]] = []
+    for cls in value_type.__mro__:
+        raw = cls.__dict__.get("__slots__")
+        if raw is None:
+            continue
+        if isinstance(raw, str):
+            raw_slots: tuple[Any, ...] = (raw,)
+        elif isinstance(raw, (tuple, list)):
+            raw_slots = tuple(raw)
+        else:
+            raise TypeError("invalid __slots__")
+        for slot in raw_slots:
+            if not isinstance(slot, str):
+                raise TypeError("invalid __slots__")
+            name = slot
+            if name.startswith("__") and not name.endswith("__"):
+                name = f"_{cls.__name__.lstrip('_')}{name}"
+            slots.append((slot, name))
+    return slots
+
+
+def _instance_dict(value: Any, path: str) -> dict[Any, Any] | None:
+    descriptor: Any = _MISSING
+    for cls in type(value).__mro__:
+        if "__dict__" in cls.__dict__:
+            descriptor = cls.__dict__["__dict__"]
+            break
+    if descriptor is _MISSING:
+        return None
+    if not isinstance(descriptor, types.GetSetDescriptorType):
+        _admin_refuse(path, value, "instance __dict__ is unreadable")
+    try:
+        instance_dict = object.__getattribute__(value, "__dict__")
+    except Exception:
+        _admin_refuse(path, value, "instance __dict__ is unreadable")
+    if type(instance_dict) is not dict:
+        _admin_refuse(path, value, "instance __dict__ is unreadable")
+    return instance_dict
 
 
 def _admin_hook(value: Any, path: str) -> tuple[bool, Any]:
     """Static lookup of the explicit identity hook, without __getattr__ probing."""
 
     value_type = type(value)
-    try:
-        instance_dict = object.__getattribute__(value, "__dict__")
-    except AttributeError:
-        instance_dict = None
-    if isinstance(instance_dict, dict) and _ADMIN_IDENTITY_HOOK in instance_dict:
+    instance_dict = _instance_dict(value, path)
+    if instance_dict is not None and _ADMIN_IDENTITY_HOOK in instance_dict:
         return True, _invoke_hook(instance_dict[_ADMIN_IDENTITY_HOOK], value, path)
 
-    for cls in value_type.__mro__:
-        raw = cls.__dict__.get("__slots__")
-        if raw is None:
+    try:
+        slots = _mro_slots(value_type)
+    except Exception:
+        _admin_refuse(path, value, "identity hook failed")
+    for raw_slot, slot in slots:
+        if raw_slot != _ADMIN_IDENTITY_HOOK:
             continue
-        slots = (raw,) if isinstance(raw, str) else raw
-        for slot in slots:
-            if slot != _ADMIN_IDENTITY_HOOK:
-                continue
-            try:
-                hook_value = object.__getattribute__(value, slot)
-            except AttributeError:
-                _admin_refuse(path, value, "identity hook failed")
-            return True, _invoke_hook(hook_value, value, path)
+        try:
+            hook_value = object.__getattribute__(value, slot)
+        except Exception:
+            _admin_refuse(path, value, "identity hook failed")
+        return True, _invoke_hook(hook_value, value, path)
 
-    class_attr = inspect.getattr_static(value_type, _ADMIN_IDENTITY_HOOK, _MISSING)
+    try:
+        class_attr = inspect.getattr_static(value_type, _ADMIN_IDENTITY_HOOK, _MISSING)
+    except Exception:
+        _admin_refuse(path, value, "identity hook failed")
     if class_attr is _MISSING:
         return False, None
     if isinstance(class_attr, property):
         try:
             return True, class_attr.__get__(value, value_type)
-        except AttributeError:
+        except Exception:
             _admin_refuse(path, value, "identity hook failed")
 
     if callable(getattr(type(class_attr), "__get__", None)):
         try:
             bound = class_attr.__get__(value, value_type)
-        except AttributeError:
+        except Exception:
             _admin_refuse(path, value, "identity hook failed")
         return True, _invoke_hook(bound, value, path)
     return True, _invoke_hook(class_attr, value, path)
 
 
-def _is_leaf_key(value: Any) -> bool:
-    value_type = type(value)
-    return (
-        value is None
-        or value_type in _EXACT_SCALARS
-        or value_type in _STABLE_LEAF_ENCODERS
-        or isinstance(value, Enum)
-    )
-
-
-def _unencoded_state_names(value: Any, covered: frozenset[str]) -> list[str]:
+def _unencoded_state_names(value: Any, path: str, covered: frozenset[str]) -> list[str]:
     """Instance state outside the names a renderer accounts for."""
 
     extra: list[str] = []
-    try:
-        instance_dict = object.__getattribute__(value, "__dict__")
-    except AttributeError:
-        instance_dict = None
-    if isinstance(instance_dict, dict):
+    instance_dict = _instance_dict(value, path)
+    if instance_dict is not None:
         extra.extend(name for name in instance_dict if name not in covered)
-    for cls in type(value).__mro__:
-        raw = cls.__dict__.get("__slots__")
-        if raw is None:
+    try:
+        slots = _mro_slots(type(value))
+    except Exception:
+        _admin_refuse(path, value, "instance state is not readable")
+    for raw_slot, name in slots:
+        if raw_slot in ("__dict__", "__weakref__"):
             continue
-        slots = (raw,) if isinstance(raw, str) else raw
-        for slot in slots:
-            if slot in ("__dict__", "__weakref__"):
-                continue
-            name = slot
-            if name.startswith("__") and not name.endswith("__"):
-                name = f"_{cls.__name__.lstrip('_')}{name}"
-            if name in covered:
-                continue
-            try:
-                object.__getattribute__(value, name)
-            except AttributeError:
-                continue
-            extra.append(name)
+        if name in covered:
+            continue
+        try:
+            static = inspect.getattr_static(type(value), name, _MISSING)
+        except Exception:
+            _admin_refuse(path, value, "instance state is not readable")
+        try:
+            object.__getattribute__(value, name)
+        except AttributeError:
+            if not isinstance(static, types.MemberDescriptorType):
+                _admin_refuse(path, value, "instance state is not readable")
+            continue
+        except Exception:
+            _admin_refuse(path, value, "instance state is not readable")
+        extra.append(name)
     return extra
 
 
 def _require_encoded_state(value: Any, path: str, covered: frozenset[str]) -> None:
-    if _unencoded_state_names(value, covered):
+    if _unencoded_state_names(value, path, covered):
         _admin_refuse(path, value, "instance state is not encoded in the identity")
 
 
@@ -336,16 +385,9 @@ def _attrs_field_names(value_type: type[Any]) -> frozenset[str]:
     return frozenset(field.name for field in attrs.fields(value_type))
 
 
-def _scalar_rendering(value: Any) -> str:
-    if isinstance(value, Enum):
-        return _scalar_rendering(object.__getattribute__(value, "_value_"))
-    return str(value)
-
-
 def _encode_mapping(value: dict[Any, Any], path: str, active: set[int]) -> list[Any]:
     pairs: list[tuple[str, list[Any]]] = []
     seen_encoded: set[str] = set()
-    seen_scalar: set[str] = set()
 
     for key, item in value.items():
         encoded_key = _encode_admin_value(key, f"{path}[map key]", active)
@@ -354,11 +396,6 @@ def _encode_mapping(value: dict[Any, Any], path: str, active: set[int]) -> list[
         if key_text in seen_encoded:
             _admin_refuse(path, value, "two mapping keys render alike")
         seen_encoded.add(key_text)
-        if _is_leaf_key(key):
-            scalar_text = _scalar_rendering(key)
-            if scalar_text in seen_scalar:
-                _admin_refuse(path, value, "two mapping keys render alike")
-            seen_scalar.add(scalar_text)
         pairs.append((key_text, [encoded_key, encoded_item]))
 
     pairs.sort(key=lambda pair: pair[0])
@@ -369,63 +406,215 @@ def _is_exact_attrs_class(value_type: type[Any]) -> bool:
     return attrs.has(value_type) and "__attrs_attrs__" in value_type.__dict__
 
 
+def _read_attrs_field(value: Any, field: Any, field_path: str) -> Any:
+    value_type = type(value)
+    try:
+        static = inspect.getattr_static(value_type, field.name, _MISSING)
+    except Exception:
+        _admin_refuse(field_path, value, "attrs field is unreadable")
+    if static is not _MISSING:
+        try:
+            slots = _mro_slots(value_type)
+        except Exception:
+            _admin_refuse(field_path, value, "attrs field is unreadable")
+        slot_names = {
+            name for raw_slot, name in slots if raw_slot not in ("__dict__", "__weakref__")
+        }
+        if isinstance(static, types.MemberDescriptorType) and field.name in slot_names:
+            try:
+                return object.__getattribute__(value, field.name)
+            except AttributeError:
+                return _UNSET
+            except Exception:
+                _admin_refuse(field_path, value, "attrs field is unreadable")
+        _admin_refuse(field_path, value, "attrs field storage is shadowed")
+
+    instance_dict = _instance_dict(value, field_path)
+    if instance_dict is None:
+        _admin_refuse(field_path, value, "attrs field is unreadable")
+    if field.name not in instance_dict:
+        return _UNSET
+    return instance_dict[field.name]
+
+
 def _encode_attrs_fields(value: Any, path: str, active: set[int]) -> dict[str, Any]:
     encoded: dict[str, Any] = {}
     for field in sorted(attrs.fields(type(value)), key=lambda field: field.name):
-        try:
-            field_value = object.__getattribute__(value, field.name)
-        except AttributeError:
+        _validate_utf8(field.name, path, value)
+        field_path = f"{path}.{field.name}"
+        field_value = _read_attrs_field(value, field, field_path)
+        if field_value is _UNSET:
             encoded[field.name] = ["unset"]
             continue
-        encoded[field.name] = _encode_admin_value(field_value, f"{path}.{field.name}", active)
+        encoded[field.name] = _encode_admin_value(field_value, field_path, active)
     return encoded
 
 
-def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
+def _encode_tzinfo(value: Any, path: str, active: set[int]) -> Any:
+    if value is None:
+        return None
+    value_id = id(value)
+    if value_id in active:
+        _admin_refuse(path, value, "reference cycle")
+    active.add(value_id)
+    try:
+        found, hook_result = _admin_hook(value, path)
+        if found:
+            type_name = _validated_type_name(type(value), path, value)
+            return [
+                "object",
+                type_name,
+                {"identity": _encode_admin_value(hook_result, f"{path}.identity", active)},
+            ]
+        if type(value) is timezone:
+            try:
+                offset = value.utcoffset(None)
+                tzname = value.tzname(None)
+            except Exception:
+                _admin_refuse(path, value, "timezone is not identity-encodable")
+            if type(offset) is not timedelta:
+                _admin_refuse(path, value, "timezone is not identity-encodable")
+            if tzname is not None:
+                _validate_utf8(tzname, path, value)
+            return ["timezone", offset.days, offset.seconds, offset.microseconds, tzname]
+        if type(value) is ZoneInfo:
+            try:
+                key = value.key
+            except Exception:
+                _admin_refuse(path, value, "timezone is not identity-encodable")
+            _validate_utf8(key, path, value)
+            return ["zoneinfo", key]
+        _admin_refuse(path, value, "timezone is not identity-encodable")
+    finally:
+        active.discard(value_id)
+
+
+def _encode_temporal(
+    value: Any, tag: str, type_name: str, path: str, active: set[int]
+) -> list[Any]:
+    try:
+        local = value.replace(tzinfo=None).isoformat()
+        fold = value.fold
+        value_tzinfo = value.tzinfo
+    except Exception:
+        _admin_refuse(path, value, "identity could not be read")
+    _validate_utf8(local, path, value)
+    if value_tzinfo is None and fold == 0:
+        return [tag, type_name, local]
+    encoded_tzinfo = _encode_tzinfo(value_tzinfo, path, active)
+    return [tag, type_name, {"local": local, "fold": fold, "tzinfo": encoded_tzinfo}]
+
+
+def _enum_optional_state(value: Any, name: str, path: str) -> Any:
+    try:
+        static = inspect.getattr_static(value, name, _MISSING)
+    except Exception:
+        _admin_refuse(path, value, "enum member state is incomplete")
+    if static is _MISSING:
+        return _MISSING
+    try:
+        return object.__getattribute__(value, name)
+    except Exception:
+        _admin_refuse(path, value, "enum member state is incomplete")
+
+
+def _check_enum_mixin_base(value: Any, member_value: Any, path: str) -> None:
+    if isinstance(value, str):
+        try:
+            base_value = str.__str__(value)
+        except Exception:
+            _admin_refuse(path, value, "enum member state is incomplete")
+        if type(member_value) is not str or member_value != base_value:
+            _admin_refuse(path, value, "enum mixin base does not match the member value")
+        return
+    if isinstance(value, int):
+        try:
+            base_int = int.__int__(value)
+        except Exception:
+            _admin_refuse(path, value, "enum member state is incomplete")
+        if type(member_value) is not int or member_value != base_int:
+            _admin_refuse(path, value, "enum mixin base does not match the member value")
+        return
+    if isinstance(value, float):
+        try:
+            base_hex = float.__float__(value).hex()
+        except Exception:
+            _admin_refuse(path, value, "enum member state is incomplete")
+        if type(member_value) is not float or member_value.hex() != base_hex:
+            _admin_refuse(path, value, "enum mixin base does not match the member value")
+        return
+    if isinstance(value, (bytes, bytearray, tuple, list, dict, set, frozenset)):
+        _admin_refuse(path, value, "enum mixin base is not identity-encodable")
+
+
+def _encode_enum(value: Any, type_name: str, path: str, active: set[int]) -> list[Any]:
+    _require_encoded_state(value, path, _ENUM_STATE_KEYS)
+    try:
+        member_name = object.__getattribute__(value, "_name_")
+        member_value = object.__getattribute__(value, "_value_")
+    except Exception:
+        _admin_refuse(path, value, "enum member state is incomplete")
+    if type(member_name) is not str or not member_name:
+        _admin_refuse(path, value, "enum member has no stable name")
+    _validate_utf8(member_name, path, value)
+
+    sort_order = _enum_optional_state(value, "_sort_order_", path)
+    sort_order_value: int | None = None
+    if sort_order is not _MISSING:
+        if type(sort_order) is not int:
+            _admin_refuse(path, value, "enum member state is incomplete")
+        sort_order_value = sort_order
+    objclass = _enum_optional_state(value, "__objclass__", path)
+    objclass_name = None
+    if objclass is not _MISSING:
+        if not isinstance(objclass, type):
+            _admin_refuse(path, value, "enum member state is incomplete")
+        objclass_name = _validated_type_name(objclass, path, value)
+
+    _check_enum_mixin_base(value, member_value, path)
+    encoded_value = _encode_admin_value(member_value, path, active)
+    return ["enum", type_name, member_name, encoded_value, sort_order_value, objclass_name]
+
+
+def _encode_admin_value_inner(value: Any, path: str, active: set[int]) -> Any:
     value_type = type(value)
-    type_name = _qualified_type_name(value_type)
+    value_id = id(value)
+    if value_id in active:
+        _admin_refuse(path, value, "reference cycle")
+    active.add(value_id)
+    try:
+        found, hook_result = _admin_hook(value, path)
+        if found:
+            type_name = _validated_type_name(value_type, path, value)
+            return [
+                "object",
+                type_name,
+                {"identity": _encode_admin_value(hook_result, f"{path}.identity", active)},
+            ]
 
-    if value is None or value_type in _EXACT_SCALARS:
-        return value
-    if isinstance(value, Enum) or value_type in _STABLE_LEAF_ENCODERS:
-        value_id = id(value)
-        if value_id in active:
-            _admin_refuse(path, value, "reference cycle")
-        active.add(value_id)
-        try:
-            found, hook_result = _admin_hook(value, path)
-            if found:
-                return [
-                    "object",
-                    type_name,
-                    {"identity": _encode_admin_value(hook_result, f"{path}.identity", active)},
-                ]
-            if isinstance(value, Enum):
-                _require_encoded_state(value, path, _ENUM_STATE_KEYS)
-                try:
-                    member_name = object.__getattribute__(value, "_name_")
-                    member_value = object.__getattribute__(value, "_value_")
-                except AttributeError:
-                    _admin_refuse(path, value, "enum member state is incomplete")
-                if not isinstance(member_name, str) or not member_name:
-                    _admin_refuse(path, value, "enum member has no stable name")
-                return [
-                    "enum",
-                    type_name,
-                    member_name,
-                    _encode_admin_value(member_value, path, active),
-                ]
+        if value is None or value_type is bool or value_type is int:
+            return value
+        if value_type is float:
+            if value != value:
+                _admin_refuse(path, value, "float NaN has no stable identity")
+            return value
+        if value_type is str:
+            return _validate_utf8(value, path, value)
+        if isinstance(value, Enum):
+            type_name = _validated_type_name(value_type, path, value)
+            return _encode_enum(value, type_name, path, active)
+        if value_type is datetime or value_type is time:
+            type_name = _validated_type_name(value_type, path, value)
+            tag = "datetime" if value_type is datetime else "time"
+            return _encode_temporal(value, tag, type_name, path, active)
+        if value_type in _STABLE_LEAF_ENCODERS:
+            type_name = _validated_type_name(value_type, path, value)
             tag, render = _STABLE_LEAF_ENCODERS[value_type]
-            return [tag, type_name, render(value)]
-        finally:
-            active.discard(value_id)
-
-    if value_type in (list, tuple, set, frozenset, dict):
-        value_id = id(value)
-        if value_id in active:
-            _admin_refuse(path, value, "reference cycle")
-        active.add(value_id)
-        try:
+            payload = render(value)
+            if isinstance(payload, str):
+                _validate_utf8(payload, path, value)
+            return [tag, type_name, payload]
+        if value_type in (list, tuple, set, frozenset, dict):
             if value_type is list:
                 return [
                     "list",
@@ -451,27 +640,17 @@ def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
                     sorted(rendered, key=_admin_text),
                 ]
             return _encode_mapping(value, path, active)
-        finally:
-            active.discard(value_id)
 
-    if value_type is not dict and isinstance(value, (list, tuple, set, frozenset, dict, Mapping)):
-        _admin_refuse(path, value, "container subclass has no stable identity")
-
-    value_id = id(value)
-    if value_id in active:
-        _admin_refuse(path, value, "reference cycle")
-    active.add(value_id)
-    try:
-        found, hook_result = _admin_hook(value, path)
-        if found:
-            return [
-                "object",
-                type_name,
-                {"identity": _encode_admin_value(hook_result, f"{path}.identity", active)},
-            ]
+        if isinstance(value, (str, int, float, bool, bytes, bytearray)):
+            _admin_refuse(path, value, "scalar type has no stable identity")
+        if isinstance(value, _LEAF_TYPES):
+            _admin_refuse(path, value, "leaf subclass has no stable identity")
+        if isinstance(value, (list, tuple, set, frozenset, dict, Mapping)):
+            _admin_refuse(path, value, "container subclass has no stable identity")
         if attrs.has(value_type) and not _is_exact_attrs_class(value_type):
             _admin_refuse(path, value, "attrs subclass is not itself decorated")
         if _is_exact_attrs_class(value_type):
+            type_name = _validated_type_name(value_type, path, value)
             _require_encoded_state(value, path, _attrs_field_names(value_type))
             return ["object", type_name, {"fields": _encode_attrs_fields(value, path, active)}]
         _admin_refuse(
@@ -483,31 +662,50 @@ def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
         active.discard(value_id)
 
 
-def _admin_identity(admin: Any) -> dict[str, Any]:
-    """Strict, fail-closed identity of one allowlisted SQLite admin object."""
+def _encode_admin_value(value: Any, path: str, active: set[int]) -> Any:
+    try:
+        return _encode_admin_value_inner(value, path, active)
+    except CoreException as error:
+        if error.code == _ADMIN_IDENTITY_CODE:
+            raise
+        _admin_refuse(path, value, "identity could not be read")
+    except Exception:
+        _admin_refuse(path, value, "identity could not be read")
 
-    if admin is None or isinstance(
-        admin, (*_EXACT_SCALARS, *_LEAF_TYPES, list, tuple, set, frozenset, dict, Mapping)
-    ):
-        _admin_refuse("admin", admin, "admin must be attrs or declare the identity hook")
+
+def _admin_identity_inner(admin: Any) -> dict[str, Any]:
+    """Strict, fail-closed identity of one allowlisted SQLite admin object."""
 
     value_type = type(admin)
     active = {id(admin)}
     found, hook_result = _admin_hook(admin, "admin")
     if found:
+        type_name = _validated_type_name(value_type, "admin", admin)
         return {
-            "type": _qualified_type_name(value_type),
+            "type": type_name,
             "identity": _encode_admin_value(hook_result, "admin.identity", active),
         }
     if attrs.has(value_type) and not _is_exact_attrs_class(value_type):
         _admin_refuse("admin", admin, "attrs subclass is not itself decorated")
     if _is_exact_attrs_class(value_type):
+        type_name = _validated_type_name(value_type, "admin", admin)
         _require_encoded_state(admin, "admin", _attrs_field_names(value_type))
         return {
-            "type": _qualified_type_name(value_type),
+            "type": type_name,
             "fields": _encode_attrs_fields(admin, "admin", active),
         }
     _admin_refuse("admin", admin, "admin must be attrs or declare the identity hook")
+
+
+def _admin_identity(admin: Any) -> dict[str, Any]:
+    try:
+        return _admin_identity_inner(admin)
+    except CoreException as error:
+        if error.code == _ADMIN_IDENTITY_CODE:
+            raise
+        _admin_refuse("admin", admin, "identity could not be read")
+    except Exception:
+        _admin_refuse("admin", admin, "identity could not be read")
 
 
 def _surface_config(surface: CryptoMigrationSurface) -> dict[str, Any]:
