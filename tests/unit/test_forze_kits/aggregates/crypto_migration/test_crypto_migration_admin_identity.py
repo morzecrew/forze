@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import subprocess
@@ -332,6 +333,72 @@ class _SlotNamesIterable:
         return iter(self._names)
 
 
+class _OneShotSlotsIterable:
+    def __init__(self, names: tuple[str, ...]) -> None:
+        self._names = names
+        self._calls = 0
+
+    def __iter__(self) -> Any:
+        self._calls += 1
+        if self._calls > 1:
+            raise RuntimeError("boom")
+        return iter(self._names)
+
+
+class _RaisingKeysMapping(Mapping[str, str]):
+    def __init__(self, names: tuple[str, ...]) -> None:
+        self._names = names
+        self._key_calls = 0
+
+    def __getitem__(self, key: str) -> str:
+        return "slot doc"
+
+    def __iter__(self) -> Any:
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+    def keys(self) -> Any:
+        self._key_calls += 1
+        if self._key_calls > 1:
+            raise RuntimeError("boom")
+        return self._names
+
+
+class _MutatingSlotsIterable:
+    def __init__(self, names: tuple[str, ...]) -> None:
+        self._names = names
+        self._calls = 0
+
+    def __iter__(self) -> Any:
+        self._calls += 1
+        if self._calls == 1:
+            return iter(self._names)
+        return iter(("mutated",))
+
+
+class _MutatingKeysMapping(Mapping[str, str]):
+    def __init__(self, names: tuple[str, ...]) -> None:
+        self._names = names
+        self._key_calls = 0
+
+    def __getitem__(self, key: str) -> str:
+        return "slot doc"
+
+    def __iter__(self) -> Any:
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+    def keys(self) -> Any:
+        self._key_calls += 1
+        if self._key_calls == 1:
+            return self._names
+        return ("mutated",)
+
+
 _LEGAL_SLOTS_FORMS = (
     "str",
     "dict",
@@ -342,6 +409,10 @@ _LEGAL_SLOTS_FORMS = (
     "frozenset",
     "generator",
     "iterable",
+    "one_shot_iterable",
+    "raising_mapping",
+    "mutating_iterable",
+    "mutating_mapping",
 )
 
 _SLOTS_FORM_BUILDERS: dict[str, Callable[[str], Any]] = {
@@ -354,6 +425,10 @@ _SLOTS_FORM_BUILDERS: dict[str, Callable[[str], Any]] = {
     "frozenset": lambda name: frozenset({name}),
     "generator": lambda name: (item for item in (name,)),
     "iterable": lambda name: _SlotNamesIterable((name,)),
+    "one_shot_iterable": lambda name: _OneShotSlotsIterable((name,)),
+    "raising_mapping": lambda name: _RaisingKeysMapping((name,)),
+    "mutating_iterable": lambda name: _MutatingSlotsIterable((name,)),
+    "mutating_mapping": lambda name: _MutatingKeysMapping((name,)),
 }
 
 _CLASS_NAMES = ("Bad", "Admin", "_Hidden", "_", "__", "___")
@@ -385,7 +460,7 @@ def _make_slots_hook_leaf(slots_form: str, class_name: str) -> Any:
     return instance
 
 
-def _make_slots_attrs_admin(class_name: str) -> Any:
+def _make_slots_attrs_admin(class_name: str, slots_form: str) -> Any:
     field_name = "__state" if not class_name.strip("_") else "state"
     cls = attrs.make_class(
         class_name,
@@ -393,6 +468,7 @@ def _make_slots_attrs_admin(class_name: str) -> Any:
         slots=True,
     )
     cls.__module__ = __name__
+    cls.__slots__ = _SLOTS_FORM_BUILDERS[slots_form](field_name)
     return cls()
 
 
@@ -400,7 +476,7 @@ def _make_slots_admin(spec: _SlotsAdminSpec) -> Any:
     if spec.kind == "hook_leaf":
         return _make_slots_hook_leaf(spec.slots_form, spec.class_name)
     if spec.kind == "attrs":
-        return _make_slots_attrs_admin(spec.class_name)
+        return _make_slots_attrs_admin(spec.class_name, spec.slots_form)
     raise AssertionError(spec.kind)
 
 
@@ -2861,7 +2937,11 @@ def test_slots_form_and_class_name_adversarial_admins_are_accepted(
     spec: _SlotsAdminSpec,
 ) -> None:
     admin = _make_slots_admin(spec)
-    assert _fingerprint(admin) == _fingerprint(_make_slots_admin(spec))
+    first = _fingerprint(admin)
+    assert _fingerprint(admin) == first
+    fresh = _make_slots_admin(spec)
+    assert _fingerprint(fresh) == first
+    assert _fingerprint(fresh) == first
 
 
 @pytest.mark.parametrize("slots_form", _LEGAL_SLOTS_FORMS)
@@ -2870,7 +2950,9 @@ def test_every_legal_slots_form_and_class_name_admits_a_hook_leaf(
     slots_form: str, class_name: str
 ) -> None:
     admin = _make_slots_hook_leaf(slots_form, class_name)
-    assert _fingerprint(admin) == _fingerprint(_make_slots_hook_leaf(slots_form, class_name))
+    first = _fingerprint(admin)
+    assert _fingerprint(admin) == first
+    assert _fingerprint(_make_slots_hook_leaf(slots_form, class_name)) == first
 
 
 def test_slots_form_generator_covers_every_legal_slots_form() -> None:
@@ -2878,6 +2960,308 @@ def test_slots_form_generator_covers_every_legal_slots_form() -> None:
     for form, build in _SLOTS_FORM_BUILDERS.items():
         cls = type(f"SlotsForm_{form}", (), {"__slots__": build("state")})
         assert ("state", "state") in driver_module._mro_slots(cls)
+    for form in _LEGAL_SLOTS_FORMS:
+        for kind in ("hook_leaf", "attrs"):
+            spec = _SlotsAdminSpec(kind=kind, slots_form=form, class_name="SlotsMeta")
+            admin = _make_slots_admin(spec)
+            first = _fingerprint(admin)
+            assert _fingerprint(admin) == first
+            assert _fingerprint(_make_slots_admin(spec)) == first
+
+
+def test_one_shot_iterable_and_raising_mapping_slots_are_deterministic() -> None:
+    for form, class_name in (
+        ("one_shot_iterable", "OneShot"),
+        ("raising_mapping", "MappingAdmin"),
+    ):
+        admin = _make_slots_hook_leaf(form, class_name)
+        first = _fingerprint(admin)
+        assert _fingerprint(admin) == first
+        assert _fingerprint(_make_slots_hook_leaf(form, class_name)) == first
+
+
+def test_mutating_attrs_slots_are_deterministic() -> None:
+    for form in ("mutating_iterable", "mutating_mapping"):
+        admin = _make_slots_attrs_admin("MutatingAttrsAdmin", form)
+        first = _fingerprint(admin)
+        assert _fingerprint(admin) == first
+        assert _fingerprint(_make_slots_attrs_admin("MutatingAttrsAdmin", form)) == first
+
+
+def test_inherited_duplicate_slots_are_not_dropped() -> None:
+    class InheritedSlotBase:
+        __slots__ = ("store",)
+
+    class InheritedSlotMiddle(InheritedSlotBase):
+        __slots__ = ("store",)
+
+    @attrs.define(slots=True)
+    class InheritedSlotAdmin(InheritedSlotMiddle):
+        store: str = "visible"
+
+    admin = InheritedSlotAdmin()
+    first = _fingerprint(admin)
+    assert _fingerprint(InheritedSlotAdmin()) == first
+
+    hidden = InheritedSlotAdmin()
+    InheritedSlotMiddle.store.__set__(hidden, "archive")
+    _assert_refused(hidden)
+
+
+def test_top_level_attrs_scalar_leaf_and_container_subclasses_are_refused() -> None:
+    @attrs.define(init=False, slots=False)
+    class StrAdmin(str):
+        pass
+
+    @attrs.define(init=False, slots=False)
+    class DateAdmin(date):
+        pass
+
+    @attrs.define(init=False, slots=False)
+    class ListAdmin(list):
+        pass
+
+    @attrs.define(init=False, slots=False)
+    class DictAdmin(dict):
+        pass
+
+    list_admin = list.__new__(ListAdmin)
+    list_admin.append(1)
+    dict_admin = dict.__new__(DictAdmin)
+    dict_admin["a"] = 1
+    for admin in (
+        str.__new__(StrAdmin, "store-a"),
+        str.__new__(StrAdmin, "store-b"),
+        date.__new__(DateAdmin, 2026, 1, 2),
+        list_admin,
+        dict_admin,
+    ):
+        _assert_refused(admin)
+
+    @attrs.define(init=False, slots=False)
+    class HookedStrAdmin(str):
+        @property
+        def crypto_migration_target_identity(self) -> dict[str, str]:
+            return {"value": str.__str__(self)}
+
+    left = str.__new__(HookedStrAdmin, "store-a")
+    right = str.__new__(HookedStrAdmin, "store-b")
+    assert _fingerprint(left) != _fingerprint(right)
+
+
+def test_hostile_attrs_metadata_and_type_metadata_fail_closed_deterministically() -> None:
+    @attrs.define(slots=True)
+    class MetadataAdmin:
+        store: str = "state"
+
+    raw_attrs = MetadataAdmin.__dict__["__attrs_attrs__"]
+
+    class _OneShotMetadata:
+        def __init__(self, raw: Any) -> None:
+            self.raw = raw
+            self.calls = 0
+
+        def __iter__(self) -> Any:
+            self.calls += 1
+            if self.calls > 4:
+                raise RuntimeError("boom")
+            return iter(self.raw)
+
+    MetadataAdmin.__attrs_attrs__ = _OneShotMetadata(raw_attrs)
+    metadata_refusals: list[str] = []
+    for _ in range(2):
+        with pytest.raises(CoreException) as refused_metadata:
+            _fingerprint(MetadataAdmin())
+        assert refused_metadata.value.code == UNRENDERABLE
+        assert "at admin:" in str(refused_metadata.value)
+        metadata_refusals.append(str(refused_metadata.value))
+    assert metadata_refusals[0] == metadata_refusals[1]
+
+    class RaisingModuleMeta(type):
+        @property
+        def __module__(cls) -> str:
+            raise RuntimeError("boom")
+
+    class RaisingModuleLeaf(str, metaclass=RaisingModuleMeta):
+        __slots__ = ("state",)
+
+        def crypto_migration_target_identity(self) -> dict[str, str]:
+            return {"state": self.state}
+
+    module_reads = {"count": 0}
+
+    class MutatingModuleMeta(type):
+        @property
+        def __module__(cls) -> str:
+            module_reads["count"] += 1
+            return f"dynamic{module_reads['count']}"
+
+    class MutatingModuleLeaf(str, metaclass=MutatingModuleMeta):
+        __slots__ = ("state",)
+
+        def crypto_migration_target_identity(self) -> dict[str, str]:
+            return {"state": self.state}
+
+    qualname_reads = {"count": 0}
+
+    class MutatingQualnameMeta(type):
+        def __getattribute__(cls, name: str) -> Any:
+            if name == "__qualname__":
+                qualname_reads["count"] += 1
+                return f"Q{qualname_reads['count']}"
+            return super().__getattribute__(name)
+
+    class MutatingQualnameLeaf(str, metaclass=MutatingQualnameMeta):
+        __slots__ = ("state",)
+
+        def crypto_migration_target_identity(self) -> dict[str, str]:
+            return {"state": self.state}
+
+    leaves = []
+    for cls in (RaisingModuleLeaf, MutatingModuleLeaf, MutatingQualnameLeaf):
+        leaf = str.__new__(cls, "db")
+        leaf.state = "state"
+        leaves.append(leaf)
+    for leaf in leaves:
+        for _ in range(2):
+            with pytest.raises(CoreException) as refused_name:
+                _fingerprint(leaf)
+            assert refused_name.value.code == UNRENDERABLE
+            assert "at admin:" in str(refused_name.value)
+
+    class NonStrModuleLeaf(str):
+        __slots__ = ("state",)
+
+        def crypto_migration_target_identity(self) -> dict[str, str]:
+            return {"state": self.state}
+
+    type.__setattr__(NonStrModuleLeaf, "__module__", 123)
+    non_str_module_leaf = str.__new__(NonStrModuleLeaf, "db")
+    non_str_module_leaf.state = "state"
+    for _ in range(2):
+        with pytest.raises(CoreException) as refused_non_str_name:
+            _fingerprint(non_str_module_leaf)
+        assert refused_non_str_name.value.code == UNRENDERABLE
+        assert "at admin:" in str(refused_non_str_name.value)
+
+
+def test_invalid_builtin_slots_refuse_even_with_instance_dict_hook() -> None:
+    class InvalidSlotsInstanceHook:
+        __slots__ = ("__dict__", "state")
+
+        def __init__(self) -> None:
+            self.state = "state"
+            self.crypto_migration_target_identity = lambda: {"state": self.state}
+
+    InvalidSlotsInstanceHook.__slots__ = 123
+    _assert_refused(InvalidSlotsInstanceHook())
+
+
+def test_invalid_slots_hook_probe_errors_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class InvalidSlotsNoHook:
+        __slots__ = ("state",)
+
+    InvalidSlotsNoHook.__slots__ = 123
+    original = driver_module.inspect.getattr_static
+
+    def _raise_for_hook(*args: Any, **kwargs: Any) -> Any:
+        if (
+            len(args) > 1
+            and args[0] is InvalidSlotsNoHook
+            and args[1] == driver_module._ADMIN_IDENTITY_HOOK
+        ):
+            raise RuntimeError("boom")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module.inspect, "getattr_static", _raise_for_hook)
+    with pytest.raises(CoreException) as refused:
+        _fingerprint(_AttrsSlotted(shape="x", payload=InvalidSlotsNoHook()))
+    assert refused.value.code == UNRENDERABLE
+    assert "at admin.payload:" in str(refused.value)
+    assert "boom" not in str(refused.value)
+
+
+def test_marker_and_extra_slot_descriptors_are_handled() -> None:
+    class DonorSlots:
+        __slots__ = ("other",)
+
+    class ExtraSlotDescriptor:
+        __slots__ = ("state",)
+
+    type.__setattr__(ExtraSlotDescriptor, "extra", DonorSlots.__dict__["other"])
+    _assert_refused(ExtraSlotDescriptor())
+
+    class MarkerSlots:
+        __slots__ = _SlotNamesIterable(("state",))
+
+    type.__setattr__(MarkerSlots, "__weakref__", DonorSlots.__dict__["other"])
+    records = driver_module._mro_slot_records(MarkerSlots)
+    assert [name for name, _descriptor in records] == ["state"]
+    assert ("state", "state") in driver_module._mro_slots(MarkerSlots)
+
+
+def test_detectable_custom_slot_shadow_and_borrowed_descriptor_fail_closed() -> None:
+    class CustomShadowBase:
+        __slots__ = _SlotNamesIterable(("probe",))
+
+    @attrs.define(slots=True)
+    class CustomShadowAdmin(CustomShadowBase):
+        shape: str = "x"
+
+    CustomShadowAdmin.probe = _RaisingFieldDescriptor(AttributeError)
+    _assert_refused(CustomShadowAdmin())
+
+    class BorrowedSlotBase:
+        __slots__ = _SlotNamesIterable(("state",))
+
+    class BorrowedSlotDonor:
+        __slots__ = ("other",)
+
+    type.__setattr__(BorrowedSlotBase, "extra", BorrowedSlotDonor.__dict__["other"])
+    with pytest.raises(CoreException) as refused:
+        driver_module._require_encoded_state(
+            BorrowedSlotBase(),
+            "admin",
+            frozenset({"state"}),
+        )
+    assert refused.value.code == UNRENDERABLE
+    assert "at admin:" in str(refused.value)
+
+
+def test_hostile_attrs_field_metadata_and_field_helpers_fail_closed() -> None:
+    @attrs.define(slots=True)
+    class FieldAdmin:
+        store: str = "state"
+
+    field = FieldAdmin.__dict__["__attrs_attrs__"][0]
+    deleted_name_field = copy.copy(field)
+    object.__delattr__(deleted_name_field, "name")
+    invalid_name_field = copy.copy(field)
+    object.__setattr__(invalid_name_field, "name", "bad name")
+    non_str_name_field = copy.copy(field)
+    object.__setattr__(non_str_name_field, "name", 123)
+
+    for name, raw_fields in (
+        ("NonFieldMetadata", (object(),)),
+        ("DeletedNameMetadata", (deleted_name_field,)),
+        ("InvalidNameMetadata", (invalid_name_field,)),
+        ("NonStrNameMetadata", (non_str_name_field,)),
+        ("DuplicateNameMetadata", (field, field)),
+    ):
+        cls = type(name, (), {"__slots__": (), "__attrs_attrs__": raw_fields})
+        _assert_refused(cls())
+
+    for blocked_field in (object(), deleted_name_field, non_str_name_field):
+        with pytest.raises(CoreException) as refused:
+            driver_module._read_attrs_field(
+                FieldAdmin(),
+                blocked_field,
+                "admin.store",
+            )
+        assert refused.value.code == UNRENDERABLE
+        assert "at admin.store:" in str(refused.value)
 
 
 def test_all_underscore_class_private_slot_matches_cpython_mangling() -> None:

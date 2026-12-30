@@ -228,11 +228,35 @@ _PATH_TYPE_NAMES: Final = {
 }
 
 
-def _qualified_type_name(value_type: type[Any]) -> str:
+def _class_namespace(cls: type[Any]) -> Any:
+    return type.__dict__["__dict__"].__get__(cls, type(cls))
+
+
+def _stored_qualified_type_name(value_type: type[Any]) -> str | None:
     path_name = _PATH_TYPE_NAMES.get(value_type)
     if path_name is not None:
         return path_name
-    return f"{value_type.__module__}.{value_type.__qualname__}"
+    meta_mro = type(value_type).__mro__
+    for meta in meta_mro[: meta_mro.index(type)]:
+        namespace = _class_namespace(meta)
+        if "__getattribute__" in namespace or "__getattr__" in namespace:
+            return None
+        for name in ("__module__", "__qualname__"):
+            if name not in namespace:
+                continue
+            attribute = namespace[name]
+            if any("__get__" in base.__dict__ for base in type(attribute).__mro__):
+                return None
+    module = type.__dict__["__module__"].__get__(value_type, type(value_type))
+    if type(module) is not str:
+        return None
+    qualname = type.__dict__["__qualname__"].__get__(value_type, type(value_type))
+    return f"{module}.{qualname}"
+
+
+def _qualified_type_name(value_type: type[Any]) -> str:
+    name = _stored_qualified_type_name(value_type)
+    return "<unreadable type>" if name is None else name
 
 
 def _utf8_safe(text: str) -> str:
@@ -260,7 +284,10 @@ def _validate_utf8(
 
 
 def _validated_type_name(value_type: type[Any], path: str, value: Any) -> str:
-    return _validate_utf8(_qualified_type_name(value_type), path, value)
+    name = _stored_qualified_type_name(value_type)
+    if name is None:
+        _admin_refuse(path, value, "type name is not readable")
+    return _validate_utf8(name, path, value)
 
 
 def _admin_text(value: Any) -> str:
@@ -276,55 +303,122 @@ def _invoke_hook(hook_value: Any, value: Any, path: str) -> Any:
         _admin_refuse(path, value, "identity hook failed")
 
 
-def _mro_slots(value_type: type[Any]) -> list[tuple[str, str]]:
-    slots: list[tuple[str, str]] = []
-    for cls in value_type.__mro__:
-        if "__slots__" not in cls.__dict__:
+def _has_iteration_protocol(raw: Any) -> bool:
+    return any(
+        "__iter__" in cls.__dict__ or "__getitem__" in cls.__dict__ for cls in type(raw).__mro__
+    )
+
+
+class _InvalidSlotsDeclaration(TypeError):
+    pass
+
+
+class _DeclaredSlotsMismatch(TypeError):
+    pass
+
+
+def _validated_declared_names(declared: tuple[Any, ...]) -> tuple[str, ...]:
+    names: list[str] = []
+    for raw_slot in declared:
+        if type(raw_slot) is not str:
+            raise _InvalidSlotsDeclaration("invalid __slots__")
+        if not str.isidentifier(raw_slot):
+            raise _InvalidSlotsDeclaration("invalid __slots__")
+        names.append(raw_slot)
+    return tuple(names)
+
+
+def _validate_declared_storage(
+    declared: tuple[str, ...],
+    stored: list[tuple[str, types.MemberDescriptorType]],
+    cls: type[Any],
+) -> None:
+    stored_names = {name for name, _descriptor in stored}
+    declared_names: set[str] = set()
+    for raw_slot in declared:
+        if raw_slot in ("__dict__", "__weakref__"):
             continue
-        raw = cls.__dict__["__slots__"]
-        if raw is None:
-            raise TypeError("invalid __slots__")
-        if isinstance(raw, str):
-            raw_slots: tuple[Any, ...] = (raw,)
-        elif isinstance(raw, Mapping):
-            raw_slots = tuple(raw.keys())
-        else:
-            try:
-                raw_slots = tuple(raw)
-            except TypeError:
-                raise TypeError("invalid __slots__") from None
-        for slot in raw_slots:
-            if not isinstance(slot, str):
-                raise TypeError("invalid __slots__")
-            if not slot.isidentifier():
-                raise TypeError("invalid __slots__")
-        # Iterable __slots__ may be exhausted after class creation; read descriptors too.
-        actual_members = [
-            name
-            for name, descriptor in cls.__dict__.items()
+        if raw_slot in stored_names:
+            declared_names.add(raw_slot)
+            continue
+        if (
+            raw_slot.startswith("__")
+            and not raw_slot.endswith("__")
+            and any(name.endswith(raw_slot) for name in stored_names)
+        ):
+            declared_names.add(raw_slot)
+            continue
+        raise _DeclaredSlotsMismatch("invalid __slots__")
+    for stored_name, descriptor in stored:
+        if stored_name in declared_names:
+            continue
+        if any(
+            raw_slot.startswith("__")
+            and not raw_slot.endswith("__")
+            and stored_name.endswith(raw_slot)
+            for raw_slot in declared
+            if raw_slot not in ("__dict__", "__weakref__")
+        ):
+            continue
+        if any(
+            descriptor is base_descriptor
+            for base in cls.__mro__[1:]
+            for base_descriptor in _class_namespace(base).values()
+            if isinstance(base_descriptor, types.MemberDescriptorType)
+        ):
+            continue
+        raise _DeclaredSlotsMismatch("invalid __slots__")
+
+
+def _mro_slot_records(
+    value_type: type[Any],
+    *,
+    validate_storage: bool = True,
+) -> list[tuple[str, types.MemberDescriptorType]]:
+    records: list[tuple[str, types.MemberDescriptorType]] = []
+    seen_descriptors: set[int] = set()
+    for cls in value_type.__mro__:
+        namespace = _class_namespace(cls)
+        if "__slots__" not in namespace:
+            continue
+        raw = namespace["__slots__"]
+        stored = [
+            (name, descriptor)
+            for name, descriptor in namespace.items()
             if isinstance(descriptor, types.MemberDescriptorType)
         ]
-        seen: set[str] = set()
-        for raw_slot in raw_slots:
-            actual = raw_slot
-            if (
-                raw_slot not in ("__dict__", "__weakref__")
-                and raw_slot not in actual_members
-                and raw_slot.startswith("__")
-                and not raw_slot.endswith("__")
-            ):
-                matches = [member for member in actual_members if member.endswith(raw_slot)]
-                if len(matches) == 1:
-                    actual = matches[0]
-                else:
-                    owner = cls.__name__.lstrip("_")
-                    if owner:
-                        actual = f"_{owner}{raw_slot}"
-            slots.append((actual, actual))
-            seen.add(actual)
-        for member in actual_members:
-            if member not in seen:
-                slots.append((member, member))
+        raw_type = type(raw)
+        if raw_type in (str, dict, tuple, list, set, frozenset):
+            if raw_type is str:
+                declared: tuple[Any, ...] = (raw,)
+            elif raw_type is dict:
+                declared = tuple(raw.keys())
+            else:
+                declared = tuple(raw)
+            declared_names = _validated_declared_names(declared)
+            if validate_storage:
+                _validate_declared_storage(declared_names, stored, cls)
+        elif raw is None or not _has_iteration_protocol(raw):
+            raise _InvalidSlotsDeclaration("invalid __slots__")
+        for name, descriptor in stored:
+            if name in ("__dict__", "__weakref__"):
+                continue
+            descriptor_id = id(descriptor)
+            if descriptor_id in seen_descriptors:
+                continue
+            seen_descriptors.add(descriptor_id)
+            records.append((name, descriptor))
+    return records
+
+
+def _mro_slots(value_type: type[Any]) -> list[tuple[str, str]]:
+    slots: list[tuple[str, str]] = []
+    seen_names: set[str] = set()
+    for name, _descriptor in _mro_slot_records(value_type):
+        if name in seen_names:
+            continue
+        seen_names.add(name)
+        slots.append((name, name))
     return slots
 
 
@@ -351,14 +445,22 @@ def _admin_hook(value: Any, path: str) -> tuple[bool, Any]:
     """Static lookup of the explicit identity hook, without __getattr__ probing."""
 
     value_type = type(value)
-    instance_dict = _instance_dict(value, path)
-    if instance_dict is not None and _ADMIN_IDENTITY_HOOK in instance_dict:
-        return True, _invoke_hook(instance_dict[_ADMIN_IDENTITY_HOOK], value, path)
-
     try:
         slots = _mro_slots(value_type)
     except Exception:
-        _admin_refuse(path, value, "identity hook failed")
+        instance_dict = _instance_dict(value, path)
+        if instance_dict is not None and _ADMIN_IDENTITY_HOOK in instance_dict:
+            _admin_refuse(path, value, "identity hook failed")
+        try:
+            class_attr = inspect.getattr_static(value_type, _ADMIN_IDENTITY_HOOK, _MISSING)
+        except Exception:
+            _admin_refuse(path, value, "identity hook failed")
+        if class_attr is not _MISSING:
+            _admin_refuse(path, value, "identity hook failed")
+        return False, None
+    instance_dict = _instance_dict(value, path)
+    if instance_dict is not None and _ADMIN_IDENTITY_HOOK in instance_dict:
+        return True, _invoke_hook(instance_dict[_ADMIN_IDENTITY_HOOK], value, path)
     for raw_slot, slot in slots:
         if raw_slot != _ADMIN_IDENTITY_HOOK:
             continue
@@ -393,24 +495,31 @@ def _unencoded_state_names(value: Any, path: str, covered: frozenset[str]) -> li
     """Instance state outside the names a renderer accounts for."""
 
     extra: list[str] = []
-    instance_dict = _instance_dict(value, path)
-    if instance_dict is not None:
-        extra.extend(name for name in instance_dict if name not in covered)
+    value_type = type(value)
     try:
-        slots = _mro_slots(type(value))
+        records = _mro_slot_records(value_type)
     except Exception:
         _admin_refuse(path, value, "instance state is not readable")
-    for raw_slot, name in slots:
-        if raw_slot in ("__dict__", "__weakref__"):
-            continue
-        if name in covered:
+    covered_descriptors: set[int] = set()
+    covered_dict_names: set[str] = set()
+    for name in covered:
+        descriptor = _visible_slot_descriptor(value_type, name, records)
+        if descriptor is not None:
+            covered_descriptors.add(id(descriptor))
+        else:
+            covered_dict_names.add(name)
+    instance_dict = _instance_dict(value, path)
+    if instance_dict is not None:
+        extra.extend(name for name in instance_dict if name not in covered_dict_names)
+    for name, descriptor in records:
+        if id(descriptor) in covered_descriptors:
             continue
         try:
-            static = inspect.getattr_static(type(value), name, _MISSING)
+            static = inspect.getattr_static(value_type, name, _MISSING)
         except Exception:
             _admin_refuse(path, value, "instance state is not readable")
         try:
-            object.__getattribute__(value, name)
+            descriptor.__get__(value, value_type)
         except AttributeError:
             if not isinstance(static, types.MemberDescriptorType):
                 _admin_refuse(path, value, "instance state is not readable")
@@ -426,8 +535,53 @@ def _require_encoded_state(value: Any, path: str, covered: frozenset[str]) -> No
         _admin_refuse(path, value, "instance state is not encoded in the identity")
 
 
-def _attrs_field_names(value_type: type[Any]) -> frozenset[str]:
-    return frozenset(field.name for field in attrs.fields(value_type))
+def _visible_slot_descriptor(
+    value_type: type[Any],
+    name: str,
+    records: list[tuple[str, types.MemberDescriptorType]],
+) -> types.MemberDescriptorType | None:
+    descriptor_ids = {id(descriptor) for record_name, descriptor in records if record_name == name}
+    for cls in value_type.__mro__:
+        namespace = _class_namespace(cls)
+        if name not in namespace:
+            continue
+        attribute = namespace[name]
+        if isinstance(attribute, types.MemberDescriptorType) and id(attribute) in descriptor_ids:
+            return attribute
+        return None
+    return None
+
+
+def _attrs_field_names(value_type: type[Any], path: str, value: Any) -> tuple[str, ...] | None:
+    for cls in value_type.__mro__:
+        namespace = _class_namespace(cls)
+        if "__attrs_attrs__" not in namespace:
+            continue
+        if cls is not value_type:
+            _admin_refuse(path, value, "attrs subclass is not itself decorated")
+        raw = namespace["__attrs_attrs__"]
+        if tuple not in type(raw).__mro__:
+            _admin_refuse(path, value, "attrs metadata is unreadable")
+        count = tuple.__len__(raw)
+        raw_fields = [tuple.__getitem__(raw, index) for index in range(count)]
+        fields: list[str] = []
+        seen: set[str] = set()
+        for field in raw_fields:
+            if type(field) is not attrs.Attribute:
+                _admin_refuse(path, value, "attrs metadata is unreadable")
+            try:
+                name = object.__getattribute__(field, "name")
+            except Exception:
+                _admin_refuse(path, value, "attrs metadata is unreadable")
+            if type(name) is not str or not str.isidentifier(name):
+                _admin_refuse(path, value, "attrs metadata is unreadable")
+            _validate_utf8(name, path, value)
+            if name in seen:
+                _admin_refuse(path, value, "attrs metadata is unreadable")
+            seen.add(name)
+            fields.append(name)
+        return tuple(fields)
+    return None
 
 
 def _encode_mapping(value: dict[Any, Any], path: str, active: set[int]) -> list[Any]:
@@ -447,27 +601,37 @@ def _encode_mapping(value: dict[Any, Any], path: str, active: set[int]) -> list[
     return ["map", [pair for _, pair in pairs]]
 
 
-def _is_exact_attrs_class(value_type: type[Any]) -> bool:
-    return attrs.has(value_type) and "__attrs_attrs__" in value_type.__dict__
-
-
 def _read_attrs_field(value: Any, field: Any, field_path: str) -> Any:
+    if type(field) is str:
+        name = field
+    elif type(field) is attrs.Attribute:
+        try:
+            name = object.__getattribute__(field, "name")
+        except Exception:
+            _admin_refuse(field_path, value, "attrs field is unreadable")
+        if type(name) is not str:
+            _admin_refuse(field_path, value, "attrs field is unreadable")
+    else:
+        _admin_refuse(field_path, value, "attrs field is unreadable")
+    return _read_attrs_field_name(value, name, field_path)
+
+
+def _read_attrs_field_name(value: Any, name: str, field_path: str) -> Any:
     value_type = type(value)
     try:
-        static = inspect.getattr_static(value_type, field.name, _MISSING)
+        static = inspect.getattr_static(value_type, name, _MISSING)
     except Exception:
         _admin_refuse(field_path, value, "attrs field is unreadable")
     if static is not _MISSING:
         try:
-            slots = _mro_slots(value_type)
+            records = _mro_slot_records(value_type, validate_storage=False)
         except Exception:
             _admin_refuse(field_path, value, "attrs field is unreadable")
-        slot_names = {
-            name for raw_slot, name in slots if raw_slot not in ("__dict__", "__weakref__")
-        }
-        if isinstance(static, types.MemberDescriptorType) and field.name in slot_names:
+        if isinstance(static, types.MemberDescriptorType) and any(
+            record_name == name and descriptor is static for record_name, descriptor in records
+        ):
             try:
-                return object.__getattribute__(value, field.name)
+                return static.__get__(value, value_type)
             except AttributeError:
                 return _UNSET
             except Exception:
@@ -477,21 +641,22 @@ def _read_attrs_field(value: Any, field: Any, field_path: str) -> Any:
     instance_dict = _instance_dict(value, field_path)
     if instance_dict is None:
         _admin_refuse(field_path, value, "attrs field is unreadable")
-    if field.name not in instance_dict:
+    if name not in instance_dict:
         return _UNSET
-    return instance_dict[field.name]
+    return instance_dict[name]
 
 
-def _encode_attrs_fields(value: Any, path: str, active: set[int]) -> dict[str, Any]:
+def _encode_attrs_fields(
+    value: Any, path: str, active: set[int], field_names: tuple[str, ...]
+) -> dict[str, Any]:
     encoded: dict[str, Any] = {}
-    for field in sorted(attrs.fields(type(value)), key=lambda field: field.name):
-        _validate_utf8(field.name, path, value)
-        field_path = f"{path}.{field.name}"
-        field_value = _read_attrs_field(value, field, field_path)
+    for name in sorted(field_names):
+        field_path = f"{path}.{name}"
+        field_value = _read_attrs_field(value, name, field_path)
         if field_value is _UNSET:
-            encoded[field.name] = ["unset"]
+            encoded[name] = ["unset"]
             continue
-        encoded[field.name] = _encode_admin_value(field_value, field_path, active)
+        encoded[name] = _encode_admin_value(field_value, field_path, active)
     return encoded
 
 
@@ -701,12 +866,16 @@ def _encode_admin_value_inner(value: Any, path: str, active: set[int]) -> Any:
             _admin_refuse(path, value, "leaf subclass has no stable identity")
         if isinstance(value, (list, tuple, set, frozenset, dict, Mapping)):
             _admin_refuse(path, value, "container subclass has no stable identity")
-        if attrs.has(value_type) and not _is_exact_attrs_class(value_type):
-            _admin_refuse(path, value, "attrs subclass is not itself decorated")
-        if _is_exact_attrs_class(value_type):
+        attrs_fields = _attrs_field_names(value_type, path, value)
+        if attrs_fields is not None:
             type_name = _validated_type_name(value_type, path, value)
-            _require_encoded_state(value, path, _attrs_field_names(value_type))
-            return ["object", type_name, {"fields": _encode_attrs_fields(value, path, active)}]
+            fields = _encode_attrs_fields(value, path, active, attrs_fields)
+            _require_encoded_state(value, path, frozenset(attrs_fields))
+            return [
+                "object",
+                type_name,
+                {"fields": fields},
+            ]
         _admin_refuse(
             path,
             value,
@@ -739,14 +908,20 @@ def _admin_identity_inner(admin: Any) -> dict[str, Any]:
             "type": type_name,
             "identity": _encode_admin_value(hook_result, "admin.identity", active),
         }
-    if attrs.has(value_type) and not _is_exact_attrs_class(value_type):
-        _admin_refuse("admin", admin, "attrs subclass is not itself decorated")
-    if _is_exact_attrs_class(value_type):
+    attrs_fields = _attrs_field_names(value_type, "admin", admin)
+    if attrs_fields is not None:
+        if isinstance(admin, (str, int, float, bool, bytes, bytearray)):
+            _admin_refuse("admin", admin, "scalar type has no stable identity")
+        if isinstance(admin, _LEAF_TYPES):
+            _admin_refuse("admin", admin, "leaf subclass has no stable identity")
+        if isinstance(admin, (list, tuple, set, frozenset, dict, Mapping)):
+            _admin_refuse("admin", admin, "container subclass has no stable identity")
         type_name = _validated_type_name(value_type, "admin", admin)
-        _require_encoded_state(admin, "admin", _attrs_field_names(value_type))
+        fields = _encode_attrs_fields(admin, "admin", active, attrs_fields)
+        _require_encoded_state(admin, "admin", frozenset(attrs_fields))
         return {
             "type": type_name,
-            "fields": _encode_attrs_fields(admin, "admin", active),
+            "fields": fields,
         }
     _admin_refuse("admin", admin, "admin must be attrs or declare the identity hook")
 
